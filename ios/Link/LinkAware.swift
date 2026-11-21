@@ -132,6 +132,12 @@ final class AwareByteStream: LinkByteStream, @unchecked Sendable {
     private var holder: CheckedContinuation<Void, Never>?
     private var metricsTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
+    private typealias Primed = (Data?, Bool, Error?)
+    private static let readyLimit: TimeInterval = 10
+    private var wasReady = false
+    private var priming = false
+    private var primed: Primed?
+    private var primeWaiter: ((Data?, Bool, Error?) -> Void)?
 
     static func parameters() -> NWParametersBuilder<TCP> {
         .parameters { TCP().noDelay(true) }
@@ -194,6 +200,38 @@ final class AwareByteStream: LinkByteStream, @unchecked Sendable {
             q.async { self?.onPath?(LinkPathInfo(path)) }
         }
         q.async { [weak self] in self?.handle(c.state) }
+        prime(c, q)
+        q.asyncAfter(deadline: .now() + Self.readyLimit) { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); let late = !self.wasReady && !self.cancelled; self.lock.unlock()
+            if late { self.onState?(.failed("not ready in \(Int(Self.readyLimit)) s, state \(c.state)")) }
+        }
+    }
+
+    /// A one-to-one connection starts only at its first send or receive, so read at once and keep the result for `receive`.
+    private func prime(_ c: NetworkConnection<TCP>, _ q: DispatchQueue) {
+        lock.lock(); priming = true; lock.unlock()
+        let t = Task(priority: .userInitiated) { [weak self] in
+            let result: Primed
+            do {
+                let m = try await c.receive(atLeast: 1, atMost: 64 * 1024)
+                result = (m.content, m.metadata.endOfStream, nil)
+            } catch {
+                result = (nil, false, error)
+            }
+            self?.primeDone(result, q)
+        }
+        lock.lock(); receiveTask = t; lock.unlock()
+    }
+
+    private func primeDone(_ result: Primed, _ q: DispatchQueue) {
+        lock.lock()
+        let waiter = primeWaiter
+        primeWaiter = nil
+        if waiter == nil { primed = result }
+        priming = false
+        lock.unlock()
+        if let waiter { q.async { waiter(result.0, result.1, result.2) } }
     }
 
     private func handle(_ s: NetworkConnection<TCP>.State) {
@@ -201,6 +239,7 @@ final class AwareByteStream: LinkByteStream, @unchecked Sendable {
         guard !done else { return }
         switch s {
         case .ready:
+            lock.lock(); wasReady = true; lock.unlock()
             onState?(.ready)
             startMetrics()
         case let .failed(e): onState?(.failed(AwareText.describe(e)))
@@ -251,6 +290,19 @@ final class AwareByteStream: LinkByteStream, @unchecked Sendable {
     func receive(maximumLength: Int, completion: @escaping (Data?, Bool, Error?) -> Void) {
         lock.lock(); let c = connection, q = queue; lock.unlock()
         guard let c, let q else { completion(nil, false, NWError.posix(.ENOTCONN)); return }
+        lock.lock()
+        if let r = primed {
+            primed = nil
+            lock.unlock()
+            q.async { completion(r.0, r.1, r.2) }
+            return
+        }
+        if priming {
+            primeWaiter = completion
+            lock.unlock()
+            return
+        }
+        lock.unlock()
         let t = Task(priority: .userInitiated) {
             do {
                 let m = try await c.receive(atLeast: 1, atMost: maximumLength)
