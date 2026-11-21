@@ -27,6 +27,8 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_virtio_blk_poll(b->blk);
     hv_virtio_fs_poll(b->fs);
     hv_xhci_poll(b->usb);
+    uint64_t usb_due = hv_xhci_next_due(b->usb); /* the touchscreen repeats its report while a contact is down */
+    if (usb_due && (!deadline || usb_due < deadline)) deadline = usb_due;
     hv_virtio_input_poll(b->keyboard);
     hv_virtio_input_poll(b->mouse);
     hv_virtio_input_poll(b->touch);

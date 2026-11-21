@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <mach/mach_time.h>
 
 #include "virt.h"
 
@@ -631,6 +632,213 @@ static void test_touch_and_mouse(void) {
     check("both away: one event each", count_events(mark, 34, 3) + count_events(mark, 34, 4), 2);
 }
 
+/* ---- the touchscreen repeats its report while a contact is down ---- */
+
+/* hid-multitouch lets go of every contact 100 ms after a report if no other comes (MT_QUIRK_STICKY_FINGERS),
+   so the device reports a held contact on its own. The clock is the test's: it moves only when told. */
+static uint64_t fake_ticks = 24000000;
+static uint64_t fake_clock(void) { return fake_ticks; }
+static uint64_t ms_ticks(unsigned ms) {
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    return (uint64_t)ms * 1000000 * tb.denom / tb.numer;
+}
+static void advance_ms(unsigned ms) { fake_ticks += ms_ticks(ms); }
+static unsigned queued(void) { return b.usb->rq[0].tail - b.usb->rq[0].head; }
+
+static uint64_t rbuf;
+static int rbuf_n;
+/* One transfer for the next report, its buffer taken in order from rbuf. */
+static uint64_t post_rep(Dev *d) {
+    uint64_t buf = rbuf + 64ull * (uint32_t)rbuf_n++;
+    memset(hv_phys_ptr(&m, buf, 64), 0xee, 64);
+    put_trb(d->intr + 16u * (uint32_t)d->intr_idx++, buf, 64, 1u << 10 | 1u << 5);
+    return buf;
+}
+static void rep_at(uint64_t buf, uint8_t *r) { hv_phys_read(&m, buf, r, 64); }
+static int done_events(int since, const Dev *d) { return xfer_events(since, d->slot, 3, 1); }
+
+static void test_repeat(void) {
+    wr32(bar + OP, 0);
+    restart();
+    wr32(bar + OP, 1);
+    sync_events();
+    rbuf = alloc(0x3000);
+    hv_xhci_plug(b.usb, 3, 1);
+    hv_xhci_poll(b.usb);
+    sync_events();
+    Dev t;
+    Enum te;
+    check("repeat: the touchscreen enumerates", (uint64_t)(int64_t)enumerate(&t, 3, &te, 64), 0);
+    check("repeat: nothing is due while no contact is down", hv_xhci_next_due(b.usb), 0);
+    const uint64_t P = ms_ticks(16);
+    uint8_t r[64];
+
+    /* One contact down: the report goes out at the frame, then every 16 ms with a newer scan time. */
+    uint64_t r0 = post_rep(&t);
+    for (int i = 0; i < 12; i++) post_rep(&t);
+    hv_xhci_remote_touch(b.usb, 2, 0, 100, 200);
+    hv_xhci_remote_touch_frame(b.usb);
+    int mark = now_events();
+    ring_intr(&t);
+    check("frame: one report", done_events(mark, &t), 1);
+    uint64_t t0 = fake_ticks;
+    check("frame: the repeat is due one scan later", hv_xhci_next_due(b.usb), t0 + P);
+    check("the board's tick returns the repeat's time as its deadline", m.tick(&m, &cpus[0]), t0 + P);
+    rep_at(r0, r);
+    check_entry(r, 0, 1, 3, 100, 200, "frame");
+    uint32_t scan0 = le16(r + 61);
+    advance_ms(15);
+    ring_intr(&t);
+    check("15 ms: no repeat yet", done_events(mark, &t), 1);
+    advance_ms(1);
+    ring_intr(&t);
+    check("16 ms: one repeat", done_events(mark, &t), 2);
+    rep_at(r0 + 64, r);
+    check_entry(r, 0, 1, 3, 100, 200, "repeat");
+    check("repeat: contact count 1", r[63], 1);
+    uint32_t d = (le16(r + 61) - scan0) & 0xffff;
+    check("repeat: the scan time is 16 ms later (100 us units)", d >= 159 && d <= 161, 1);
+    check("repeat: the next one is due one scan after the beat", hv_xhci_next_due(b.usb), t0 + 2 * P);
+    for (int i = 2; i < 11; i++) { /* the beat holds: 9 more, each on time */
+        advance_ms(16);
+        ring_intr(&t);
+        check("beat: one report a scan", done_events(mark, &t), i + 1);
+        check("beat: next due on the beat", hv_xhci_next_due(b.usb), t0 + (uint64_t)(i + 1) * P);
+    }
+    for (int i = 0; i < 5; i++) ring_intr(&t);
+    check("polling again at the same time sends nothing more", done_events(mark, &t), 11);
+    advance_ms(20); /* a late poll: one report, and the beat stays */
+    ring_intr(&t);
+    check("late poll: one report", done_events(mark, &t), 12);
+    check("late poll: next due on the old beat", hv_xhci_next_due(b.usb), t0 + 12 * P);
+    advance_ms(100); /* a long stall: one report, not six; the beat starts again */
+    ring_intr(&t);
+    check("stall: one report, not one for each scan missed", done_events(mark, &t), 13);
+    check("stall: the beat starts again from now", hv_xhci_next_due(b.usb), fake_ticks + P);
+
+    /* The guest has not taken the last report: no repeat on top, and the deadline moves on. */
+    advance_ms(16);
+    uint64_t dl = m.tick(&m, &cpus[0]); /* the board's tick polls the device, then asks when it is next wanted */
+    check("no transfer posted: the repeat waits in the queue", queued(), 1);
+    check("the tick's deadline is ahead of now", dl > fake_ticks, 1);
+    for (int i = 0; i < 6; i++) {
+        advance_ms(16);
+        hv_xhci_poll(b.usb);
+    }
+    check("six scans later: still one report waiting", queued(), 1);
+    check("the deadline is ahead, not stuck in the past", hv_xhci_next_due(b.usb) > fake_ticks, 1);
+    uint64_t w0 = post_rep(&t);
+    ring_intr(&t);
+    check("a transfer takes it", done_events(mark, &t), 14);
+    check("and the queue is empty", queued(), 0);
+    rep_at(w0, r);
+    check_entry(r, 0, 1, 3, 100, 200, "the waiting repeat");
+
+    /* A frame still being made does not split: the repeat says what the last report said. */
+    hv_xhci_remote_touch(b.usb, 2, 1, 500, 600);
+    advance_ms(16);
+    uint64_t h0 = post_rep(&t), h1 = post_rep(&t), h2 = post_rep(&t);
+    ring_intr(&t);
+    rep_at(h0, r);
+    check_entry(r, 0, 1, 3, 100, 200, "repeat before the frame: the old position");
+    hv_xhci_remote_touch_frame(b.usb);
+    ring_intr(&t);
+    rep_at(h1, r);
+    check_entry(r, 0, 1, 3, 500, 600, "the frame");
+    check("a frame moves the beat", hv_xhci_next_due(b.usb), fake_ticks + P);
+
+    /* Two contacts repeat together; a lift goes out once and is not repeated. */
+    hv_xhci_remote_touch(b.usb, 4, 0, 7, 8);
+    hv_xhci_remote_touch_frame(b.usb);
+    hv_xhci_remote_touch(b.usb, 2, 2, 0, 0);
+    hv_xhci_remote_touch_frame(b.usb);
+    advance_ms(16);
+    uint64_t l0 = post_rep(&t), l1 = post_rep(&t);
+    ring_intr(&t);
+    rep_at(h2, r);
+    check_entry(r, 0, 1, 3, 500, 600, "two down: contact 3");
+    check_entry(r, 1, 1, 5, 7, 8, "two down: contact 5");
+    check("two down: count 2", r[63], 2);
+    rep_at(l0, r);
+    check_entry(r, 0, 0, 3, 500, 600, "lift of contact 3");
+    check_entry(r, 1, 1, 5, 7, 8, "lift of contact 3: contact 5 stays");
+    check("lift: count 2", r[63], 2);
+    rep_at(l1, r);
+    check_entry(r, 0, 1, 5, 7, 8, "repeat after the lift: only contact 5");
+    check("repeat after the lift: count 1", r[63], 1);
+
+    /* The last lift ends it: one report, then nothing. */
+    hv_xhci_remote_touch(b.usb, 4, 2, 0, 0);
+    hv_xhci_remote_touch_frame(b.usb);
+    uint64_t e0 = post_rep(&t);
+    ring_intr(&t);
+    int before = done_events(mark, &t);
+    rep_at(e0, r);
+    check_entry(r, 0, 0, 5, 7, 8, "the last lift");
+    check("after the last lift: nothing is due", hv_xhci_next_due(b.usb), 0);
+    for (int i = 0; i < 10; i++) {
+        advance_ms(16);
+        ring_intr(&t);
+    }
+    check("no report after the lift, in ten scans", done_events(mark, &t), before);
+    check("and the queue is empty", queued(), 0);
+
+    /* A contact down and up before any frame needs no report, and nothing repeats for it. */
+    hv_xhci_remote_touch(b.usb, 6, 0, 1, 1);
+    hv_xhci_remote_touch(b.usb, 6, 2, 1, 1);
+    hv_xhci_remote_touch_frame(b.usb);
+    advance_ms(48);
+    ring_intr(&t);
+    check("down and up before a frame: no report, nothing due", queued() == 0 && hv_xhci_next_due(b.usb) == 0, 1);
+
+    /* A full queue: the lift is kept and goes out as soon as there is room. */
+    rbuf_n = 0;
+    mark = now_events();
+    hv_xhci_remote_touch(b.usb, 1, 0, 1, 1);
+    hv_xhci_remote_touch_frame(b.usb);
+    for (int i = 2; i <= HV_REMOTE_REPORTS; i++) {
+        hv_xhci_remote_touch(b.usb, 1, 1, i, i);
+        hv_xhci_remote_touch_frame(b.usb);
+    }
+    check("the queue is full", queued(), HV_REMOTE_REPORTS);
+    hv_xhci_remote_touch(b.usb, 1, 2, 0, 0);
+    hv_xhci_remote_touch_frame(b.usb);
+    check("the lift found no room: the queue is as it was", queued(), HV_REMOTE_REPORTS);
+    check("the lift is owed: the poll has work", hv_xhci_next_due(b.usb) != 0, 1);
+    for (int i = 0; i < 4; i++) {
+        advance_ms(16);
+        hv_xhci_poll(b.usb);
+    }
+    check("still full: nothing queued past the end", queued(), HV_REMOTE_REPORTS);
+    uint64_t f0 = post_rep(&t);
+    ring_intr(&t);
+    check("one transfer: one report out", done_events(mark, &t), 1);
+    check("and the lift took the place it left", queued(), HV_REMOTE_REPORTS);
+    uint64_t last = f0;
+    for (int i = 0; i < HV_REMOTE_REPORTS; i++) last = post_rep(&t); /* 127 and the lift */
+    ring_intr(&t);
+    check("every report reached the guest, the lift last", done_events(mark, &t), HV_REMOTE_REPORTS + 1);
+    check("the queue is empty", queued(), 0);
+    rep_at(f0, r);
+    check_entry(r, 0, 1, 2, 1, 1, "the first of them: the down");
+    rep_at(last, r);
+    check_entry(r, 0, 0, 2, HV_REMOTE_REPORTS, HV_REMOTE_REPORTS, "the last of them: the lift");
+    check("the lift: count 1", r[63], 1);
+    check("after the lift: nothing is due", hv_xhci_next_due(b.usb), 0);
+
+    /* An unplug takes the held contact and the repeat with it. */
+    hv_xhci_remote_touch(b.usb, 0, 0, 5, 5);
+    hv_xhci_remote_touch_frame(b.usb);
+    check("a held contact: a repeat is due", hv_xhci_next_due(b.usb) != 0, 1);
+    hv_xhci_plug(b.usb, 3, 0);
+    hv_xhci_poll(b.usb);
+    check("unplug: nothing is due", hv_xhci_next_due(b.usb), 0);
+    advance_ms(100);
+    hv_xhci_poll(b.usb);
+    check("unplug: no report queued later", queued(), 0);
+}
+
 /* A plug before the controller starts shows when it does, and a reset keeps what was asked for. */
 static void test_plug_before_run(void) {
     wr32(bar + OP, 0);
@@ -673,8 +881,10 @@ int main(void) {
     }
     hv_virt_reset(&b);
     bring_up();
+    b.usb->clock = fake_clock; /* the repeat is timed by the test, never by the host clock */
     test_touch_and_mouse();
     test_plug_before_run();
+    test_repeat();
     hv_virt_destroy(&b);
     hv_machine_free(&m);
     hv_disk_close(&root);

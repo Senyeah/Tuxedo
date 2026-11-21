@@ -36,6 +36,7 @@
 #define HV_RT_REPORT_LEN 64
 #define HV_RM_REPORT_LEN 8 /* the remote mouse: ID 1, buttons, X, Y (16 bit), wheel, pan */
 #define HV_REMOTE_REPORTS 128
+#define HV_RT_SCAN_US 16000 /* a contact down is reported at least this often: hid-multitouch lets go of it after 100 ms of silence */
 
 struct HvRemoteQ {
     uint8_t rep[HV_REMOTE_REPORTS][HV_RT_REPORT_LEN];
@@ -110,10 +111,14 @@ typedef struct HvXhci {
     int dev_ready[HV_XHCI_DEVICES];       /* plugged and configured: input is taken */
     struct HvRemoteQ rq[HV_XHCI_DEVICES - HV_XHCI_FIRST_REMOTE];
     struct HvRtContact {
-        int active, seen, lift; /* down; a down went out; a lift is owed */
+        int active, lift;  /* down now; a lift is owed */
         int x, y;
+        int sent, sx, sy;  /* the last report: down, X, Y (a repeat sends these, not a half-made frame) */
     } rt_c[HV_RT_CONTACTS];
     uint32_t rt_scan;     /* scan time, 100 us units */
+    uint64_t rt_next;     /* host ticks: when the report repeats (a contact is down or a frame did not fit), 0: not */
+    int rt_owed;          /* a frame the host asked for did not fit in the queue */
+    uint64_t (*clock)(void); /* host ticks (mach_absolute_time units); NULL: that clock; tests set it */
     unsigned rm_btn, rm_btn_sent;
     int rm_mult[2];       /* guest-set resolution multipliers: wheel, pan (0: whole notches) */
     int rm_acc[2];        /* wheel and pan not yet sent, in 1/120 notch */
@@ -144,14 +149,18 @@ void hv_xhci_plug(HvXhci *x, int port, int on);
 /* Any thread: a contact on the remote touchscreen. slot 0..9; phase 0 down, 1 move, 2 up;
    px, py 0..HV_RT_MAX. Nothing goes out until _frame. Dropped when it is not plugged and configured. */
 void hv_xhci_remote_touch(HvXhci *x, int slot, int phase, int px, int py);
-/* Any thread: one report with every contact now down (and each lift not yet reported). */
+/* Any thread: one report with every contact now down (and each lift not yet reported). While a
+   contact is down the report repeats every HV_RT_SCAN_US (see hv_xhci_poll); a frame that finds the
+   queue full is sent by the next poll that has room. */
 void hv_xhci_remote_touch_frame(HvXhci *x);
 /* Any thread: lift every contact and report. */
 void hv_xhci_remote_touch_cancel(HvXhci *x);
 /* Any thread: the remote mouse. buttons is the full mask (bit 0 left, 1 right, 2 middle,
    3 back, 4 forward); wheel120 and pan120 in 1/120 notch, positive up and right. */
 void hv_xhci_remote_mouse(HvXhci *x, int dx, int dy, unsigned buttons, int wheel120, int pan120);
-/* CPU thread: apply plug requests, hand waiting reports to the guest. */
+/* CPU thread: apply plug requests, queue the touchscreen's repeat when due, hand waiting reports to the guest. */
 void hv_xhci_poll(HvXhci *x);
+/* The host time (mach_absolute_time units) hv_xhci_poll next has work for, 0: none. The board's tick returns it. */
+uint64_t hv_xhci_next_due(HvXhci *x);
 
 #endif

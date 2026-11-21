@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <mach/mach_time.h>
 
 #include "machine.h"
 
@@ -1321,6 +1322,8 @@ static void remote_clear(HvXhci *x, int d) {
     if (d < 0 || d == 2) {
         memset(x->rt_c, 0, sizeof x->rt_c);
         x->rt_scan = 0;
+        x->rt_next = 0;
+        x->rt_owed = 0;
         x->rq[0].head = x->rq[0].tail = 0;
     }
     if (d < 0 || d == 3) {
@@ -1356,32 +1359,89 @@ static uint8_t *rq_push(struct HvRemoteQ *q, int len) {
     return q->rep[at];
 }
 
-/* One report with every contact that is down or has a lift owed. A full queue keeps the
-   state, so the next report still carries the lift. Under mu. */
-static void rt_commit(HvXhci *x) {
+/* Host ticks and nanoseconds. */
+static mach_timebase_info_data_t tb;
+static pthread_once_t tb_once = PTHREAD_ONCE_INIT;
+static void tb_init(void) { mach_timebase_info(&tb); }
+static uint64_t ticks_to_ns(uint64_t t) {
+    pthread_once(&tb_once, tb_init);
+    return t / tb.denom * tb.numer + t % tb.denom * tb.numer / tb.denom;
+}
+static uint64_t us_to_ticks(uint64_t us) {
+    pthread_once(&tb_once, tb_init);
+    return us * 1000 * tb.denom / tb.numer;
+}
+static uint64_t rt_now(const HvXhci *x) { return x->clock ? x->clock() : mach_absolute_time(); }
+
+/* Queue one report. host: the state the host asked for, with each lift owed; else the last report's
+   contacts again, so a frame the host is still making does not split. Returns 0 when there is nothing
+   to say or no room (the state stays). Arms the next repeat while a contact is down. Under mu. */
+static int rt_emit(HvXhci *x, int host) {
     struct HvRemoteQ *q = &x->rq[0];
     int n = 0;
-    for (int i = 0; i < HV_RT_CONTACTS; i++) n += x->rt_c[i].active || x->rt_c[i].lift;
-    if (!n || rq_full(q)) return;
+    for (int i = 0; i < HV_RT_CONTACTS; i++) n += host ? x->rt_c[i].active || x->rt_c[i].lift : x->rt_c[i].sent;
+    if (!n || rq_full(q)) return 0;
     uint8_t *r = rq_push(q, HV_RT_REPORT_LEN);
     r[0] = 1;
-    int k = 0;
+    int k = 0, down = 0;
     for (int i = 0; i < HV_RT_CONTACTS; i++) {
         struct HvRtContact *c = &x->rt_c[i];
-        if (!c->active && !c->lift) continue;
+        if (host ? !c->active && !c->lift : !c->sent) continue;
+        int tip = host ? c->active : 1, px = host ? c->x : c->sx, py = host ? c->y : c->sy;
         uint8_t *e = r + 1 + 6 * k++;
-        e[0] = c->active ? 1 : 0;
+        e[0] = (uint8_t)tip;
         e[1] = (uint8_t)(i + 1); /* never 0: the padding entries read as contact 0, tip up */
-        e[2] = (uint8_t)c->x, e[3] = (uint8_t)(c->x >> 8);
-        e[4] = (uint8_t)c->y, e[5] = (uint8_t)(c->y >> 8);
-        c->seen = c->active;
-        c->lift = 0;
+        e[2] = (uint8_t)px, e[3] = (uint8_t)(px >> 8);
+        e[4] = (uint8_t)py, e[5] = (uint8_t)(py >> 8);
+        if (host) c->sent = c->active, c->sx = c->x, c->sy = c->y, c->lift = 0;
+        down += tip;
     }
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    x->rt_scan = (uint32_t)((uint64_t)ts.tv_sec * 10000 + (uint64_t)ts.tv_nsec / 100000); /* 100 us units, wraps */
+    uint64_t now = rt_now(x);
+    x->rt_scan = (uint32_t)(ticks_to_ns(now) / 100000); /* 100 us units, wraps */
     r[61] = (uint8_t)x->rt_scan, r[62] = (uint8_t)(x->rt_scan >> 8);
     r[63] = (uint8_t)n;
+    uint64_t period = us_to_ticks(HV_RT_SCAN_US), next = x->rt_next + period;
+    x->rt_next = !down ? 0 : host || !x->rt_next || next <= now ? now + period : next; /* a repeat keeps its beat */
+    return 1;
+}
+
+static int rt_pending(const HvXhci *x) {
+    for (int i = 0; i < HV_RT_CONTACTS; i++)
+        if (x->rt_c[i].active || x->rt_c[i].lift) return 1;
+    return 0;
+}
+
+/* The host's frame. A full queue keeps the state and the poll sends it when there is room. Under mu. */
+static void rt_commit(HvXhci *x) {
+    if (rt_emit(x, 1)) {
+        x->rt_owed = 0;
+    } else if (rt_pending(x)) {
+        x->rt_owed = 1;
+        x->rt_next = rt_now(x);
+    }
+}
+
+/* The poll's part: a frame that did not fit goes the moment there is room; else the repeat when it is due.
+   A report waiting in the queue means the guest has not taken the last one, so no repeat on top.
+   Returns 1 if it queued one. Under mu. */
+static int rt_tick(HvXhci *x) {
+    if (!x->dev_ready[2]) return 0;
+    if (x->rt_owed) {
+        if (!rt_pending(x)) { /* lifted before the guest was told: nothing is owed */
+            x->rt_owed = 0;
+            x->rt_next = 0;
+            return 0;
+        }
+        if (rt_emit(x, 1)) {
+            x->rt_owed = 0;
+            return 1;
+        }
+    }
+    uint64_t now = rt_now(x);
+    if (!x->rt_next || now < x->rt_next) return 0;
+    int queued = !x->rt_owed && x->rq[0].head == x->rq[0].tail && rt_emit(x, 0);
+    if (!queued) x->rt_next = now + us_to_ticks(HV_RT_SCAN_US); /* nothing to send, or no room: look again in a scan */
+    return queued;
 }
 
 static int clamp_i(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -1396,7 +1456,7 @@ void hv_xhci_remote_touch(HvXhci *x, int slot, int phase, int px, int py) {
             c->active = 1, c->x = px, c->y = py;
         } else if (phase == 2 && c->active) {
             c->active = 0;
-            c->lift = c->seen; /* a contact the guest never saw needs no lift */
+            c->lift = c->sent; /* a contact the guest never saw needs no lift */
         }
     }
     pthread_mutex_unlock(&x->mu);
@@ -1416,7 +1476,7 @@ void hv_xhci_remote_touch_cancel(HvXhci *x) {
     if (x->dev_ready[2]) {
         for (int i = 0; i < HV_RT_CONTACTS; i++) {
             struct HvRtContact *c = &x->rt_c[i];
-            if (c->active) c->lift = c->seen;
+            if (c->active) c->lift = c->sent;
             c->active = 0;
         }
         rt_commit(x);
@@ -1474,11 +1534,27 @@ void hv_xhci_plug(HvXhci *x, int port, int on) {
     hv_machine_wake(x->m);
 }
 
+static void run_all_ep_in(HvXhci *x) {
+    for (int slot = 1; slot <= HV_XHCI_SLOTS; slot++)
+        if (x->slots[slot].dev >= 0) run_ep_in(x, slot);
+}
+
 void hv_xhci_poll(HvXhci *x) {
     if (!x) return;
     apply_plugs(x);
-    for (int slot = 1; slot <= HV_XHCI_SLOTS; slot++)
-        if (x->slots[slot].dev >= 0) run_ep_in(x, slot);
+    run_all_ep_in(x);
+    pthread_mutex_lock(&x->mu);
+    int queued = rt_tick(x); /* after the guest took what waited: the queue has room, and a repeat is never second in it */
+    pthread_mutex_unlock(&x->mu);
+    if (queued) run_all_ep_in(x);
+}
+
+uint64_t hv_xhci_next_due(HvXhci *x) {
+    if (!x) return 0;
+    pthread_mutex_lock(&x->mu);
+    uint64_t due = x->dev_ready[2] ? x->rt_next : 0;
+    pthread_mutex_unlock(&x->mu);
+    return due;
 }
 
 HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus) {
