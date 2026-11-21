@@ -425,7 +425,7 @@ $(B)/test_devices: tests/test_devices.c tests/devices_programs.S tests/harness.S
 $(B)/test_%: tests/test_%.c tests/%_programs.S tests/harness.S tests/harness.h $(ENGINE)
 	$(CC) $(CFLAGS) -Itests tests/test_$*.c tests/$*_programs.S tests/harness.S $(ENGINE) -o $@
 
-PAD_TESTS = $(B)/test_pad_field $(B)/test_pad_layout $(B)/test_pointer_buttons $(B)/test_pad_motion
+PAD_TESTS = $(B)/test_pad_field $(B)/test_pad_layout $(B)/test_pointer_buttons $(B)/test_pad_motion $(B)/test_link_codec $(B)/test_link_pairing $(B)/test_link_transport
 
 test: all $(PAD_TESTS)
 	@ulimit -s 65520; for t in $(TESTS) $(PAD_TESTS); do echo "== $$t"; $$t || exit 1; done # a test keeps a whole HvCpu (2 MB of TLB and more) on its stack
@@ -568,6 +568,26 @@ $(B)/test_memory_amount: ios/Tuxedo/MemoryAmount.swift tests/test_memory_amount.
 test-memory-amount: $(B)/test_memory_amount
 	$<
 .PHONY: test-memory-amount
+
+LINK_SRC = ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Link/LinkPairing.swift ios/Link/LinkKeyStore.swift ios/Link/LinkTransport.swift
+
+$(B)/test_link_codec: ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift tests/test_link_codec.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+$(B)/test_link_pairing: ios/Link/LinkMessage.swift ios/Link/LinkPairing.swift ios/Link/LinkKeyStore.swift tests/test_link_pairing.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+$(B)/test_link_transport: $(LINK_SRC) tests/test_link_transport.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-link-codec: $(B)/test_link_codec
+	$<
+test-link-pairing: $(B)/test_link_pairing
+	$<
+test-link-transport: $(B)/test_link_transport
+	$<
+test-link: test-link-codec test-link-pairing test-link-transport
+.PHONY: test-link test-link-codec test-link-pairing test-link-transport
 
 $(B)/test_display_mode_policy: ios/Tuxedo/DisplayModePolicy.swift tests/test_display_mode_policy.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
