@@ -13,6 +13,8 @@ struct FrameQueue {
     private(set) var needsKeyframe = false
     /// Video frames lost to the one-frame rule or to a broken chain.
     private(set) var droppedVideo = 0
+    /// Cursor moves replaced by a newer one before they went out.
+    private(set) var droppedCursor = 0
 
     var isEmpty: Bool { others.isEmpty && video == nil }
     var count: Int { others.count + (video == nil ? 0 : 1) }
@@ -40,6 +42,13 @@ struct FrameQueue {
                 return
             }
             video = m
+        case .cursorMove:
+            // Only the newest matters. It goes last, so it stays after the image it names.
+            if let i = others.lastIndex(where: { if case .cursorMove = $0 { return true } else { return false } }) {
+                others.remove(at: i)
+                droppedCursor += 1
+            }
+            others.append(m)
         case .videoFormat:
             // A frame that waits belongs to the old format. It would go after the new format now.
             if video != nil {

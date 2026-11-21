@@ -31,6 +31,10 @@ enum LinkMessage: Equatable {
     /// Signed 16-bit little-endian PCM.
     case audio(Data)
     case state(LinkState)
+    /// The guest's cursor image, BGRA premultiplied, at most `maxCursorSide` square. Moves name it by serial.
+    case cursorImage(serial: UInt32, width: UInt16, height: UInt16, hotX: UInt16, hotY: UInt16, bgra: Data)
+    /// The cursor image's top left in scanout pixels (may be negative). Only the newest waiting one is sent.
+    case cursorMove(x: Int32, y: Int32, visible: Bool, serial: UInt32)
 
     // iPad to phone
     /// The iPad handled the video frame with this pts (it enqueued or dropped it). Covers every earlier frame too.
@@ -41,6 +45,7 @@ enum LinkMessage: Equatable {
     case ping(UInt32)
 
     static let pingReplyBit: UInt32 = 0x8000_0000
+    static let maxCursorSide = 256
 
     var isVideoFrame: Bool {
         if case .videoFrame = self { return true }

@@ -23,6 +23,10 @@ struct LinkCodecTests {
         .audio(Data([0, 1, 0xFF, 0x80])), .audio(Data()),
         .state(.running), .state(.paused), .state(.hidden), .state(.stopped),
         .videoAck(ptsNanos: 0), .videoAck(ptsNanos: UInt64.max - 1),
+        .cursorImage(serial: 7, width: 2, height: 1, hotX: 1, hotY: 0, bgra: Data([1, 2, 3, 4, 5, 6, 7, 8])),
+        .cursorImage(serial: UInt32.max, width: 256, height: 256, hotX: 255, hotY: 255, bgra: Data(repeating: 9, count: 256 * 256 * 4)),
+        .cursorMove(x: 10, y: 20, visible: true, serial: 7), .cursorMove(x: -5, y: Int32.min, visible: false, serial: 0),
+        .cursorMove(x: Int32.max, y: -1, visible: true, serial: UInt32.max),
         .ping(0xDEADBEEF),
     ]
 
@@ -53,6 +57,16 @@ struct LinkCodecTests {
         check(LinkCodec.encode(.videoBitrate(bps: 0x01020304)) == Data([8, 0, 0, 0, 4, 1, 2, 3, 4]), "videoBitrate layout")
         check(throwsError(raw(8, [0, 0, 1])), "short videoBitrate")
         check(throwsError(raw(8, [0, 0, 0, 0, 0])), "long videoBitrate")
+
+        check(LinkCodec.encode(.cursorMove(x: 0x0102, y: -1, visible: true, serial: 3))
+              == Data([23, 0, 0, 0, 13, 0, 0, 1, 2, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0, 3]), "cursorMove layout")
+        check(LinkCodec.encode(.cursorImage(serial: 1, width: 1, height: 1, hotX: 0, hotY: 0, bgra: Data([9, 8, 7, 6])))
+              == Data([22, 0, 0, 0, 16, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 9, 8, 7, 6]), "cursorImage layout")
+        check(throwsError(raw(23, [0, 0, 0]), .badPayloadSize(type: 23)), "short cursorMove")
+        check(throwsError(raw(22, [0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3]), .badPayloadSize(type: 22)), "short cursor pixels")
+        check(throwsError(raw(22, [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0]), .badValue(type: 22)), "cursor width 0")
+        let big = [UInt8](repeating: 0, count: 257 * 4)
+        check(throwsError(raw(22, [0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0] + big), .badValue(type: 22)), "cursor over 256 is refused")
 
         // Split at every byte, and byte by byte.
         let all = samples.reduce(Data()) { $0 + LinkCodec.encode($1) }
@@ -170,6 +184,24 @@ struct LinkCodecTests {
         check(f.waitingVideoPts == nil && f.droppedVideo == 1 && f.pop() == .videoFormat(width: 2, height: 2, parameterSets: []), "format drops the old frame")
         f.push(frame(2, key: true))
         check(f.pop() == frame(2, key: true), "the new frame follows the format")
+
+        // A burst of cursor moves keeps the newest one, after the image and the other messages that came before it.
+        var cq = FrameQueue()
+        let img = LinkMessage.cursorImage(serial: 1, width: 1, height: 1, hotX: 0, hotY: 0, bgra: Data([0, 0, 0, 0]))
+        cq.push(img)
+        for i in 0..<10_000 { cq.push(.cursorMove(x: Int32(i), y: 0, visible: true, serial: 1)) }
+        check(cq.count == 2 && cq.droppedCursor == 9_999, "burst of moves: one waits")
+        cq.push(.ping(1)); cq.push(frame(1, key: true))
+        cq.push(.cursorMove(x: -1, y: -2, visible: false, serial: 1))
+        check(cq.pop() == img && cq.pop() == .ping(1) && cq.pop() == .cursorMove(x: -1, y: -2, visible: false, serial: 1)
+              && cq.pop() == frame(1, key: true) && cq.pop() == nil, "newest move last among the others, video after")
+        cq.push(.cursorMove(x: 1, y: 1, visible: true, serial: 1))
+        cq.push(.cursorImage(serial: 2, width: 1, height: 1, hotX: 0, hotY: 0, bgra: Data([1, 1, 1, 1])))
+        cq.push(.cursorMove(x: 2, y: 2, visible: true, serial: 2))
+        check(cq.count == 2, "an old move is dropped when a newer one follows an image")
+        check(cq.pop() == .cursorImage(serial: 2, width: 1, height: 1, hotX: 0, hotY: 0, bgra: Data([1, 1, 1, 1]))
+              && cq.pop() == .cursorMove(x: 2, y: 2, visible: true, serial: 2), "the move for serial 2 follows its image")
+        check(!cq.needsKeyframe, "cursor moves do not touch the video chain")
 
         // Many frames: still one waits.
         var many = FrameQueue()

@@ -19,13 +19,13 @@ enum LinkCodec {
         static let hello: UInt8 = 1, touch: UInt8 = 2, touchFrame: UInt8 = 3, touchCancel: UInt8 = 4
         static let mouse: UInt8 = 5, key: UInt8 = 6, needKeyframe: UInt8 = 7, videoBitrate: UInt8 = 8
         static let videoFormat: UInt8 = 16, videoFrame: UInt8 = 17, audioFormat: UInt8 = 18, audio: UInt8 = 19
-        static let state: UInt8 = 20, videoAck: UInt8 = 21, ping: UInt8 = 32
+        static let state: UInt8 = 20, videoAck: UInt8 = 21, cursorImage: UInt8 = 22, cursorMove: UInt8 = 23, ping: UInt8 = 32
     }
 
     static func isKnown(_ type: UInt8) -> Bool {
         switch type {
         case Kind.hello, Kind.touch, Kind.touchFrame, Kind.touchCancel, Kind.mouse, Kind.key, Kind.needKeyframe, Kind.videoBitrate,
-             Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.videoAck, Kind.ping: return true
+             Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.videoAck, Kind.cursorImage, Kind.cursorMove, Kind.ping: return true
         default: return false
         }
     }
@@ -72,6 +72,12 @@ enum LinkCodec {
         case let .videoAck(pts):
             type = Kind.videoAck
             p.put(pts)
+        case let .cursorImage(serial, width, height, hotX, hotY, bgra):
+            type = Kind.cursorImage
+            p.put(serial); p.put(width); p.put(height); p.put(hotX); p.put(hotY); p.append(bgra)
+        case let .cursorMove(x, y, visible, serial):
+            type = Kind.cursorMove
+            p.put(UInt32(bitPattern: x)); p.put(UInt32(bitPattern: y)); p.put(UInt8(visible ? 1 : 0)); p.put(serial)
         case let .ping(n):
             type = Kind.ping
             p.put(n)
@@ -134,6 +140,16 @@ enum LinkCodec {
         case Kind.videoAck:
             try size(8)
             return .videoAck(ptsNanos: r.u64())
+        case Kind.cursorImage:
+            guard payload.count >= 12 else { throw LinkCodecError.badPayloadSize(type: type) }
+            let serial = r.u32(), w = r.u16(), h = r.u16(), hx = r.u16(), hy = r.u16()
+            let side = LinkMessage.maxCursorSide
+            guard w >= 1, h >= 1, Int(w) <= side, Int(h) <= side else { throw LinkCodecError.badValue(type: type) }
+            guard r.remaining == Int(w) * Int(h) * 4 else { throw LinkCodecError.badPayloadSize(type: type) }
+            return .cursorImage(serial: serial, width: w, height: h, hotX: hx, hotY: hy, bgra: r.bytes(r.remaining))
+        case Kind.cursorMove:
+            try size(13)
+            return .cursorMove(x: Int32(bitPattern: r.u32()), y: Int32(bitPattern: r.u32()), visible: r.u8() != 0, serial: r.u32())
         case Kind.ping:
             try size(4)
             return .ping(r.u32())
