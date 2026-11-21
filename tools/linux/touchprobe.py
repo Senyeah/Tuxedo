@@ -89,4 +89,5 @@ while True:
         elif o == touch and op == 4: out("cancel")
         elif o == pointer and op == 0: px, py = (fixed(v) for v in struct.unpack_from("<ii", a, 8))
         elif o == pointer and op == 2: px, py = (fixed(v) for v in struct.unpack_from("<ii", a, 4))
+        elif o == pointer and op == 4: out(f"axis {struct.unpack_from('<II', a)[1]} {fixed(struct.unpack_from('<i', a, 8)[0]):.2f}")
         elif o == pointer and op == 3: out(f"button {px:.2f} {py:.2f} {struct.unpack_from('<IIII', a)[3]}")

@@ -221,6 +221,12 @@ test-linux-remote-input: $(B)/tuxvm
 	uv run tools/linux/remote-input-check.py $(REMOTE_INPUT_ARGS)
 .PHONY: test-linux-remote-input
 
+# S3: the remote screen's USB touchscreen and mouse work in the labwc desktop: taps and clicks land at the right pixels, plugged after or before the desktop starts, across mode changes.
+# REMOTE_DESKTOP_ARGS="--image FILE --only A|B --save LOG".
+test-linux-remote-desktop: $(B)/tuxvm
+	uv run tools/linux/remote-desktop-check.py $(REMOTE_DESKTOP_ARGS)
+.PHONY: test-linux-remote-desktop
+
 # A8: the desktop image booted twice, with and without --gpu-accel: renderer string, virgl frame time (median <= 4 ms, p99 <= 16.7 ms), glmark2 against the same run software score, no virtio_gpu error.
 # Builds tuxvm with GFX=1 in its own directory so the objects of a plain build are not mixed in. Skipped when GFX_DIR is missing.
 # ACCEL_ARGS="--full" runs the whole default glmark2 benchmark instead of the short scene set.
