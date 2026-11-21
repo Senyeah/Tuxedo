@@ -141,7 +141,7 @@ static OSStatus make_session(HvScreenEncoder *e, uint32_t w, uint32_t h) {
             set_num(s, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 1000000000);
             if (e->max_fps) set_num(s, kVTCompressionPropertyKey_ExpectedFrameRate, e->max_fps);
             VTSessionSetProperty(s, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
-            VTSessionSetProperty(s, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2);
+            VTSessionSetProperty(s, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_sRGB); /* the guest draws sRGB: a 709 tag shows it washed out */
             VTSessionSetProperty(s, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
             apply_bitrate(e);
             VTCompressionSessionPrepareToEncodeFrames(s);
@@ -203,6 +203,9 @@ static void run(HvScreenEncoder *e) {
         drop(e, surf);
         return;
     }
+    /* Say what the surface holds, so the encoder does not convert the tones. */
+    CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, kCVAttachmentMode_ShouldPropagate);
     int64_t pts = (int64_t)t;
     if (pts <= e->last_pts) pts = e->last_pts + 1;
     e->last_pts = pts;
