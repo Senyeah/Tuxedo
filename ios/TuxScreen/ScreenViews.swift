@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
+#if canImport(WiFiAware) && canImport(DeviceDiscoveryUI)
+import WiFiAware
+import DeviceDiscoveryUI
+#endif
 
 struct RootView: View {
     @ObservedObject var model: ScreenModel
@@ -9,7 +13,6 @@ struct RootView: View {
         GeometryReader { geo in
             ZStack {
                 switch model.screen {
-                case .pairing: PairingView(model: model)
                 case .waiting: WaitingView(model: model)
                 case .picture: PictureScreen(model: model)
                 }
@@ -23,105 +26,19 @@ struct RootView: View {
     }
 }
 
-struct PairingView: View {
-    @ObservedObject var model: ScreenModel
-
-    var body: some View {
-        VStack(spacing: 18) {
-            switch model.pairingStage {
-            case .list: list
-            case let .connecting(phone): progress("Connecting to \(phone)")
-            case let .code(code, phone): codeCard(code, phone: phone)
-            case let .failed(message): failed(message)
-            }
-        }
-        .padding(.horizontal, 24)
-        .deskColumn()
-        .frame(maxHeight: .infinity)
-    }
-
-    private var list: some View {
-        VStack(spacing: 18) {
-            Image(systemName: "iphone.gen3.radiowaves.left.and.right")
-                .font(.system(size: 54, weight: .light))
-                .foregroundStyle(Desk.accentLight)
-            Text("Pair with your iPhone").font(.system(size: 28, weight: .bold)).foregroundStyle(Desk.text)
-            Text("Open Tuxedo on your iPhone and choose to pair a screen. Your iPhone then shows up here.")
-                .font(.system(size: 16)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
-            if model.phones.isEmpty {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("Looking for an iPhone").font(.system(size: 15)).foregroundStyle(Desk.dim)
-                }
-                .padding(.top, 6)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(model.phones, id: \.deviceID) { phone in
-                        Button { model.pair(with: phone) } label: {
-                            HStack {
-                                Text(phone.name).font(.system(size: 17, weight: .medium)).foregroundStyle(Desk.text)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Desk.dim)
-                            }
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 15)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if phone.deviceID != model.phones.last?.deviceID { Rectangle().fill(Desk.hairline).frame(height: 0.5) }
-                    }
-                }
-                .deskCard()
-            }
-            if !model.peers.isEmpty {
-                Button("Back") { model.leavePairing() }.buttonStyle(DeskLinkStyle())
-            }
-        }
-    }
-
-    private func progress(_ text: String) -> some View {
-        VStack(spacing: 16) {
-            ProgressView().controlSize(.large)
-            Text(text).font(.system(size: 20, weight: .semibold)).foregroundStyle(Desk.text)
-            Button("Cancel") { model.retryPairing() }.buttonStyle(DeskLinkStyle())
-        }
-    }
-
-    private func codeCard(_ code: String, phone: String) -> some View {
-        VStack(spacing: 18) {
-            Text(Self.spaced(code))
-                .font(.system(size: 76, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(Desk.text)
-                .accessibilityLabel("Code " + code.map(String.init).joined(separator: " "))
-            Text("The same code must show on \(phone). If it does, accept it on the iPhone.")
-                .font(.system(size: 17)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
-            Button("Cancel") { model.retryPairing() }.buttonStyle(DeskLinkStyle())
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity)
-        .deskCard(radius: 30)
-    }
-
-    private func failed(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 40)).foregroundStyle(Desk.bad)
-            Text(message).font(.system(size: 17)).foregroundStyle(Desk.text).multilineTextAlignment(.center)
-            Button("Try again") { model.retryPairing() }.buttonStyle(DeskButtonStyle())
-        }
-    }
-
-    static func spaced(_ code: String) -> String {
-        code.count == 6 ? code.prefix(3) + " " + code.suffix(3) : code
-    }
-}
-
 struct WaitingView: View {
     @ObservedObject var model: ScreenModel
 
+    private var names: [String] {
+        model.aware.supported ? model.awareDevices.compactMap { $0.name } : model.peers.map { $0.name }
+    }
+    private var pairedCount: Int { model.aware.supported ? model.awareDevices.count : model.peers.count }
+    private var needsPairing: Bool { model.aware.supported && pairedCount == 0 }
+
     private var title: String {
         if !model.autoConnect { return "Disconnected" }
-        if model.peers.count == 1, let name = model.peers.first?.name, !name.isEmpty { return "Looking for \(name)" }
+        if needsPairing { return "Pair with your iPhone" }
+        if pairedCount == 1, let name = names.first, !name.isEmpty { return "Looking for \(name)" }
         return "Looking for your iPhone"
     }
 
@@ -131,7 +48,11 @@ struct WaitingView: View {
                 .font(.system(size: 54, weight: .light))
                 .foregroundStyle(Desk.accentLight)
             Text(title).font(.system(size: 28, weight: .bold)).foregroundStyle(Desk.text).multilineTextAlignment(.center)
-            if model.autoConnect {
+            if needsPairing {
+                Text("Open Tuxedo on your iPhone, go to Settings, then iPad screens, and choose Pair an iPad. Then choose Pair with iPhone here.")
+                    .font(.system(size: 16)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
+                PairWithPhoneButton(model: model, prominent: true).padding(.top, 8)
+            } else if model.autoConnect {
                 Text("Open Tuxedo on your iPhone and start your machine. The picture comes here by itself.")
                     .font(.system(size: 16)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
                 ProgressView().padding(.top, 4)
@@ -139,14 +60,19 @@ struct WaitingView: View {
                 Button("Connect") { model.connectNow() }.buttonStyle(DeskButtonStyle()).padding(.top, 8)
             }
             BitratePicker(model: model).padding(16).deskCard().padding(.top, 8)
-            DirectLinkSwitch().padding(16).deskCard()
             if !model.windowFillsScreen {
                 Text(WindowHint.text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
             }
             if model.showsCornerHint { CornerHintCard(model: model) }
             VStack(spacing: 2) {
-                Button("Pair with another iPhone") { model.beginPairing() }.buttonStyle(DeskLinkStyle())
-                forget
+                if model.aware.supported {
+                    if !needsPairing { PairWithPhoneButton(model: model, prominent: false) }
+                    Text("To remove a paired iPhone, use the system Settings app.")
+                        .font(.system(size: 13)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
+                } else {
+                    Text("This iPad cannot use Wi-Fi Aware, so it cannot pair with an iPhone.")
+                        .font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
+                }
             }
             .padding(.top, 10)
         }
@@ -154,19 +80,34 @@ struct WaitingView: View {
         .deskColumn()
         .frame(maxHeight: .infinity)
     }
+}
 
-    @ViewBuilder private var forget: some View {
-        if model.peers.count > 1 {
-            Menu {
-                ForEach(model.peers, id: \.id) { peer in
-                    Button(peer.name.isEmpty ? "This iPhone" : peer.name, role: .destructive) { model.forget(peer) }
+/// "Pair with iPhone": the system shows the list of iPhones, and the PIN typed here is the one the iPhone shows.
+struct PairWithPhoneButton: View {
+    @ObservedObject var model: ScreenModel
+    let prominent: Bool
+
+    var body: some View {
+        #if canImport(WiFiAware) && canImport(DeviceDiscoveryUI)
+        if #available(iOS 26.0, *), let service = WASubscribableService.allServices[LinkAware.serviceName] {
+            let provider: WASubscriberBrowser = .wifiAware(.connecting(to: .userSpecifiedDevices, from: service))
+            DevicePicker(provider, onSelect: { endpoint in
+                model.awarePicked(AwareEndpoint(deviceID: endpoint.device.id, name: endpoint.device.name ?? endpoint.device.pairingInfo?.pairingName, raw: endpoint))
+            }, label: {
+                if prominent {
+                    Text("Pair with iPhone")
+                        .font(.system(size: 19, weight: .bold)).foregroundStyle(Color.white)
+                        .frame(maxWidth: .infinity).frame(height: 58)
+                        .background(Desk.accent, in: Capsule())
+                } else {
+                    Text("Pair with another iPhone")
+                        .font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.accentLight).padding(.vertical, 6)
                 }
-            } label: {
-                Text("Forget an iPhone").font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.bad).padding(.vertical, 6)
-            }
-        } else if let peer = model.peers.first {
-            Button("Forget this iPhone") { model.forget(peer) }.buttonStyle(DeskLinkStyle(tint: Desk.bad))
+            }, fallback: {
+                Text("This iPad cannot pair with an iPhone.").font(.system(size: 15)).foregroundStyle(Desk.dim)
+            })
         }
+        #endif
     }
 }
 
@@ -290,23 +231,6 @@ struct BitratePicker: View {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-        }
-    }
-}
-
-/// The Direct link switch: writes `link.p2p` on, or auto. For an iPhone that is not on the same Wi-Fi network.
-struct DirectLinkSwitch: View {
-    @AppStorage(LinkP2PMode.defaultsKey) private var mode = LinkP2PMode.auto.rawValue
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: Binding(get: { mode == LinkP2PMode.on.rawValue },
-                                 set: { mode = $0 ? LinkP2PMode.on.rawValue : LinkP2PMode.auto.rawValue })) {
-                Text("Direct link (no Wi-Fi network)").font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.text)
-            }
-            .tint(Desk.accent)
-            Text("Turn on when the iPad and iPhone are not on the same Wi-Fi network. It can make the picture stutter on a Wi-Fi network.")
-                .font(.system(size: 13)).foregroundStyle(Desk.dim)
         }
     }
 }

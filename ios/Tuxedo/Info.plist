@@ -117,5 +117,13 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>WiFiAwareServices</key>
+	<dict>
+		<key>_tuxedo-screen._tcp</key>
+		<dict>
+			<key>Publishable</key>
+			<dict/>
+		</dict>
+	</dict>
 </dict>
 </plist>

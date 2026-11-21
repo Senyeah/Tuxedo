@@ -2,23 +2,18 @@
 import SwiftUI
 import UIKit
 
-/// Drives the three screens: pairing, waiting, and the picture. Main thread only.
+/// Drives the two screens: waiting and the picture. Main thread only.
 /// Link callbacks come on other queues and hop to the main queue in order (a Task would not keep the order of video frames).
 @MainActor
 final class ScreenModel: ObservableObject {
-    enum Screen: Equatable { case pairing, waiting, picture }
-
-    enum PairingStage: Equatable {
-        case list
-        case connecting(phone: String)
-        case code(String, phone: String)
-        case failed(String)
-    }
+    enum Screen: Equatable { case waiting, picture }
 
     @Published private(set) var screen: Screen
-    @Published private(set) var phones: [LinkEndpoint] = []
-    @Published private(set) var pairingStage: PairingStage = .list
+    /// iPhones with a fallback key.
     @Published private(set) var peers: [LinkPeer]
+    /// The iPhones the system paired with this iPad.
+    @Published private(set) var awareDevices: [AwareDevice] = []
+    @Published private(set) var aware: AwareStatus
     @Published private(set) var phoneState: LinkState = .running
     @Published private(set) var videoSize = CGSize.zero
     /// False after "Disconnect": the app waits for the owner to tap Connect.
@@ -42,14 +37,10 @@ final class ScreenModel: ObservableObject {
 
     private let store: LinkKeyStoring
     private let browser = LinkBrowser()
-    private let p2pBrowser = LinkBrowser(peerToPeer: true)
-    private var infraResults: [LinkEndpoint] = []
-    private var p2pResults: [LinkEndpoint] = []
-    private var discovery = LinkDiscoveryPolicy()
-    private var netWatch = AWDLWatch()
-    private let wifi = LinkWiFiMonitor.shared
-    private var wifiObserver: Int?
-    private var defaultsObserver: NSObjectProtocol?
+    private let awareBrowser = AwareBrowsing()
+    private var transport = LinkTransportPolicy(role: .subscriber)
+    private var stopDeviceWatch: (() -> Void)?
+    private var graceTask: Task<Void, Never>?
     private var browsing = false
     private var active = false
     private var lastResults: [LinkEndpoint] = []
@@ -61,9 +52,6 @@ final class ScreenModel: ObservableObject {
     private var points = CGSize(width: 1024, height: 768)
     private var scale: CGFloat = 2
     private var sentSize: (UInt32, UInt32)?
-    private var pairing: PairingSession?
-    private var pairingKey: Data?
-    private var pairingPhone: LinkEndpoint?
     private(set) weak var scene: UIWindowScene?
     private var sent = SentCounts()
     private var statsTask: Task<Void, Never>?
@@ -92,29 +80,37 @@ final class ScreenModel: ObservableObject {
         self.store = store
         let known = store.peers()
         peers = known
-        screen = known.isEmpty ? .pairing : .waiting
+        aware = LinkAware.status(.subscribe)
+        screen = .waiting
         input = InputHub { [weak self] m in self?.send(m) }
-        ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s (stored \(UserDefaults.standard.object(forKey: BitrateChoice.defaultsKey) == nil ? "none, default" : "yes")) edgeInset=\(edgeInset)pt p2p=\(LinkP2PMode.current.rawValue) decode=\(video.usesDecoder ? "VTDecompressionSession" : "direct")")
+        ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s (stored \(UserDefaults.standard.object(forKey: BitrateChoice.defaultsKey) == nil ? "none, default" : "yes")) edgeInset=\(edgeInset)pt transport=\(transport.override.rawValue) decode=\(video.usesDecoder ? "VTDecompressionSession" : "direct")")
         video.onNeedKeyframe = { [weak self] why in
             ScreenLog.log("keyframe", "needKeyframe sent: \(why)")
             self?.send(.needKeyframe)
         }
         ScreenLog.log("boot", "screen=\(screen) peers=\(known.map { "\($0.name)/\($0.id.prefix(8))" }) device=\(store.localDeviceID().prefix(8))")
-        for (b, net) in [(browser, LinkNet.infra), (p2pBrowser, LinkNet.p2p)] {
-            b.onResults = { [weak self] results in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.found(results, from: net) } }
-            }
-            b.onFailed = { [weak self] why in
-                NSLog("screen browse: %@", why)
-                ScreenLog.log("browse", "FAILED net=\(net.rawValue) error=\(why)")
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.browseFailed() } }
-            }
+        ScreenLog.log("aware", "capability supported=\(aware.supported) (\(aware.reason))")
+        browser.onResults = { [weak self] results in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.found(results) } }
         }
-        LinkNetRegistry.shared.onChange = { c in ScreenLog.log("net", "p2pObjects=\(c.text) all=\(c.totalText) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)") }
-        wifiObserver = wifi.observe { [weak self] r in MainActor.assumeIsolated { self?.wifiChanged(r) } }
-        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.modeMaybeChanged() }
+        browser.onFailed = { [weak self] why in
+            NSLog("screen browse: %@", why)
+            ScreenLog.log("browse", "FAILED transport=network error=\(why)")
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.browseFailed() } }
         }
+        awareBrowser.onEndpoint = { [weak self] e in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectAware(e, force: false) } }
+        }
+        awareBrowser.onEvent = { text in ScreenLog.log("aware", text) }
+        awareBrowser.onFailed = { [weak self] why in
+            ScreenLog.log("aware", "browser FAILED error=\(why)")
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.awareBrowseFailed() } }
+        }
+        stopDeviceWatch = LinkAware.watchDevices(.subscribe, onChange: { [weak self] list in
+            MainActor.assumeIsolated { self?.devicesChanged(list) }
+        }, onError: { why in
+            ScreenLog.log("aware", "paired devices FAILED error=\(why)")
+        })
     }
 
     func dismissCornerHint() {
@@ -140,7 +136,6 @@ final class ScreenModel: ObservableObject {
             retry?.cancel()
             input.releaseAll()
             dropConnection()
-            cancelPairing()
             if screen == .picture { screen = .waiting }
             applyScreen()
         }
@@ -149,86 +144,61 @@ final class ScreenModel: ObservableObject {
     // MARK: browsing
 
     private func startBrowsing() {
-        // No browser while a connection exists: it keeps AWDL on, and AWDL costs the link its steady delay.
+        // No browser while a connection exists: the radio rests (Apple's advice for power).
         guard active, !browsing, screen != .picture, connection == nil else { return }
-        discovery = LinkDiscoveryPolicy()
-        discovery.begin(hasInfraWiFi: wifi.current?.has)
-        ScreenLog.log("browse", "start p2pMode=\(discovery.mode.rawValue) infraWiFi=\(wifi.current.map { "\($0.has)" } ?? "unknown")")
+        transport.aware(supported: aware.supported, paired: awareDevices.count)
+        transport.begin(now: LinkConnection.clock())
+        ScreenLog.log("browse", "start \(transport.text)")
         browsing = true
         lastResults = []
-        infraResults = []
-        p2pResults = []
         applyBrowsers()
-        logNet("browse start")
+        scheduleGrace()
     }
 
-    /// A phone result this screen can use now: a paired phone's link listener, or any pairing listener on the pairing screen.
-    private func isMatch(_ e: LinkEndpoint) -> Bool {
-        if screen == .pairing { return e.mode == .pair }
-        return e.mode == .link && e.forScreenID == store.localDeviceID() && store.key(peerID: e.deviceID) != nil
-    }
-
-    /// Runs the browsers the policy wants now: infra always, peer-to-peer only with no infrastructure Wi-Fi or the Direct link switch.
+    /// Wi-Fi Aware browses when the policy says so. Bonjour browsing costs little and tells the policy whether a fallback exists.
     private func applyBrowsers() {
-        let want = discovery.browsers()
-        if want.contains(.infra) { browser.start() } else { browser.stop() }
-        if want.contains(.p2p) {
-            if !p2pBrowser.isRunning {
-                p2pBrowser.start()
-                ScreenLog.log("net", "p2p browser started: \(discovery.p2pReason)")
+        if transport.wantsAware {
+            if !awareBrowser.isRunning {
+                ScreenLog.log("aware", "browser start")
+                awareBrowser.start()
             }
-        } else if p2pBrowser.isRunning {
-            p2pBrowser.stop()
-            p2pResults = []
-            ScreenLog.log("net", "p2p browser stopped")
+        } else if awareBrowser.isRunning {
+            ScreenLog.log("aware", "browser stop")
+            awareBrowser.stop()
         }
+        if transport.override != .aware { browser.start() } else { browser.stop() }
     }
 
-    private func wifiChanged(_ r: LinkWiFiMonitor.Reading) {
-        ScreenLog.log("net", "infraWiFi=\(r.has) (\(r.text))")
-        discovery.wifi(r.has)
-        guard browsing else { return }
-        applyBrowsers()
-        reMerge()
-        logNet("wifi changed")
-    }
-
-    /// The Direct link switch writes UserDefaults. Apply a new mode at once.
-    private func modeMaybeChanged() {
-        let m = LinkP2PMode.current
-        guard m != discovery.mode else { return }
-        ScreenLog.log("net", "link.p2p=\(m.rawValue)")
-        discovery.setMode(m)
-        guard browsing else { return }
-        applyBrowsers()
-        reMerge()
-        logNet("mode changed")
-    }
-
-    private func logNet(_ why: String) {
-        let s = netWatch.sample()
-        ScreenLog.log("net", "\(why): \(s.text) addressed=\(s.addressed) p2pObjects=\(LinkNetRegistry.shared.counts.text) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)")
-        if let c = s.change { ScreenLog.log("net", c) }
+    /// The end of the grace time lets the fallback in: ask the policy again then.
+    private func scheduleGrace() {
+        graceTask?.cancel()
+        graceTask = nil
+        guard browsing, let at = transport.nextCheck(now: LinkConnection.clock()) else { return }
+        graceTask = Task { [weak self] in
+            let wait = at - LinkConnection.clock()
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000) }
+            guard !Task.isCancelled else { return }
+            ScreenLog.log("transport", "Wi-Fi Aware made no link in \(Int(LinkTransportPolicy.awareGrace)) s: the network link may be used")
+            self?.tryConnect()
+        }
     }
 
     private func stopBrowsing() {
         guard browsing else { return }
         ScreenLog.log("browse", "stop")
         browsing = false
+        graceTask?.cancel()
+        graceTask = nil
         browser.stop()
-        p2pBrowser.stop()
-        discovery.end()
+        awareBrowser.stop()
+        transport.stop()
         lastResults = []
-        infraResults = []
-        p2pResults = []
-        phones = []
     }
 
     private func browseFailed() {
         // The browser died (for example, no local network access). Start it again after a pause.
         guard browsing else { return }
         stopBrowsing()
-        browsing = false
         retry?.cancel()
         retry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -237,53 +207,80 @@ final class ScreenModel: ObservableObject {
         }
     }
 
-    private func found(_ results: [LinkEndpoint], from source: LinkNet) {
+    private func awareBrowseFailed() {
         guard browsing else { return }
-        if source == .infra { infraResults = results } else if p2pBrowser.isRunning { p2pResults = results }
-        reMerge(from: source)
+        awareBrowser.stop()
+        ScreenLog.log("aware", "browser restart in 5 s")
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, self.browsing else { return }
+            self.applyBrowsers()
+        }
     }
 
-    private func reMerge(from source: LinkNet = .infra) {
-        // The same service can come from both browsers. Keep one of each (phone, mode, screen, net), the infra browser's first.
-        var seen = Set<String>()
-        let merged = (infraResults + p2pResults).filter {
-            seen.insert("\($0.deviceID)|\($0.mode.rawValue)|\($0.forScreenID ?? "-")|\($0.net.rawValue)").inserted
+    private func devicesChanged(_ list: [AwareDevice]) {
+        ScreenLog.log("aware", "paired devices count=\(list.count) \(list.map { "\($0.name ?? "unnamed")/\($0.id)" })")
+        awareDevices = list
+        // No pairing left: the fallback keys go too. The next Wi-Fi Aware link hands them over again.
+        if list.isEmpty, !peers.isEmpty {
+            ScreenLog.log("aware", "no paired device: fallback keys removed (\(peers.count))")
+            for p in peers { store.forget(peerID: p.id) }
+            peers = store.peers()
         }
-        let text = merged.map { "\($0.name) id=\($0.deviceID.prefix(8)) mode=\($0.mode.rawValue) net=\($0.net.rawValue) on=\($0.interfaceNames.joined(separator: ",")) for=\($0.forScreenID?.prefix(8).description ?? "-")" }.sorted()
+        transport.aware(supported: aware.supported, paired: list.count)
+        guard browsing else { return }
+        applyBrowsers()
+        scheduleGrace()
+    }
+
+    private func found(_ results: [LinkEndpoint]) {
+        guard browsing else { return }
+        let text = results.map { "\($0.name) id=\($0.deviceID.prefix(8)) for=\($0.forScreenID.prefix(8))" }.sorted()
         if text.joined() != lastBrowse {
             lastBrowse = text.joined()
-            ScreenLog.log("browse", "results (\(merged.count)) from \(source.rawValue) browser: \(text.isEmpty ? "none" : text.joined(separator: "; "))")
+            ScreenLog.log("browse", "results transport=network (\(results.count)): \(text.isEmpty ? "none" : text.joined(separator: "; "))")
         }
-        lastResults = merged
-        var onePhone = Set<String>()
-        // One row for each phone, its infra service first.
-        phones = merged.filter { $0.mode == .pair }.sorted { ($0.net == .infra ? 0 : 1, $0.name) < ($1.net == .infra ? 0 : 1, $1.name) }
-            .filter { onePhone.insert($0.deviceID).inserted }.sorted { $0.name < $1.name }
+        lastResults = results
         tryConnect()
     }
 
     // MARK: connecting
 
+    /// The fallback: a phone's Bonjour listener for this iPad, when the policy lets it in.
     private func tryConnect() {
-        guard active, autoConnect, screen == .waiting, connection == nil else { return }
-        // Each paired iPad has its own phone listener, marked with `for`. An old phone without it is not matched.
-        let candidates = lastResults.filter { isMatch($0) }
-        guard let choice = discovery.choose(candidates.map { .init(id: $0.deviceID, net: $0.net) }),
-              let phone = candidates.first(where: { $0.deviceID == choice.id && ($0.net == .p2p) == choice.p2p })
-                ?? candidates.first(where: { $0.deviceID == choice.id }),
-              let key = store.key(peerID: phone.deviceID) else { return }
+        guard active, autoConnect, screen == .waiting, connection == nil, browsing else { return }
+        // Each paired phone has its own listener, marked with `for`.
+        let candidates = lastResults.filter { $0.forScreenID == store.localDeviceID() && store.key(peerID: $0.deviceID) != nil }
+        guard transport.wantsNetwork(now: LinkConnection.clock(), endpointAvailable: !candidates.isEmpty),
+              let phone = candidates.first, let key = store.key(peerID: phone.deviceID) else { return }
+        ScreenLog.log("connect", "attempt phone=\(phone.name) id=\(phone.deviceID.prefix(8)) transport=network \(transport.text)")
+        begin(LinkBrowser.connect(to: phone, psk: key, identity: store.localDeviceID()), phoneName: phone.name)
+    }
+
+    /// A paired phone publishes. `force`: the system picker just chose it, before the paired list shows it.
+    private func connectAware(_ e: AwareEndpoint, force: Bool) {
+        guard active, autoConnect, screen == .waiting, connection == nil, browsing, force || transport.wantsAware else { return }
+        guard let c = e.connect() else {
+            ScreenLog.log("connect", "aware endpoint could not connect")
+            return
+        }
+        ScreenLog.log("connect", "attempt phone=\(e.name ?? "?") device=\(e.deviceID) transport=aware \(transport.text)")
+        begin(c, phoneName: e.name ?? "iPhone")
+    }
+
+    /// Both links: from here the frames, the touch input and the stats are the same.
+    private func begin(_ c: LinkConnection, phoneName: String) {
         generation += 1
         let gen = generation
         cursor.begin(gen)
-        ScreenLog.log("connect", "attempt phone=\(phone.name) id=\(phone.deviceID.prefix(8)) gen=\(gen) net=\(phone.net.rawValue) peerToPeer=\(choice.p2p) foundOn=\(phone.interfaceNames)")
-        if choice.p2p { ScreenLog.log("net", "p2p connection started: \(discovery.p2pReason)") }
-        let c = LinkBrowser.connect(to: phone, psk: key, identity: store.localDeviceID(), peerToPeer: choice.p2p)
         connection = c
         stopBrowsing()
-        logNet("connect start")
+        transport.connected(c.transport)
+        let kind = c.transport.rawValue
         c.onPath = { info, initial in
-            ScreenLog.log("path", "\(initial ? "at ready" : "changed") phone=\(phone.name) foundOn=\(phone.interfaceNames) net=\(phone.net.rawValue) peerToPeer=\(choice.p2p) p2pMode=\(LinkP2PMode.current.rawValue) \(info.text)")
+            ScreenLog.log("path", "\(initial ? "at ready" : "changed") phone=\(phoneName) transport=\(kind) \(info.text)")
         }
+        c.onMetrics = { text in ScreenLog.log("link", text) }
         // The phone counts frames in flight: every frame is answered, decoded or dropped. The decoder's queue answers.
         let counter = acks
         video.onHandled = { [weak c] pts in
@@ -306,15 +303,29 @@ final class ScreenModel: ObservableObject {
         switch s {
         case .connecting: break
         case .ready:
-            ScreenLog.log("connect", "tls ready")
+            let kind = connection?.transport
+            ScreenLog.log("connect", "link ready transport=\(kind?.rawValue ?? "?")")
+            // First on a Wi-Fi Aware link: tell the phone who this iPad is. It answers with the key of the fallback link.
+            if kind == .aware { connection?.send(.peerIdentity(deviceID: store.localDeviceID(), name: UIDevice.current.name)) }
             sendHello()
         case let .closed(reason):
-            ScreenLog.log("connect", "closed reason=\(reason ?? "closed by this side") screen=\(screen)")
+            let kind = connection?.transport
+            ScreenLog.log("connect", "closed reason=\(reason ?? "closed by this side") transport=\(kind?.rawValue ?? "?") screen=\(screen)")
             dropConnection()
             if screen == .picture { screen = .waiting }
             applyScreen()
-            startBrowsing()
-            scheduleRetry()
+            if kind == .aware {
+                // The browser finds the phone at once: a pause stops a tight loop of failed connects.
+                retry?.cancel()
+                retry = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled else { return }
+                    self?.startBrowsing()
+                }
+            } else {
+                startBrowsing()
+                scheduleRetry()
+            }
         }
     }
 
@@ -332,6 +343,7 @@ final class ScreenModel: ObservableObject {
         generation += 1
         cursor.end()
         if connection != nil { ScreenLog.log("connect", "drop connection") }
+        transport.ended(now: LinkConnection.clock())
         stopStats()
         connection?.close()
         connection = nil
@@ -364,6 +376,11 @@ final class ScreenModel: ObservableObject {
             audio.start(rate: Int(rate), channels: Int(channels))
         case let .audio(data):
             audio.push(data, arrived: arrived)
+        case .fallbackKey:
+            // Only a Wi-Fi Aware link carries keys: the system encrypts it.
+            guard connection?.transport == .aware, let peer = LinkKeyExchange.screenReceive(m, store: store) else { break }
+            ScreenLog.log("connect", "fallback key stored for phone \(peer.name) id=\(peer.id.prefix(8)) received over aware")
+            peers = store.peers()
         case let .state(s):
             ScreenLog.log("state", "received \(s) (was \(phoneState))")
             phoneState = s
@@ -484,9 +501,7 @@ final class ScreenModel: ObservableObject {
         line += " | rtt=\(c.rtt.text)"
         line += " | sent down=\(sent.down) move=\(sent.move) up=\(sent.up) frame=\(sent.touchFrame) cancel=\(sent.touchCancel) notSent=\(sent.notSent) mouse=\(sent.mouse) key=\(sent.key) needKey=\(sent.needKey) acks=\(acks.value)"
         line += " | target=\(bitrateMbit)Mbit/s edgeInset=\(Int(edgeInset))pt"
-        let net = netWatch.sample()
-        line += " | \(net.text) p2pObjects=\(LinkNetRegistry.shared.counts.text) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)"
-        if let c = net.change { ScreenLog.log("net", c) }
+        line += " | transport=\(connection?.transport.rawValue ?? "-")"
         line += " | cancelled=\(cancelled) nearCorner=\(cancelledNearCorner)"
         line += " | pointerLock=\(input.lockHeld ? "held" : "not held") phone=\(phoneState)"
         ScreenLog.log("stats", line)
@@ -583,111 +598,15 @@ final class ScreenModel: ObservableObject {
         tryConnect()
     }
 
-    func forget(_ peer: LinkPeer) {
-        store.forget(peerID: peer.id)
-        peers = store.peers()
-        if peers.isEmpty {
-            dropConnection()
-            autoConnect = true
-            screen = .pairing
-            applyScreen()
-            startBrowsing()
-        } else if connection != nil {
-            endLink(retry: false)
-        }
-    }
+    // MARK: pairing (the system's picker does it)
 
-    // MARK: pairing
-
-    func beginPairing() {
-        dropConnection()
-        retry?.cancel()
-        pairingStage = .list
-        screen = .pairing
-        applyScreen()
-        startBrowsing()
-    }
-
-    /// Back from the pairing screen to waiting. Only when a phone is paired.
-    func leavePairing() {
-        guard !peers.isEmpty else { return }
-        cancelPairing()
-        screen = .waiting
+    /// The owner chose a phone in the system picker. The system paired it: connect at once.
+    func awarePicked(_ e: AwareEndpoint) {
+        ScreenLog.log("aware", "picker chose \(e.name ?? "a phone") device=\(e.deviceID)")
         autoConnect = true
-        applyScreen()
-        tryConnect()
-    }
-
-    func pair(with phone: LinkEndpoint) {
-        guard pairingStage == .list || isFailed else { return }
-        cancelPairing()
-        pairingPhone = phone
-        pairingStage = .connecting(phone: phone.name)
-        let p2p = phone.net == .p2p && discovery.p2pAllowed
-        if p2p { ScreenLog.log("net", "p2p pairing connection started: \(discovery.p2pReason)") }
-        let session = PairingSession(endpoint: phone.endpoint, deviceID: store.localDeviceID(), name: UIDevice.current.name, peerToPeer: p2p)
-        session.onCode = { [weak self, weak session] code, key in
-            guard let self, self.pairing === session else { return }
-            self.pairingKey = key
-            self.pairingStage = .code(code, phone: phone.name)
-        }
-        session.onVerdict = { [weak self, weak session] verdict in
-            guard let self, self.pairing === session else { return }
-            self.pairingEnded(verdict)
-        }
-        session.onFailed = { [weak self, weak session] why in
-            guard let self, self.pairing === session else { return }
-            NSLog("screen pairing: %@", why)
-            ScreenLog.log("pairing", "FAILED error=\(why)")
-            self.pairing = nil
-            self.pairingKey = nil
-            self.pairingStage = .failed("Pairing stopped. Check that both devices have Wi-Fi on, then try again.")
-        }
-        pairing = session
-        session.start()
-    }
-
-    private var isFailed: Bool {
-        if case .failed = pairingStage { return true }
-        return false
-    }
-
-    func retryPairing() {
-        cancelPairing()
-    }
-
-    /// The key is stored only after the phone says "accepted".
-    private func pairingEnded(_ verdict: PairingVerdict) {
-        let phone = pairingPhone, key = pairingKey
-        pairing = nil
-        pairingKey = nil
-        pairingPhone = nil
-        switch verdict {
-        case .accepted:
-            ScreenLog.log("pairing", "accepted by \(phone?.name ?? "?")")
-            guard let phone, let key else {
-                pairingStage = .failed("Pairing stopped. Try again.")
-                return
-            }
-            store.save(key: key, peerID: phone.deviceID, peerName: phone.name)
-            peers = store.peers()
-            pairingStage = .list
-            screen = .waiting
-            autoConnect = true
-            applyScreen()
-            tryConnect()
-        case .rejected:
-            ScreenLog.log("pairing", "rejected")
-            pairingStage = .failed("The iPhone did not accept the code. Try again.")
-        }
-    }
-
-    private func cancelPairing() {
-        pairing?.cancel()
-        pairing = nil
-        pairingKey = nil
-        pairingPhone = nil
-        pairingStage = .list
+        guard active, screen == .waiting, connection == nil else { return }
+        startBrowsing()
+        connectAware(e, force: true)
     }
 
     // MARK: screen

@@ -138,7 +138,8 @@ final class ScreenLink: ObservableObject {
 
     private struct Active {
         let connection: LinkConnection
-        let peer: LinkPeer
+        /// A Wi-Fi Aware link names its iPad when the iPad's identity message comes in.
+        var peer: LinkPeer
         let generation: Int
     }
 
@@ -147,24 +148,21 @@ final class ScreenLink: ObservableObject {
     private let now: () -> TimeInterval
     private let advertise: Bool
     private var policy = ScreenLinkPolicy()
+    private var transport: LinkTransportPolicy
     private var display: DisplayRouter?
     private let targetID = UUID()
-    /// Per paired iPad: an infra listener, and a peer-to-peer one only while `LinkDiscoveryPolicy` allows it.
+    /// The fallback link: one Bonjour listener for each iPad that has a key.
     private struct Listening {
-        var infra: LinkListener?
-        var p2p: LinkListener?
+        let listener: LinkListener
         let key: Data
-        var all: [LinkListener] { [infra, p2p].compactMap { $0 } }
     }
     private var listeners: [String: Listening] = [:]
-    private var discovery = LinkDiscoveryPolicy()
-    private var netWatch = AWDLWatch()
-    private let wifi: LinkWiFiMonitor
-    private var wifiObserver: Int?
-    private var defaultsObserver: NSObjectProtocol?
+    private let awareListener = AwareListening()
+    private var knownPeers: [LinkPeer] = []
+    private var knownAware: [AwareDevice] = []
+    private var pairedCount: Int { peers.aware.supported && transport.override != .network ? knownAware.count : knownPeers.count }
     /// The port of each peer's listener. For tests, which dial it.
     private(set) var ports: [String: NWEndpoint.Port] = [:]
-    private var knownPeers: [LinkPeer] = []
     private var active: Active?
     private var generation = 0
     private var pending: [(inout ScreenLinkPolicy) -> [ScreenLinkPolicy.Command]] = []
@@ -191,9 +189,9 @@ final class ScreenLink: ObservableObject {
         var gateLogged = false
     }
 
-    init(peers: ScreenPeers, engine: ScreenLinkEngine, advertise: Bool = true, wifi: LinkWiFiMonitor = .shared,
+    init(peers: ScreenPeers, engine: ScreenLinkEngine, advertise: Bool = true, transport: LinkTransportOverride = .current,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.wifi = wifi
+        self.transport = LinkTransportPolicy(role: .publisher, override: transport)
         self.peers = peers
         self.engine = engine
         self.advertise = advertise
@@ -207,16 +205,20 @@ final class ScreenLink: ObservableObject {
         guard self.display == nil else { return }
         self.display = display
         display.remoteSink = self
-        LinkNetRegistry.shared.onChange = { c in LinkLog.log("net p2pObjects=\(c.text) all=\(c.totalText) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)", async: true) }
-        wifiObserver = wifi.observe { [weak self] r in MainActor.assumeIsolated { self?.wifiChanged(r) } }
-        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.modeMaybeChanged() }
+        awareListener.onConnection = { [weak self] conn in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.incoming(conn, from: LinkPeer(id: "aware", name: "iPad")) } }
+        }
+        awareListener.onEvent = { text in LinkLog.log("aware \(text)") }
+        awareListener.onFailed = { [weak self] why in
+            LinkLog.log("aware listener FAILED error=\(why)")
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.awareListenerFailed() } }
         }
         display.$guestHidden
             .sink { [weak self] hidden in MainActor.assumeIsolated { self?.guestHidden(hidden) } }
             .store(in: &cancellables)
-        peers.$peers
-            .sink { [weak self] list in MainActor.assumeIsolated { self?.peersChanged(list) } }
+        // Paired devices and fallback keys both change what can link. `peersChanged` reads them again.
+        Publishers.CombineLatest(peers.$peers, peers.$awareDevices)
+            .sink { [weak self] list, devices in MainActor.assumeIsolated { self?.peersChanged(list, devices) } }
             .store(in: &cancellables)
         #if canImport(UIKit)
         let center = NotificationCenter.default
@@ -266,11 +268,6 @@ final class ScreenLink: ObservableObject {
         statsTask?.cancel()
         statsTask = nil
         display?.remoteSink = nil
-        LinkNetRegistry.shared.onChange = nil
-        if let wifiObserver { wifi.remove(wifiObserver) }
-        wifiObserver = nil
-        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
-        defaultsObserver = nil
         display = nil
     }
 
@@ -333,7 +330,7 @@ final class ScreenLink: ObservableObject {
     private func execute(_ c: ScreenLinkPolicy.Command) {
         switch c {
         case let .listen(on):
-            LinkLog.log("listen \(on ? "on" : "off") (paired iPads: \(knownPeers.count))")
+            LinkLog.log("listen \(on ? "on" : "off") (paired iPads: \(pairedCount))")
             if on { reconcileListeners() } else { stopListeners() }
         case let .addTarget(w, h):
             LinkLog.log("remote target add \(w)x\(h)")
@@ -410,93 +407,89 @@ final class ScreenLink: ObservableObject {
             setOnFree: { conn.setOnVideoFree($0) })
     }
 
-    // MARK: listeners: for each paired iPad, advertised with `for`
+    // MARK: listeners: Wi-Fi Aware first, then one Bonjour listener for each iPad with a key (the fallback)
 
-    private func peersChanged(_ list: [LinkPeer]) {
+    /// The publishers fire before the properties change: the new lists come as arguments.
+    private func peersChanged(_ list: [LinkPeer], _ devices: [AwareDevice]) {
         knownPeers = list
-        dispatch { p in p.peers(count: list.count) }
+        knownAware = devices
+        let count = pairedCount
+        dispatch { p in p.peers(count: count) }
         if policy.listening { reconcileListeners() }
-        if let a = active, !list.contains(where: { $0.id == a.peer.id }) {
+        guard let a = active else { return }
+        if a.connection.transport == .network, !list.contains(where: { $0.id == a.peer.id }) {
             cause = "the iPad was forgotten while linked"
+            dispatch { [now] p in p.closed(now: now()) }
+        } else if a.connection.transport == .aware, peers.aware.supported, devices.isEmpty {
+            cause = "the pairing was removed while linked"
             dispatch { [now] p in p.closed(now: now()) }
         }
     }
 
     private func stopListeners() {
-        if !listeners.isEmpty { LinkLog.log("listeners stopped (\(listeners.count))") }
-        for (_, l) in listeners { l.all.forEach { $0.stop() } }
+        if !listeners.isEmpty || awareListener.isRunning {
+            LinkLog.log("listeners stopped (aware=\(awareListener.isRunning) network=\(listeners.count))")
+        }
+        awareListener.stop()
+        for (_, l) in listeners { l.listener.stop() }
         listeners = [:]
         ports = [:]
-        discovery.end()
+        transport.stop()
     }
 
-    private func wifiChanged(_ r: LinkWiFiMonitor.Reading) {
-        LinkLog.log("net infraWiFi=\(r.has) (\(r.text))")
-        discovery.wifi(r.has)
-        if policy.listening { reconcileListeners() }
-    }
-
-    /// The Direct link switch writes UserDefaults. Apply a new mode at once.
-    private func modeMaybeChanged() {
-        let m = LinkP2PMode.current
-        guard m != discovery.mode else { return }
-        LinkLog.log("net link.p2p=\(m.rawValue)")
-        discovery.setMode(m)
-        if policy.listening { reconcileListeners() }
-    }
-
-    /// Infra listeners for each paired iPad with its current key start at once. Peer-to-peer ones run only while the policy
-    /// allows (no infrastructure Wi-Fi, or the Direct link switch) and no link is up. New and changed keys restart; gone ones stop.
+    /// Wi-Fi Aware listens when the policy says so. The fallback listeners for each iPad with its current key start at once,
+    /// since a screen decides when to use them. New and changed keys restart; gone ones stop.
     private func reconcileListeners() {
-        if !discovery.started {
-            discovery = LinkDiscoveryPolicy()
-            discovery.begin(hasInfraWiFi: wifi.current?.has)
-            LinkLog.log("listen p2pMode=\(discovery.mode.rawValue) infraWiFi=\(wifi.current.map { "\($0.has)" } ?? "unknown")")
+        transport.aware(supported: peers.aware.supported, paired: knownAware.count)
+        if transport.waitingSince == nil {
+            transport.begin(now: now())
+            LinkLog.log("listen \(transport.text)")
         }
-        let nets = discovery.listeners(linkUp: active != nil)
-        let wanted = Dictionary(uniqueKeysWithValues: knownPeers.compactMap { p in peers.key(for: p.id).map { (p.id, ($0, p)) } })
+        if transport.wantsAware {
+            if !awareListener.isRunning {
+                LinkLog.log("aware listener start")
+                awareListener.start()
+            }
+        } else if awareListener.isRunning {
+            LinkLog.log("aware listener stop")
+            awareListener.stop()
+        }
+        let wantNetwork = transport.wantsNetwork(now: now(), endpointAvailable: true)
+        let wanted: [String: (Data, LinkPeer)] = wantNetwork
+            ? Dictionary(uniqueKeysWithValues: knownPeers.compactMap { p in peers.key(for: p.id).map { (p.id, ($0, p)) } }) : [:]
         for (id, l) in listeners where wanted[id]?.0 != l.key {
-            LinkLog.log("listener stopped for=\(id.prefix(8)) (key changed or iPad forgotten)")
-            l.all.forEach { $0.stop() }
+            LinkLog.log("listener stopped for=\(id.prefix(8)) (key changed, iPad forgotten or network link not wanted)")
+            l.listener.stop()
             listeners[id] = nil
             ports[id] = nil
         }
-        for (id, (key, peer)) in wanted {
-            var set = listeners[id] ?? Listening(key: key)
-            if nets.contains(.infra), set.infra == nil { set.infra = startListener(id: id, key: key, peer: peer, net: .infra) }
-            if nets.contains(.p2p), set.p2p == nil { set.p2p = startListener(id: id, key: key, peer: peer, net: .p2p) }
-            if !nets.isEmpty, !nets.contains(.p2p), let l = set.p2p {
-                LinkLog.log("p2p listener stopped for=\(id.prefix(8)): infrastructure Wi-Fi back or switch off")
-                l.stop()
-                set.p2p = nil
-            }
-            if !set.all.isEmpty { listeners[id] = set }
+        for (id, (key, peer)) in wanted where listeners[id] == nil {
+            if let l = startListener(id: id, key: key, peer: peer) { listeners[id] = Listening(listener: l, key: key) }
         }
-        logNet("listeners reconciled")
+        LinkLog.log("listeners reconciled aware=\(awareListener.isRunning) network=\(listeners.count) \(transport.text)")
     }
 
-    private func startListener(id: String, key: Data, peer: LinkPeer, net: LinkNet) -> LinkListener? {
+    private func startListener(id: String, key: Data, peer: LinkPeer) -> LinkListener? {
         let name = String("\(peers.deviceName) for \(peer.name)".prefix(60))
-        let l = LinkListener(deviceID: peers.localDeviceID, name: name, mode: .link, psk: key, identity: id, forScreenID: id, peerToPeer: net == .p2p)
+        let l = LinkListener(deviceID: peers.localDeviceID, name: name, psk: key, identity: id, forScreenID: id)
         l.onConnection = { [weak self] conn in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.incoming(conn, from: peer, net: net) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.incoming(conn, from: peer) } }
         }
         l.onReady = { [weak self] port in
-            LinkLog.log("listener started for=\(id.prefix(8)) net=\(net.rawValue) name=\(name) port=\(port)")
-            DispatchQueue.main.async { MainActor.assumeIsolated { if net == .infra || self?.ports[id] == nil { self?.ports[id] = port } } }
+            LinkLog.log("listener started for=\(id.prefix(8)) transport=network name=\(name) port=\(port)")
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.ports[id] = port } }
         }
         l.onFailed = { [weak self] why in
             NSLog("screen link listener: %@", why)
-            LinkLog.log("listener FAILED for=\(id.prefix(8)) net=\(net.rawValue) error=\(why)")
+            LinkLog.log("listener FAILED for=\(id.prefix(8)) transport=network error=\(why)")
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.listenerFailed(id) } }
         }
         do {
             try l.start(advertise: advertise)
-            if net == .p2p { LinkLog.log("net p2p listener started: \(discovery.p2pReason)") }
             return l
         } catch {
             NSLog("screen link listener: %@", "\(error)")
-            LinkLog.log("listener start threw for=\(id.prefix(8)) net=\(net.rawValue) error=\(error)")
+            LinkLog.log("listener start threw for=\(id.prefix(8)) transport=network error=\(error)")
             return nil
         }
     }
@@ -504,7 +497,7 @@ final class ScreenLink: ObservableObject {
     private func listenerFailed(_ id: String) {
         guard let l = listeners[id] else { return }
         LinkLog.log("listener restart in 2 s for=\(id.prefix(8))")
-        l.all.forEach { $0.stop() }
+        l.listener.stop()
         listeners[id] = nil
         ports[id] = nil
         // Try again after a pause while the machine runs.
@@ -515,16 +508,20 @@ final class ScreenLink: ObservableObject {
         }
     }
 
-    /// One `[net]`-style line: AWDL state and the peer-to-peer objects held.
-    private func logNet(_ why: String) {
-        let s = netWatch.sample()
-        LinkLog.log("net \(why): \(s.text) addressed=\(s.addressed) p2pObjects=\(LinkNetRegistry.shared.counts.text) all=\(LinkNetRegistry.shared.counts.totalText) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)")
-        if let c = s.change { LinkLog.log("net \(c)") }
+    private func awareListenerFailed() {
+        awareListener.stop()
+        LinkLog.log("aware listener restart in 5 s")
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, self.policy.listening else { return }
+            self.reconcileListeners()
+        }
     }
 
     // MARK: connections
 
-    private func incoming(_ conn: LinkConnection, from peer: LinkPeer, net: LinkNet) {
+    /// A connection came in on any link. Not private: a test hands one over.
+    func incoming(_ conn: LinkConnection, from peer: LinkPeer) {
         if running {
             LinkLog.log("connection REFUSED peer=\(peer.name): the policy was busy")
             conn.close()
@@ -536,7 +533,7 @@ final class ScreenLink: ObservableObject {
             conn.close()
             return
         }
-        LinkLog.log("connection accepted peer=\(peer.name) net=\(net.rawValue)")
+        LinkLog.log("connection accepted peer=\(peer.name) transport=\(conn.transport.rawValue)")
         generation += 1
         let gen = generation
         active = Active(connection: conn, peer: peer, generation: gen)
@@ -546,8 +543,9 @@ final class ScreenLink: ObservableObject {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectionState(s, gen) } }
         }
         conn.onPath = { info, initial in
-            LinkLog.log("path \(initial ? "at ready" : "changed") peer=\(peer.name) \(info.text)")
+            LinkLog.log("path \(initial ? "at ready" : "changed") peer=\(peer.name) transport=\(conn.transport.rawValue) \(info.text)")
         }
+        conn.onMetrics = { text in LinkLog.log("link \(text)", async: true) }
         // Input goes to the engine here, on the connection's queue, when the gate is open. The main actor only tracks it.
         let gate = inputGate, timings = inputTimings, engine = self.engine
         conn.onMessage = { [weak self] m in
@@ -561,10 +559,10 @@ final class ScreenLink: ObservableObject {
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(m, gen, fast: fast, at: at) } }
         }
         conn.start()
-        // One iPad at a time: no listener while linked, and no pairing listener waiting either.
+        // One iPad at a time: no listener while linked, and the radio rests.
         for c in policy.listenCommands() { execute(c) }
-        peers.linkStarted()
-        logNet("link start")
+        transport.connected(conn.transport)
+        LinkLog.log("link start \(transport.text)")
         settle()
     }
 
@@ -574,10 +572,11 @@ final class ScreenLink: ObservableObject {
         case .connecting:
             break
         case .ready:
-            LinkLog.log("tls ready peer=\(active?.peer.name ?? "?")")
+            LinkLog.log("link ready peer=\(active?.peer.name ?? "?") transport=\(active?.connection.transport.rawValue ?? "?")")
         case let .closed(reason):
             LinkLog.log("connection closed peer=\(active?.peer.name ?? "?") reason=\(reason ?? "closed by this side")")
             cause = "connection ended (\(reason ?? "closed"))"
+            transport.ended(now: now())
             dispatch { [now] p in p.closed(now: now()) }
         }
     }
@@ -609,6 +608,13 @@ final class ScreenLink: ObservableObject {
             rx.key += 1
             noteInput("key", rx.key, "usage=\(usage) down=\(down)")
             input(.key(usage: usage, down: down), fast: fast, at: at)
+        case .peerIdentity:
+            // Only a Wi-Fi Aware link carries keys: the system encrypts it.
+            guard let a = active, a.connection.transport == .aware, let answer = peers.answerIdentity(m) else { break }
+            LinkLog.log("fallback key \(answer.madeKey ? "made" : "kept") for iPad \(answer.peer.name) id=\(answer.peer.id.prefix(8)) sent over aware")
+            active?.peer = answer.peer
+            a.connection.send(answer.reply)
+            settle()
         case let .videoBitrate(bps):
             dispatch { p in p.videoBitrate(bps) }
         case .needKeyframe:
@@ -722,9 +728,7 @@ final class ScreenLink: ObservableObject {
         if let r = engine.remoteCounts() {
             line += " | engine plug=\(r.plug) touch=\(r.touch) frame=\(r.touchFrame) cancel=\(r.touchCancel) mouse=\(r.mouse) refused=\(r.refused)"
         }
-        let net = netWatch.sample()
-        line += " | \(net.text) p2pObjects=\(LinkNetRegistry.shared.counts.text) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)"
-        if let change = net.change { LinkLog.log("net \(change)") }
+        line += " | transport=\(a.connection.transport.rawValue)"
         LinkLog.log(line, async: true)
     }
 }

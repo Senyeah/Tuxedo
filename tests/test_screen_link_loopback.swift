@@ -3,8 +3,8 @@ import Foundation
 import Network
 import QuartzCore
 
-// The phone's pairing and link logic against a fake iPad that uses ios/Link and the iPad's PairingSession as the
-// iPad app does. Loopback TCP with no Bonjour. The engine is a fake, so no encoder, no sink and no guest.
+// The phone's link logic against a fake iPad that uses ios/Link as the iPad app does, on the network (fallback) link.
+// Loopback TCP with no Bonjour. The engine is a fake, so no encoder, no sink and no guest.
 
 /// Everything that crosses into the engine, in order: engine calls and the router's layer calls.
 nonisolated(unsafe) private var storedEvents: [String] = []
@@ -116,6 +116,85 @@ final class FakeScreen {
     func index(of m: LinkMessage) -> Int? { received.with { $0.firstIndex(of: m) } }
 }
 
+/// One end of an in-memory pipe, standing in for a Wi-Fi Aware stream on the Mac.
+final class PipeStream: LinkByteStream {
+    let kind: LinkTransportKind
+    var onState: ((LinkStreamState) -> Void)?
+    var onPath: ((LinkPathInfo) -> Void)?
+    var onMetrics: ((String) -> Void)?
+    var pathText: String? { "pipe" }
+    weak var peer: PipeStream?
+    private let lock = NSLock()
+    private var inbox = Data()
+    private var waiting: ((Data?, Bool, Error?) -> Void)?
+    private var maxLength = 0
+    private var ended = false
+    private var queue: DispatchQueue?
+
+    init(kind: LinkTransportKind) { self.kind = kind }
+
+    func start(queue: DispatchQueue) {
+        self.queue = queue
+        queue.async { self.onState?(.ready) }
+    }
+
+    func send(_ data: Data, completion: @escaping (Error?) -> Void) {
+        peer?.deliver(data)
+        queue?.async { completion(nil) }
+    }
+
+    func receive(maximumLength: Int, completion: @escaping (Data?, Bool, Error?) -> Void) {
+        lock.lock(); waiting = completion; maxLength = maximumLength; lock.unlock()
+        flush()
+    }
+
+    func cancel() { peer?.finishInput() }
+
+    private func deliver(_ d: Data) { lock.lock(); inbox.append(d); lock.unlock(); flush() }
+    private func finishInput() { lock.lock(); ended = true; lock.unlock(); flush() }
+
+    private func flush() {
+        lock.lock()
+        guard let w = waiting, let q = queue else { lock.unlock(); return }
+        if !inbox.isEmpty {
+            let n = min(inbox.count, maxLength)
+            let out = Data(inbox.prefix(n))
+            inbox = Data(inbox.dropFirst(n))
+            waiting = nil
+            lock.unlock()
+            q.async { w(out, false, nil) }
+        } else if ended {
+            waiting = nil
+            lock.unlock()
+            q.async { w(nil, true, nil) }
+        } else { lock.unlock() }
+    }
+}
+
+/// The fake iPad's end of a pipe, and the phone's end to hand to ScreenLink.
+final class FakePipeScreen {
+    let phoneEnd: LinkConnection
+    let connection: LinkConnection
+    let received = Box<[LinkMessage]>([])
+    let states = Box<[LinkConnectionState]>([])
+
+    init(kind: LinkTransportKind) {
+        let a = PipeStream(kind: kind), b = PipeStream(kind: kind)
+        a.peer = b; b.peer = a
+        phoneEnd = LinkConnection(stream: a)
+        connection = LinkConnection(stream: b)
+        connection.onMessage = { [received] m in
+            if case .ping = m { return }
+            received.with { $0.append(m) }
+        }
+        connection.onState = { [states] s in states.with { $0.append(s) } }
+    }
+
+    var isClosed: Bool { states.with { $0.contains { if case .closed = $0 { return true }; return false } } }
+    func has(_ m: LinkMessage) -> Bool { received.with { $0.contains(m) } }
+    var fallbackKeys: [LinkMessage] { received.with { $0.filter { if case .fallbackKey = $0 { return true }; return false } } }
+}
+
 @main
 struct ScreenLinkLoopbackTests {
     static func check(_ c: Bool, _ m: String) { if !c { fatalError(m) } }
@@ -134,91 +213,13 @@ struct ScreenLinkLoopbackTests {
     }
 
     @MainActor static func main() {
-        pairingFlow()
-        let (peers, screenStore) = pairing()
+        let phoneStore = InMemoryLinkKeyStore(), screenStore = InMemoryLinkKeyStore()
+        let key = LinkKeyExchange.randomKey()
+        phoneStore.save(key: key, peerID: screenStore.localDeviceID(), peerName: "Test iPad")
+        screenStore.save(key: key, peerID: "phone", peerName: "Test iPhone")
+        let peers = ScreenPeers(store: phoneStore, deviceName: "Test iPhone", advertise: false)
         link(peers: peers, screenStore: screenStore)
         print("screen link loopback: ok")
-    }
-
-    // MARK: the pure pairing flow: the verdict waits for the code and the identity
-
-    static func pairingFlow() {
-        var phone = PhonePairingFlow()
-        var screen = PairingMachine(role: .screen)
-        var toPhone = screen.start().send.reduce(Data(), +)
-        var toScreen = phone.start().send.reduce(Data(), +)
-        // Key exchange only: both sides have the code, the phone has no identity yet.
-        var step = phone.receive(toPhone)
-        toScreen += step.send.reduce(Data(), +)
-        let s = screen.receive(toScreen)
-        check(s.code != nil, "screen has the code")
-        toPhone = s.send.reduce(Data(), +)
-        step = phone.receive(toPhone)
-        check(step.shown == nil && step.failed == nil, "no identity yet: nothing to show")
-        check(phone.decide(accept: true) == nil, "no verdict before the identity")
-        step = phone.receive(PairingIdentityFrame.frame(deviceID: "S-1", name: "  Hall iPad "))
-        check(step.shown?.code == s.code && step.shown?.screen == PairingIdentity(deviceID: "S-1", name: "Hall iPad"), "code and identity shown")
-        let d = phone.decide(accept: true)
-        check(d?.send == Data([3, 0]) && d?.save?.peerID == "S-1" && d?.save?.key == s.key, "accept: verdict 03 00 and the key under the screen's ID")
-        check(phone.decide(accept: false) == nil, "one decision only")
-        // Identity before the key exchange ends is as good: order does not matter.
-        var p2 = PhonePairingFlow()
-        var m2 = PairingMachine(role: .screen)
-        var early = p2.receive(PairingIdentityFrame.frame(deviceID: "S-2", name: "x"))
-        check(early.shown == nil, "identity alone shows nothing")
-        let a = p2.start().send.reduce(Data(), +)
-        let screenReveal = m2.receive(a).send.reduce(Data(), +)
-        let r = p2.receive(m2.start().send.reduce(Data(), +))
-        _ = m2.receive(r.send.reduce(Data(), +))
-        early = p2.receive(screenReveal)
-        check(early.shown?.screen.deviceID == "S-2", "shown once both are there")
-        check(p2.decide(accept: false) == PhonePairingFlow.Decision(send: Data([4, 0]), save: nil), "reject: 04 00 and nothing saved")
-        // A bad identity fails the run.
-        var p3 = PhonePairingFlow()
-        check(p3.receive(Data([5, 3]) + Data("abc".utf8)).failed != nil, "bad identity fails")
-    }
-
-    // MARK: pairing over TCP, with the iPad's own PairingSession
-
-    @MainActor static func pairing() -> (ScreenPeers, InMemoryLinkKeyStore) {
-        let phoneStore = InMemoryLinkKeyStore(), screenStore = InMemoryLinkKeyStore()
-        let peers = ScreenPeers(store: phoneStore, deviceName: "Test iPhone", advertise: false, wifi: LinkWiFiMonitor(fixed: true))
-        let screenID = screenStore.localDeviceID()
-
-        func run(accept: Bool) -> PairingVerdict {
-            peers.startPairing()
-            wait("pairing listener") { peers.pairingPort != nil }
-            let session = PairingSession(endpoint: .hostPort(host: "127.0.0.1", port: peers.pairingPort!), deviceID: screenID, name: "Test iPad")
-            let code = Box<String?>(nil), key = Box<Data?>(nil), verdict = Box<PairingVerdict?>(nil)
-            session.onCode = { c, k in code.with { $0 = c }; key.with { $0 = k } }
-            session.onVerdict = { v in verdict.with { $0 = v } }
-            session.onFailed = { why in fatalError("screen pairing failed: \(why)") }
-            session.start()
-            wait("phone shows the code") { if case .code = peers.pairing { return true }; return false }
-            guard case let .code(shown, name) = peers.pairing else { fatalError() }
-            check(shown == code.with { $0 }, "both sides show the same code")
-            check(name == "Test iPad", "the phone shows the iPad's name")
-            check(peers.peers.isEmpty || !accept, "nothing stored before the owner decides")
-            peers.decide(accept: accept)
-            wait("screen gets the verdict") { verdict.with { $0 } != nil }
-            let v = verdict.with { $0 }!
-            if v == .accepted { screenStore.save(key: key.with { $0 }!, peerID: "phone", peerName: "Test iPhone") }
-            wait("phone is idle") { peers.pairing == .idle }
-            return v
-        }
-
-        check(run(accept: false) == .rejected, "rejected reaches the screen")
-        check(peers.peers.isEmpty && phoneStore.key(peerID: screenID) == nil, "a rejected run stores nothing")
-        check(run(accept: true) == .accepted, "accepted reaches the screen")
-        check(peers.peers == [LinkPeer(id: screenID, name: "Test iPad")], "the phone lists the iPad under its device ID and name")
-        check(phoneStore.key(peerID: screenID) == screenStore.key(peerID: "phone"), "both sides hold the same key")
-
-        // Cancel before the iPad comes: the listener stops.
-        peers.startPairing()
-        wait("listener") { peers.pairingPort != nil }
-        peers.cancelPairing()
-        check(peers.pairing == .idle && peers.pairingPort == nil, "cancel stops the listener")
-        return (peers, screenStore)
     }
 
     // MARK: a link that cannot keep up: the iPad stops reading and acking
@@ -306,7 +307,7 @@ struct ScreenLinkLoopbackTests {
         var firstPort: NWEndpoint.Port!
         let engine = FakeEngine()
         let display = DisplayRouter()
-        let link = ScreenLink(peers: peers, engine: engine, advertise: false, wifi: LinkWiFiMonitor(fixed: true))
+        let link = ScreenLink(peers: peers, engine: engine, advertise: false, transport: .network)
         let phoneLayer = CAMetalLayer(), monitorLayer = CAMetalLayer()
         display.connect(UUID(), layer: phoneLayer, role: .device)
         link.attach(display: display)
@@ -320,6 +321,46 @@ struct ScreenLinkLoopbackTests {
         wait("wrong key fails") { stranger.isClosed }
         check(!stranger.isReady, "wrong key is never ready")
         check(!events.contains("plug true"), "nothing plugged for a stranger")
+
+        // The first Wi-Fi Aware link (a pipe stands in for it): the iPad names itself, the phone answers with the fallback key.
+        // A network link never carries keys, even when the iPad asks.
+        do {
+            let net = FakePipeScreen(kind: .network)
+            link.incoming(net.phoneEnd, from: LinkPeer(id: "net-ipad", name: "Network iPad"))
+            net.connection.start()
+            net.connection.send(.peerIdentity(deviceID: "net-ipad", name: "Network iPad"))
+            net.connection.send(.hello(version: LinkMessage.protocolVersion, width: 2266, height: 1488, scale: 2, hevc: true))
+            wait("network pipe linked") { net.has(.state(.running)) }
+            settle(0.3)
+            check(net.fallbackKeys.isEmpty && peers.store.key(peerID: "net-ipad") == nil, "no key goes over a network link")
+            net.connection.close()
+            wait("network pipe closed") { link.ports[screenID] != nil }
+            events = []
+
+            let aware = FakePipeScreen(kind: .aware)
+            link.incoming(aware.phoneEnd, from: LinkPeer(id: "aware", name: "iPad"))
+            aware.connection.start()
+            aware.connection.send(.peerIdentity(deviceID: "pipe-ipad", name: "Pipe iPad"))
+            aware.connection.send(.hello(version: LinkMessage.protocolVersion, width: 2266, height: 1488, scale: 2, hevc: true))
+            wait("aware pipe linked") { aware.has(.state(.running)) && aware.fallbackKeys.count == 1 }
+            guard case let .fallbackKey(phoneID, _, keyA)? = aware.fallbackKeys.first else { fatalError("fallback key") }
+            check(phoneID == peers.localDeviceID && peers.store.key(peerID: "pipe-ipad") == keyA && keyA.count == 32, "the phone made a key and kept it under the iPad's ID")
+            wait("the link names the iPad") { link.screenName == "Pipe iPad" }
+            check(link.ports.isEmpty, "no listener while the aware link is up")
+            aware.connection.close()
+            wait("aware pipe closed") { link.ports[screenID] != nil }
+            // The next Wi-Fi Aware link gets the same key.
+            let again = FakePipeScreen(kind: .aware)
+            link.incoming(again.phoneEnd, from: LinkPeer(id: "aware", name: "iPad"))
+            again.connection.start()
+            again.connection.send(.peerIdentity(deviceID: "pipe-ipad", name: "Pipe iPad"))
+            wait("same key again") { again.fallbackKeys.count == 1 }
+            check(again.fallbackKeys.first == aware.fallbackKeys.first, "the same key is sent again")
+            again.connection.close()
+            wait("listener back") { link.ports[screenID] != nil }
+            peers.forget(LinkPeer(id: "pipe-ipad", name: "Pipe iPad"))
+            settle(0.8) // the next plug waits 500 ms after the last unplug
+        }
 
         // Connect.
         events = []
@@ -427,7 +468,7 @@ struct ScreenLinkLoopbackTests {
         check(events.contains("startMedia 12000000 60"), "a new link starts at the default bitrate: \(events)")
         check(link.ports.isEmpty, "no listener while the new link is up")
 
-        // Pairing a waiting listener stops when a link starts is covered below. A new peer paired while linked gets no listener yet.
+        // A new peer added while linked gets no listener yet.
         peers.store.save(key: Data(repeating: 7, count: 32), peerID: "second-screen", peerName: "Second iPad")
         peers.reload()
         settle(0.4)
@@ -443,14 +484,8 @@ struct ScreenLinkLoopbackTests {
         peers.store.save(key: key, peerID: screenID, peerName: "Test iPad")
         peers.reload()
         wait("listener back") { link.ports[screenID] != nil }
-        // A pairing listener that waits stops when a link starts.
-        peers.startPairing()
-        wait("pairing listener") { peers.pairingPort != nil }
         let last = FakeScreen(port: link.ports[screenID]!, key: key, identity: screenID)
         wait("linked") { last.has(.state(.running)) }
-        wait("the pairing listener stopped") { peers.pairingPort == nil }
-        if case .failed = peers.pairing {} else { check(false, "pairing says why it stopped: \(peers.pairing)") }
-        peers.cancelPairing()
         link.machineState(2)
         wait("stopped arrives") { last.has(.state(.stopped)) }
         wait("closed") { last.isClosed }

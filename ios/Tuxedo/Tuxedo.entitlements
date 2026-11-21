@@ -17,5 +17,10 @@
 	<!-- Guest RAM plus the JIT region's two mappings sit past the default address-space cap. -->
 	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
 	<true/>
+	<!-- The iPad screen link: the phone publishes the service, the iPad subscribes. A free team cannot sign it. -->
+	<key>com.apple.developer.wifi-aware</key>
+	<array>
+		<string>Publish</string>
+	</array>
 </dict>
 </plist>
