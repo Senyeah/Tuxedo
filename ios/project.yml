@@ -64,6 +64,8 @@ targets:
       - path: Pad
       # Code both apps compile, with no engine in it (touch surface).
       - path: Shared
+      # The screen link's messages, framing, pairing and transport, shared with TuxScreen.
+      - path: Link
     settings:
       base:
         TUX_GFX_PLATFORM: ios
@@ -263,6 +265,7 @@ targets:
       - path: TuxJITHelper/TuxJITMessages.swift
       - path: Pad
       - path: Shared
+      - path: Link
       - path: TuxSim/sim_stubs.c
     settings:
       base:

@@ -199,6 +199,8 @@ final class LinkConnection {
 final class LinkListener {
     let queue = DispatchQueue(label: "tuxedo.link.listener")
     var onConnection: ((LinkConnection) -> Void)?
+    /// Pairing needs the bare connection: it has its own framing. Replaces `onConnection` when set. Runs on `queue`.
+    var onRawConnection: ((NWConnection) -> Void)?
     /// Called with the port once the listener is ready.
     var onReady: ((NWEndpoint.Port) -> Void)?
     var onFailed: ((String) -> Void)?
@@ -233,6 +235,7 @@ final class LinkListener {
         }
         l.newConnectionHandler = { [weak self] c in
             guard let self else { return }
+            if let raw = self.onRawConnection { raw(c); return }
             let conn = LinkConnection(connection: c)
             self.onConnection?(conn)
         }
