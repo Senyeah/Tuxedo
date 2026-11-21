@@ -92,7 +92,7 @@ struct ScreenLinkPolicy {
         return wake
     }
 
-    /// No listener while a link is up: a Bonjour advertisement with peer-to-peer keeps AWDL on.
+    /// No listener while a link is up: the radio rests (Apple advises it for Wi-Fi Aware).
     private var wantsListen: Bool { machineRunning && hasPeers && !takenBack && phase == .idle }
     private var inputAllowed: Bool { phase == .active && machineRunning && !guestHidden }
 

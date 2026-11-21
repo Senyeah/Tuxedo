@@ -430,7 +430,8 @@ final class ScreenLink: ObservableObject {
         if !listeners.isEmpty || awareListener.isRunning {
             LinkLog.log("listeners stopped (aware=\(awareListener.isRunning) network=\(listeners.count))")
         }
-        awareListener.stop()
+        // Hidden `link.aware.keepListener`: for a device where stopping the listener ends the accepted link too.
+        if active == nil || !UserDefaults.standard.bool(forKey: "link.aware.keepListener") { awareListener.stop() }
         for (_, l) in listeners { l.listener.stop() }
         listeners = [:]
         ports = [:]

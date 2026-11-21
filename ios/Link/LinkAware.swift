@@ -165,10 +165,10 @@ final class AwareByteStream: LinkByteStream, @unchecked Sendable {
     /// The connection could not be made. Reported on `start`, or at once when started.
     func fail(_ why: String) {
         lock.lock()
-        let q = queue, started = hooked
-        if !started { pendingFailure = why }
+        let q = queue
+        if q == nil { pendingFailure = why }
         lock.unlock()
-        if started { q?.async { [weak self] in self?.onState?(.failed(why)) } }
+        q?.async { [weak self] in self?.onState?(.failed(why)) }
     }
 
     func start(queue: DispatchQueue) {
