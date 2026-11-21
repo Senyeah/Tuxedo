@@ -24,6 +24,14 @@ final class ScreenModel: ObservableObject {
     /// False after "Disconnect": the app waits for the owner to tap Connect.
     @Published private(set) var autoConnect = true
     @Published private(set) var showsDisconnect = false
+    /// The owner's picture quality in Mbit/s. The phone gets it after each hello and at each change.
+    @Published private(set) var bitrateMbit = BitrateChoice.load()
+    /// The scene's window covers the whole screen. False when the owner shrank it.
+    @Published private(set) var windowFillsScreen = true
+    /// The system locked the orientation (only done for a centred, screen-sized scene). Needs `screen.lockOrientation`.
+    @Published private(set) var orientationLocked = false
+    /// Margin around the picture, in points (see PictureInset).
+    let edgeInset = PictureInset.load()
 
     let video = VideoOutput()
     let audio = AudioOutput()
@@ -51,6 +59,15 @@ final class ScreenModel: ObservableObject {
     private var statsAt: TimeInterval = 0
     private var statsBytes: UInt64 = 0
     private var lastBrowse = ""
+    private let acks = AckCounter()
+
+    /// A count that the decoder's queue and the main thread both touch.
+    private final class AckCounter {
+        private let lock = NSLock()
+        private var n = 0
+        func increment() { lock.lock(); n += 1; lock.unlock() }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return n }
+    }
 
     /// Messages this side sent over the link, for the stats line.
     private struct SentCounts {
@@ -64,6 +81,7 @@ final class ScreenModel: ObservableObject {
         peers = known
         screen = known.isEmpty ? .pairing : .waiting
         input = InputHub { [weak self] m in self?.send(m) }
+        ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s (stored \(UserDefaults.standard.object(forKey: BitrateChoice.defaultsKey) == nil ? "none, default" : "yes")) edgeInset=\(edgeInset)pt p2p=\(LinkP2PMode.current.rawValue) decode=\(video.usesDecoder ? "VTDecompressionSession" : "direct")")
         video.onNeedKeyframe = { [weak self] why in
             ScreenLog.log("keyframe", "needKeyframe sent: \(why)")
             self?.send(.needKeyframe)
@@ -106,7 +124,8 @@ final class ScreenModel: ObservableObject {
     // MARK: browsing
 
     private func startBrowsing() {
-        guard active, !browsing, screen != .picture else { return }
+        // No browser while a connection exists: it keeps AWDL on, and AWDL costs the link its steady delay.
+        guard active, !browsing, screen != .picture, connection == nil else { return }
         ScreenLog.log("browse", "start")
         browsing = true
         lastResults = []
@@ -160,6 +179,16 @@ final class ScreenModel: ObservableObject {
         ScreenLog.log("connect", "attempt phone=\(phone.name) id=\(phone.deviceID.prefix(8)) gen=\(gen)")
         let c = browser.connect(to: phone, psk: key, identity: store.localDeviceID())
         connection = c
+        stopBrowsing()
+        c.onPath = { info, initial in
+            ScreenLog.log("path", "\(initial ? "at ready" : "changed") phone=\(phone.name) foundOn=\(phone.interfaceNames) p2pMode=\(LinkP2PMode.current.rawValue) \(info.text)")
+        }
+        // The phone counts frames in flight: every frame is answered, decoded or dropped. The decoder's queue answers.
+        let counter = acks
+        video.onHandled = { [weak c] pts in
+            counter.increment()
+            c?.send(.videoAck(ptsNanos: pts))
+        }
         c.onState = { [weak self] s in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectionState(s, gen) } }
         }
@@ -203,6 +232,7 @@ final class ScreenModel: ObservableObject {
         stopStats()
         connection?.close()
         connection = nil
+        video.onHandled = nil
         sentSize = nil
         metricsTask?.cancel()
         input.detach()
@@ -227,9 +257,6 @@ final class ScreenModel: ObservableObject {
             }
         case let .videoFrame(pts, key, data):
             video.enqueue(ptsNanos: pts, keyframe: key, data: data, arrivedAt: arrived)
-            // The phone counts frames in flight: every frame is answered, enqueued or not.
-            sent.acks += 1
-            connection?.send(.videoAck(ptsNanos: pts))
         case let .audioFormat(rate, channels):
             audio.start(rate: Int(rate), channels: Int(channels))
         case let .audio(data):
@@ -318,18 +345,32 @@ final class ScreenModel: ObservableObject {
         guard screen == .picture else { return }
         let t = LinkConnection.clock()
         let dt = max(t - statsAt, 0.001)
+        let origin = statsAt
         statsAt = t
         let v = video.takeStats()
         let c = connection?.statsSnapshot(resetWindow: true) ?? LinkConnectionStats()
         let mbit = Double(v.bytes &- statsBytes) * 8 / dt / 1e6
         statsBytes = v.bytes
+        let d = v.decoder
+        let handoff = video.usesDecoder ? d.toHandoff : v.toEnqueue
         var line = String(format: "stats %.1fs | video received=%d key=%d bytes=%dKB %.2fMbit/s enqueued=%d gateDropped=%d notReady=%d flushes=%d layerFailures=%d sampleFailures=%d layer=%d",
-                          dt, v.received, v.keyFrames, Int(v.bytes / 1024), mbit, v.enqueued, v.gateDropped, v.notReady, v.flushes, v.layerFailures, v.sampleFailures,
-                          video.layer.status.rawValue)
-        line += " | gap=\(v.gap.text) ptsGap=\(v.ptsGap.text) jitter=\(v.jitter.text) recv>enqueue=\(v.toEnqueue.text)"
+                          dt, v.received, v.keyFrames, Int(v.bytes / 1024), mbit, video.usesDecoder ? d.decoded : v.enqueued, v.gateDropped,
+                          video.usesDecoder ? d.notReady : v.notReady, v.flushes + d.layerFlushes, v.layerFailures, v.sampleFailures, video.layer.status.rawValue)
+        if video.usesDecoder {
+            line += " | decoder decoded=\(d.decoded) errors=\(d.errors) sessions=\(d.sessionsMade) staleDropped=\(d.staleDropped) waitingDropped=\(d.waitingDropped) overflows=\(v.backlogOverflows) skippedToKey=\(v.backlogSkips)"
+        } else {
+            line += " | direct path"
+        }
+        line += " | gap=\(v.gap.text) ptsGap=\(v.ptsGap.text) jitter=\(v.jitter.text) recv>handoff=\(handoff.text)"
+        if video.usesDecoder { line += " decode=\(d.decode.text)" }
+        line += " | hist gap[\(v.gap.histogramText)] jitter[\(v.jitter.histogramText)] recv>handoff[\(handoff.histogramText)]"
+        if video.usesDecoder { line += " decode[\(d.decode.histogramText)]" }
+        line += " rtt[\(c.rtt.histogramText)]"
+        line += " | over100ms@ms gap=\(v.gap.spikeText(since: origin)) jitter=\(v.jitter.spikeText(since: origin)) rtt=\(c.rtt.spikeText(since: origin)) recv>handoff=\(handoff.spikeText(since: origin))"
         line += " | audio chunks=\(audio.chunks) queued=\(audio.queuedMillis)ms drops=\(audio.drops)"
         line += " | rtt=\(c.rtt.text)"
-        line += " | sent down=\(sent.down) move=\(sent.move) up=\(sent.up) frame=\(sent.touchFrame) cancel=\(sent.touchCancel) notSent=\(sent.notSent) mouse=\(sent.mouse) key=\(sent.key) needKey=\(sent.needKey) acks=\(sent.acks)"
+        line += " | sent down=\(sent.down) move=\(sent.move) up=\(sent.up) frame=\(sent.touchFrame) cancel=\(sent.touchCancel) notSent=\(sent.notSent) mouse=\(sent.mouse) key=\(sent.key) needKey=\(sent.needKey) acks=\(acks.value)"
+        line += " | target=\(bitrateMbit)Mbit/s edgeInset=\(Int(edgeInset))pt"
         line += " | pointerLock=\(input.lockHeld ? "held" : "not held") phone=\(phoneState)"
         ScreenLog.log("stats", line)
     }
@@ -352,7 +393,7 @@ final class ScreenModel: ObservableObject {
         self.points = points
         self.scale = scale
         guard connection != nil, let sentPx = sentSize else { return }
-        let now = ScreenMetrics.pixels(points: points, scale: scale)
+        let now = ScreenMetrics.pixels(points: pictureArea.size, scale: scale)
         guard now != sentPx else { return }
         metricsTask?.cancel()
         metricsTask = Task { [weak self] in
@@ -362,12 +403,41 @@ final class ScreenModel: ObservableObject {
         }
     }
 
+    /// The window minus the margin: the guest's picture area, in points.
+    var pictureArea: CGRect { PictureInset.area(in: points, inset: edgeInset) }
+
     private func sendHello() {
         guard let connection else { return }
-        let px = ScreenMetrics.pixels(points: points, scale: scale)
+        let area = pictureArea
+        let px = ScreenMetrics.pixels(points: area.size, scale: scale)
         sentSize = px
-        ScreenLog.log("connect", "hello sent \(px.width)x\(px.height) scale=\(scale) points=\(Self.text(CGPoint(x: points.width, y: points.height)))")
+        ScreenLog.log("connect", "hello sent \(px.width)x\(px.height) scale=\(scale) window=\(Self.text(CGPoint(x: points.width, y: points.height))) picture=\(Self.text(area)) inset=\(edgeInset)pt")
         connection.send(.hello(version: LinkMessage.protocolVersion, width: px.width, height: px.height, scale: Float(scale), hevc: true))
+        sendBitrate("after hello")
+    }
+
+    private func sendBitrate(_ why: String) {
+        guard let connection else { return }
+        ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s sent to the phone (\(why))")
+        connection.send(.videoBitrate(bps: BitrateChoice.bps(bitrateMbit)))
+    }
+
+    /// The owner picks a quality. It is kept, and sent at once when linked.
+    func setBitrate(mbit: Int) {
+        let v = BitrateChoice.clamp(mbit)
+        guard v != bitrateMbit else { return }
+        BitrateChoice.save(v)
+        bitrateMbit = v
+        ScreenLog.log("config", "bitrate target \(v) Mbit/s (changed by the owner, screen=\(screen))")
+        sendBitrate("changed")
+        if showsDisconnect { revealDisconnect() } // keep the panel open while the picker is used
+    }
+
+    /// Called from the scene delegate at each geometry change. The same text goes to screen.log under `[window]`.
+    func windowChanged(_ report: WindowReport, why: String) {
+        if windowFillsScreen != report.fillsScreen { windowFillsScreen = report.fillsScreen }
+        if orientationLocked != report.orientationLocked { orientationLocked = report.orientationLocked }
+        ScreenLog.log("window", "\(why): \(report.text)")
     }
 
     // MARK: owner's actions
@@ -377,7 +447,7 @@ final class ScreenModel: ObservableObject {
         showsDisconnect = true
         hideDisconnect?.cancel()
         hideDisconnect = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
             guard !Task.isCancelled else { return }
             self?.showsDisconnect = false
         }

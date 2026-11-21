@@ -22,6 +22,8 @@ struct ScreenLogicTests {
         audio()
         pairingFrames()
         keyframes()
+        decodeBacklog()
+        pictureChoices()
         print("screen logic: ok")
     }
 
@@ -243,5 +245,64 @@ struct ScreenLogicTests {
         check(g.frame(keyframe: false, now: 1.4) == .enqueue, "delta frames follow")
         g.reset()
         check(g.frame(keyframe: false, now: 2) == .drop(request: true), "a new format asks again at once")
+    }
+
+    static func decodeBacklog() {
+        check(DecodeBacklog.decide(keyframe: false, pending: 0) == .accept && DecodeBacklog.decide(keyframe: true, pending: 0) == .accept, "empty queue accepts")
+        let n = DecodeBacklog.maxPending
+        check(DecodeBacklog.decide(keyframe: false, pending: n - 1) == .accept, "just below the limit accepts a delta frame")
+        check(DecodeBacklog.decide(keyframe: false, pending: n) == .overflow, "at the limit a delta frame overflows")
+        check(DecodeBacklog.decide(keyframe: false, pending: n + 5) == .overflow, "well past the limit too")
+        check(DecodeBacklog.decide(keyframe: true, pending: n) == .acceptSkippingOlder, "a key frame while behind skips the older frames")
+        check(DecodeBacklog.decide(keyframe: true, pending: n - 1) == .accept, "a key frame below the limit just queues")
+
+        // The sequence the output follows: overflow drops the queue and waits for a key frame through the gate.
+        var gate = KeyframeGate()
+        _ = gate.frame(keyframe: true, now: 0)
+        var pending = DecodeBacklog.maxPending // the decoder is behind
+        var asked = 0
+        var decoded: [Int] = []
+        for i in 0..<6 {
+            let key = i == 5
+            switch DecodeBacklog.decide(keyframe: key, pending: pending) {
+            case .accept: break
+            case .acceptSkippingOlder: pending = 0
+            case .overflow: pending = 0; gate.reset()
+            }
+            switch gate.frame(keyframe: key, now: Double(i) * 0.016) {
+            case .drop(let request): if request { asked += 1 }
+            case .enqueue: decoded.append(i)
+            }
+        }
+        check(decoded == [5], "only the key frame is decoded after the overflow: \(decoded)")
+        check(asked == 1, "one key frame request for the whole overflow: \(asked)")
+        check(!gate.isWaiting, "the key frame resumes the picture")
+    }
+
+    static func pictureChoices() {
+        check(BitrateChoice.choices == [4, 8, 12, 20, 30, 40] && BitrateChoice.defaultMbit == 12, "choices and default")
+        check(BitrateChoice.clamp(0) == 4 && BitrateChoice.clamp(100) == 40 && BitrateChoice.clamp(12) == 12 && BitrateChoice.clamp(-5) == 4, "clamp")
+        check(BitrateChoice.clamp(10) == 8 && BitrateChoice.clamp(16) == 12 && BitrateChoice.clamp(17) == 20 && BitrateChoice.clamp(25) == 20 && BitrateChoice.clamp(26) == 30, "nearest, ties low")
+        check(BitrateChoice.bps(12) == 12_000_000 && BitrateChoice.bps(40) == 40_000_000 && BitrateChoice.bps(13) == 12_000_000, "bit/s")
+        let d = UserDefaults(suiteName: "tuxscreen.test.\(UUID().uuidString)")!
+        check(BitrateChoice.load(d) == 12, "default when nothing is stored")
+        BitrateChoice.save(30, d)
+        check(BitrateChoice.load(d) == 30 && d.integer(forKey: BitrateChoice.defaultsKey) == 30, "stored and read")
+        d.set(999, forKey: BitrateChoice.defaultsKey)
+        check(BitrateChoice.load(d) == 40, "a stored value out of range is clamped")
+        BitrateChoice.save(5, d)
+        check(d.integer(forKey: BitrateChoice.defaultsKey) == 4, "save clamps")
+
+        check(PictureInset.load(d) == PictureInset.defaultPoints, "inset default")
+        d.set(-3.0, forKey: PictureInset.defaultsKey)
+        check(PictureInset.load(d) == 0, "negative inset is zero")
+        d.set(500.0, forKey: PictureInset.defaultsKey)
+        check(PictureInset.load(d) == PictureInset.maxPoints, "huge inset is capped")
+        check(PictureInset.area(in: CGSize(width: 1000, height: 600), inset: 16) == CGRect(x: 16, y: 16, width: 968, height: 568), "inset area")
+        check(PictureInset.area(in: CGSize(width: 1000, height: 600), inset: 0) == CGRect(x: 0, y: 0, width: 1000, height: 600), "no inset")
+        check(PictureInset.area(in: CGSize(width: 40, height: 40), inset: 16) == CGRect(x: 10, y: 10, width: 20, height: 20), "the margin shrinks in a tiny window")
+        check(WindowFit.fillsScreen(window: CGSize(width: 1133, height: 744), screen: CGSize(width: 1133, height: 744))
+              && WindowFit.fillsScreen(window: CGSize(width: 1132.5, height: 744), screen: CGSize(width: 1133, height: 744))
+              && !WindowFit.fillsScreen(window: CGSize(width: 1000, height: 744), screen: CGSize(width: 1133, height: 744)), "window fit")
     }
 }

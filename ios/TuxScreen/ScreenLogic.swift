@@ -105,3 +105,71 @@ struct AudioBacklog {
         scheduledFrames = 0
     }
 }
+
+/// What to do with an arriving frame when the decoder has `pending` frames in front of it.
+/// A delta frame cannot be skipped alone: the chain would break. So behind means: drop the queue and wait for a key frame.
+enum DecodeBacklog {
+    /// Frames that wait for the decoder before it counts as behind. One decodes, so this is about two frames of delay.
+    static let maxPending = 3
+
+    enum Decision: Equatable {
+        case accept
+        /// A key frame while behind: the older queued frames are stale, decode this one next.
+        case acceptSkippingOlder
+        /// A delta frame while behind: drop the queue and this frame, ask for a key frame.
+        case overflow
+    }
+
+    static func decide(keyframe: Bool, pending: Int) -> Decision {
+        guard pending >= maxPending else { return .accept }
+        return keyframe ? .acceptSkippingOlder : .overflow
+    }
+}
+
+/// The picture quality choices, in Mbit/s, and how the iPad keeps the owner's pick.
+enum BitrateChoice {
+    static let choices = [4, 8, 12, 20, 30, 40]
+    static let defaultMbit = 12
+    static let defaultsKey = "screen.bitrateMbit"
+
+    /// The choice nearest to the value. A tie goes to the lower one.
+    static func clamp(_ mbit: Int) -> Int {
+        choices.min { abs($0 - mbit) < abs($1 - mbit) || (abs($0 - mbit) == abs($1 - mbit) && $0 < $1) } ?? defaultMbit
+    }
+
+    static func load(_ d: UserDefaults = .standard) -> Int {
+        guard d.object(forKey: defaultsKey) != nil else { return defaultMbit }
+        return clamp(d.integer(forKey: defaultsKey))
+    }
+
+    static func save(_ mbit: Int, _ d: UserDefaults = .standard) { d.set(clamp(mbit), forKey: defaultsKey) }
+
+    static func bps(_ mbit: Int) -> UInt32 { UInt32(clamp(mbit)) * 1_000_000 }
+}
+
+/// A margin around the picture so that no guest pixel lies under the system's window resize zone.
+enum PictureInset {
+    static let defaultsKey = "screen.edgeInset"
+    /// A guess, not a measurement: Apple does not give the size of the resize zone.
+    static let defaultPoints: CGFloat = 16
+    static let maxPoints: CGFloat = 64
+
+    /// The owner's value in points, else the default. Never negative, never above the maximum.
+    static func load(_ d: UserDefaults = .standard) -> CGFloat {
+        guard d.object(forKey: defaultsKey) != nil else { return defaultPoints }
+        return min(max(CGFloat(d.double(forKey: defaultsKey)), 0), maxPoints)
+    }
+
+    /// The area inside the margin. The margin shrinks when the window is small: at most a quarter of the smaller side.
+    static func area(in size: CGSize, inset: CGFloat) -> CGRect {
+        let m = min(max(inset, 0), min(size.width, size.height) / 4)
+        return CGRect(x: m, y: m, width: size.width - 2 * m, height: size.height - 2 * m)
+    }
+}
+
+/// Whether the scene's window covers the whole screen, from their sizes in points (within one point).
+enum WindowFit {
+    static func fillsScreen(window: CGSize, screen: CGSize) -> Bool {
+        abs(window.width - screen.width) <= 1 && abs(window.height - screen.height) <= 1
+    }
+}

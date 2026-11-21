@@ -138,6 +138,10 @@ struct WaitingView: View {
             } else {
                 Button("Connect") { model.connectNow() }.buttonStyle(DeskButtonStyle()).padding(.top, 8)
             }
+            BitratePicker(model: model).padding(16).deskCard().padding(.top, 8)
+            if !model.windowFillsScreen {
+                Text(WindowHint.text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
+            }
             VStack(spacing: 2) {
                 Button("Pair with another iPhone") { model.beginPairing() }.buttonStyle(DeskLinkStyle())
                 forget
@@ -182,14 +186,33 @@ struct PictureScreen: View {
             case .running, .stopped:
                 EmptyView()
             }
+            if !model.windowFillsScreen, model.phoneState == .running {
+                VStack {
+                    Spacer()
+                    Text(WindowHint.text)
+                        .font(.system(size: 16, weight: .semibold)).foregroundStyle(.white).multilineTextAlignment(.center)
+                        .padding(.horizontal, 22).padding(.vertical, 12)
+                        .deskGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(.bottom, 48)
+                }
+                .allowsHitTesting(false)
+            }
             if model.showsDisconnect {
                 VStack {
-                    Button { model.disconnect() } label: {
-                        Text("Disconnect").font(.system(size: 18, weight: .semibold)).foregroundStyle(Desk.text)
-                            .padding(.horizontal, 28).padding(.vertical, 14)
+                    VStack(spacing: 14) {
+                        BitratePicker(model: model)
+                        Button { model.disconnect() } label: {
+                            Text("Disconnect").font(.system(size: 18, weight: .semibold)).foregroundStyle(Desk.text)
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }
+                        .deskGlass(in: Capsule())
                     }
-                    .deskGlass(in: Capsule())
+                    .padding(18)
+                    .frame(maxWidth: 520)
+                    .deskGlass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .environment(\.colorScheme, .dark)
                     .padding(.top, 48)
+                    .padding(.horizontal, 24)
                     Spacer()
                 }
                 .transition(.opacity)
@@ -208,5 +231,44 @@ struct PictureScreen: View {
             .padding(.horizontal, 26).padding(.vertical, 14)
             .deskGlass(in: Capsule())
             .allowsHitTesting(false)
+    }
+}
+
+/// Words for an owner whose window does not fill the screen.
+enum WindowHint {
+    static let text = "This window does not fill the screen. Tap its full screen button, so touches at the edges reach the picture."
+}
+
+/// "Picture quality": the video bitrate target. The same control on the waiting screen and in the panel over the picture.
+struct BitratePicker: View {
+    @ObservedObject var model: ScreenModel
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("Picture quality").font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.text)
+                Spacer()
+                Text("\(model.bitrateMbit) Mbit/s").font(.system(size: 16, weight: .semibold)).monospacedDigit().foregroundStyle(Desk.dim)
+            }
+            HStack(spacing: 6) {
+                ForEach(BitrateChoice.choices, id: \.self) { mbit in
+                    let selected = mbit == model.bitrateMbit
+                    Button { model.setBitrate(mbit: mbit) } label: {
+                        VStack(spacing: 0) {
+                            Text("\(mbit)").font(.system(size: 20, weight: .bold)).monospacedDigit()
+                            Text("Mbit/s").font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(selected ? Color.white : Desk.text)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(selected ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(mbit) megabits per second")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+        }
     }
 }

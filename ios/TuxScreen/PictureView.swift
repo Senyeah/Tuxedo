@@ -67,7 +67,7 @@ final class PictureUIView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        model.video.layer.frame = bounds
+        model.video.layer.frame = pictureArea
         CATransaction.commit()
         surface.frame = bounds
         surface.picture = videoRect
@@ -96,8 +96,11 @@ final class PictureUIView: UIView {
         }
     }
 
+    /// The view minus the margin (see PictureInset). The guest was asked for exactly this size.
+    private var pictureArea: CGRect { PictureInset.area(in: bounds.size, inset: model.edgeInset) }
+
     /// The picture inside the view, as the layer's aspect fit draws it.
-    var videoRect: CGRect { TouchMapping.pictureRect(guest: videoSize, in: bounds) }
+    var videoRect: CGRect { TouchMapping.pictureRect(guest: videoSize, in: pictureArea) }
 
     @MainActor
     override func didMoveToWindow() {
