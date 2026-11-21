@@ -536,28 +536,35 @@ void tux_vm_screen_touch_cancel(void) {
     hv_vm_screen_touch_cancel();
     pthread_rwlock_unlock(&api_lock);
 }
+static _Atomic uint64_t remote_refused;
+void tux_vm_remote_counts(uint64_t out[6]) {
+    HvVmRemoteCounts c;
+    hv_vm_remote_counts(&c);
+    out[0] = c.plug, out[1] = c.touch, out[2] = c.touch_frame, out[3] = c.touch_cancel, out[4] = c.mouse;
+    out[5] = atomic_load(&remote_refused);
+}
 void tux_vm_remote_plug(int on) {
-    if (!lock_running()) return;
+    if (!lock_running()) { atomic_fetch_add(&remote_refused, 1); return; }
     hv_vm_remote_plug(on);
     pthread_rwlock_unlock(&api_lock);
 }
 void tux_vm_remote_touch(int slot, int phase, int x, int y) {
-    if (!lock_running()) return;
+    if (!lock_running()) { atomic_fetch_add(&remote_refused, 1); return; }
     hv_vm_remote_touch(slot, phase, x, y);
     pthread_rwlock_unlock(&api_lock);
 }
 void tux_vm_remote_touch_frame(void) {
-    if (!lock_running()) return;
+    if (!lock_running()) { atomic_fetch_add(&remote_refused, 1); return; }
     hv_vm_remote_touch_frame();
     pthread_rwlock_unlock(&api_lock);
 }
 void tux_vm_remote_touch_cancel(void) {
-    if (!lock_running()) return;
+    if (!lock_running()) { atomic_fetch_add(&remote_refused, 1); return; }
     hv_vm_remote_touch_cancel();
     pthread_rwlock_unlock(&api_lock);
 }
 void tux_vm_remote_mouse(int dx, int dy, unsigned buttons, int wheel120, int pan120) {
-    if (!lock_running()) return;
+    if (!lock_running()) { atomic_fetch_add(&remote_refused, 1); return; }
     hv_vm_remote_mouse(dx, dy, buttons, wheel120, pan120);
     pthread_rwlock_unlock(&api_lock);
 }

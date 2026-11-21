@@ -162,6 +162,11 @@ void hv_vm_remote_touch_frame(void); /* one report with every contact */
 void hv_vm_remote_touch_cancel(void); /* every contact lifts */
 /* buttons: the full mask, bit 0 left, 1 right, 2 middle, 3 back, 4 forward. wheel120, pan120: 120 to a notch, up and right positive. */
 void hv_vm_remote_mouse(int dx, int dy, unsigned buttons, int wheel120, int pan120);
+/* How many remote calls reached the engine since the process started. Any thread. */
+typedef struct {
+    uint64_t plug, touch, touch_frame, touch_cancel, mouse;
+} HvVmRemoteCounts;
+void hv_vm_remote_counts(HvVmRemoteCounts *out);
 /* Touch mode: the guest's pointer image is not drawn from a screen touch until the mouse or the USB trackpad
    moves the pointer. Kept for later machines. Off draws it again. */
 void hv_vm_set_touch_mode(int on);

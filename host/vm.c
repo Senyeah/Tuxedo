@@ -883,14 +883,40 @@ void hv_vm_screen_touch(int slot, int phase, int x, int y) {
 void hv_vm_screen_touch_frame(void) { hv_virtio_input_touch_frame(devs.touch); }
 void hv_vm_screen_touch_cancel(void) { hv_virtio_input_touch_cancel(devs.touch); }
 
+/* Calls that reached the engine, for the stats line. The first REMOTE_LOG_FIRST touch and mouse calls are also logged. */
+#define REMOTE_LOG_FIRST 12
+static _Atomic uint64_t remote_plug_calls, remote_touch_calls, remote_touch_frame_calls, remote_touch_cancel_calls, remote_mouse_calls;
+
+void hv_vm_remote_counts(HvVmRemoteCounts *out) {
+    out->plug = atomic_load(&remote_plug_calls);
+    out->touch = atomic_load(&remote_touch_calls);
+    out->touch_frame = atomic_load(&remote_touch_frame_calls);
+    out->touch_cancel = atomic_load(&remote_touch_cancel_calls);
+    out->mouse = atomic_load(&remote_mouse_calls);
+}
+
 void hv_vm_remote_plug(int on) {
+    uint64_t n = atomic_fetch_add(&remote_plug_calls, 1) + 1;
+    fprintf(stderr, "tuxvm: remote plug %d (call %llu, ports 3 and 4)\n", on, (unsigned long long)n);
     hv_xhci_plug(devs.usb, 3, on);
     hv_xhci_plug(devs.usb, 4, on);
 }
-void hv_vm_remote_touch(int slot, int phase, int x, int y) { hv_xhci_remote_touch(devs.usb, slot, phase, x, y); }
-void hv_vm_remote_touch_frame(void) { hv_xhci_remote_touch_frame(devs.usb); }
-void hv_vm_remote_touch_cancel(void) { hv_xhci_remote_touch_cancel(devs.usb); }
+void hv_vm_remote_touch(int slot, int phase, int x, int y) {
+    uint64_t n = atomic_fetch_add(&remote_touch_calls, 1) + 1;
+    if (n <= REMOTE_LOG_FIRST) fprintf(stderr, "tuxvm: remote touch #%llu slot %d phase %d x %d y %d\n", (unsigned long long)n, slot, phase, x, y);
+    hv_xhci_remote_touch(devs.usb, slot, phase, x, y);
+}
+void hv_vm_remote_touch_frame(void) {
+    atomic_fetch_add(&remote_touch_frame_calls, 1);
+    hv_xhci_remote_touch_frame(devs.usb);
+}
+void hv_vm_remote_touch_cancel(void) {
+    atomic_fetch_add(&remote_touch_cancel_calls, 1);
+    hv_xhci_remote_touch_cancel(devs.usb);
+}
 void hv_vm_remote_mouse(int dx, int dy, unsigned buttons, int wheel120, int pan120) {
+    uint64_t n = atomic_fetch_add(&remote_mouse_calls, 1) + 1;
+    if (n <= REMOTE_LOG_FIRST) fprintf(stderr, "tuxvm: remote mouse #%llu dx %d dy %d buttons %u wheel %d pan %d\n", (unsigned long long)n, dx, dy, buttons, wheel120, pan120);
     hv_xhci_remote_mouse(devs.usb, dx, dy, buttons, wheel120, pan120);
 }
 

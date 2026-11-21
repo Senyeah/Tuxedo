@@ -155,6 +155,8 @@ void tux_vm_remote_touch_frame(void);
 void tux_vm_remote_touch_cancel(void); /* every contact lifts */
 /* buttons: the full mask (bit 0 left, 1 right, 2 middle, 3 back, 4 forward); wheel120, pan120: 120 to a notch, up and right positive. */
 void tux_vm_remote_mouse(int dx, int dy, unsigned buttons, int wheel120, int pan120);
+/* out[0..5]: plug, touch, touch frame, touch cancel and mouse calls that reached the engine, then calls refused because the machine does not run. */
+void tux_vm_remote_counts(uint64_t out[6]);
 /* Touch mode: no guest pointer image from a screen touch until the mouse or trackpad moves it. Any time. */
 void tux_vm_set_touch_mode(int on);
 /* Where the guest has its pointer, in display pixels. 0, or -1 before it has one. */
