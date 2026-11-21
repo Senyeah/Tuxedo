@@ -153,6 +153,15 @@ void hv_vm_touch_button(int down); /* the pad's full press (a click) */
 void hv_vm_screen_touch(int slot, int phase, int x, int y);
 void hv_vm_screen_touch_frame(void);
 void hv_vm_screen_touch_cancel(void); /* every contact lifts */
+/* The remote screen's USB devices (a touchscreen on xHCI port 3 and a mouse on port 4, plugged in
+   together; none at boot). Plugging is applied on the CPU thread, so the guest sees it a moment later.
+   Input is dropped while the guest has not configured the device. */
+void hv_vm_remote_plug(int on);
+void hv_vm_remote_touch(int slot, int phase, int x, int y); /* slot 0 to 9; phase 0 down, 1 move, 2 up; x, y 0 to 32767 */
+void hv_vm_remote_touch_frame(void); /* one report with every contact */
+void hv_vm_remote_touch_cancel(void); /* every contact lifts */
+/* buttons: the full mask, bit 0 left, 1 right, 2 middle, 3 back, 4 forward. wheel120, pan120: 120 to a notch, up and right positive. */
+void hv_vm_remote_mouse(int dx, int dy, unsigned buttons, int wheel120, int pan120);
 /* Touch mode: the guest's pointer image is not drawn from a screen touch until the mouse or the USB trackpad
    moves the pointer. Kept for later machines. Off draws it again. */
 void hv_vm_set_touch_mode(int on);

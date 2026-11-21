@@ -146,6 +146,15 @@ void tux_vm_touch_button(int down); /* the pad's full press (a click) */
 void tux_vm_screen_touch(int slot, int phase, int x, int y);
 void tux_vm_screen_touch_frame(void);
 void tux_vm_screen_touch_cancel(void);
+/* The remote screen's USB devices: a touchscreen and a mouse that plug into the guest together
+   (none at boot). Input before the guest has set them up is dropped. Any time. */
+void tux_vm_remote_plug(int on);
+/* slot 0..9; phase 0 down, 1 move, 2 up; x, y 0..32767 over the whole guest picture. Nothing reaches the guest until _frame. */
+void tux_vm_remote_touch(int slot, int phase, int x, int y);
+void tux_vm_remote_touch_frame(void);
+void tux_vm_remote_touch_cancel(void); /* every contact lifts */
+/* buttons: the full mask (bit 0 left, 1 right, 2 middle, 3 back, 4 forward); wheel120, pan120: 120 to a notch, up and right positive. */
+void tux_vm_remote_mouse(int dx, int dy, unsigned buttons, int wheel120, int pan120);
 /* Touch mode: no guest pointer image from a screen touch until the mouse or trackpad moves it. Any time. */
 void tux_vm_set_touch_mode(int on);
 /* Where the guest has its pointer, in display pixels. 0, or -1 before it has one. */

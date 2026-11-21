@@ -452,6 +452,7 @@ static void additions_line(const char *line) {
 /* HV_INPUT_FILE lines for the virt board: rel DX DY, rclick, msleep MS, tpframe (ends a touch batch), mode WxH [SCALE] (live display mode).
    Device status: battery LEVEL unplugged|charging|full|unknown, brightness F, volume F, tz NAME, and status (prints it). HV_STATUS_LOG=1 logs the guest's requests.
    Touchscreen: ts SLOT PHASE X Y, tsframe, tscancel, tsmode 0|1.
+   Remote screen USB devices: rplug 0|1, rts SLOT PHASE X Y, rtsframe, rtscancel, rmouse DX DY BUTTONS WHEEL120 PAN120.
    Files folders: folder add NAME PATH ro|cow|rw, folder remove NAME, folder offline NAME, folder online NAME, folders;
    folder touch NAME (the original changed), folder export NAME and folder discard NAME (asks to the guest's helper).
    Tuxedo Additions: additions DIR, additions - (eject), additions-nudge, additions-job FILE, additions-cancel; each guest event prints as "additions-event: JSON".
@@ -541,6 +542,27 @@ static int virt_input(const char *line) {
         if (line[2] == 'f') hv_vm_screen_touch_frame();
         else hv_vm_screen_touch_cancel();
         hv_virt_machine_unlock();
+    } else if (!strncmp(line, "rplug ", 6)) { /* remote screen devices: rplug 0|1 */
+        hv_vm_remote_plug(atoi(line + 6));
+    } else if (!strncmp(line, "rts ", 4)) { /* remote touchscreen: rts SLOT 0|1|2 X Y (0 to 32767), then rtsframe */
+        int slot, phase, px, py;
+        if (sscanf(line + 4, "%d %d %d %d", &slot, &phase, &px, &py) != 4) {
+            fprintf(stderr, "tuxvm: input: %s: want rts SLOT 0|1|2 X Y\n", line);
+            return 1;
+        }
+        hv_vm_remote_touch(slot, phase, px, py);
+    } else if (!strcmp(line, "rtsframe")) {
+        hv_vm_remote_touch_frame();
+    } else if (!strcmp(line, "rtscancel")) {
+        hv_vm_remote_touch_cancel();
+    } else if (!strncmp(line, "rmouse ", 7)) { /* remote mouse: rmouse DX DY BUTTONS WHEEL120 PAN120 */
+        int dx, dy, wh, pn;
+        unsigned btn;
+        if (sscanf(line + 7, "%d %d %i %d %d", &dx, &dy, &btn, &wh, &pn) != 5) {
+            fprintf(stderr, "tuxvm: input: %s: want rmouse DX DY BUTTONS WHEEL120 PAN120\n", line);
+            return 1;
+        }
+        hv_vm_remote_mouse(dx, dy, btn, wh, pn);
     } else if (!strncmp(line, "tsmode ", 7)) { /* 1: touch mode (the pointer image hides at a touch), 0: pointer */
         hv_vm_set_touch_mode(atoi(line + 7));
         fprintf(stderr, "tuxvm: touch mode %d, pointer image hidden %d\n", atoi(line + 7) != 0, hv_vm_pointer_hidden());

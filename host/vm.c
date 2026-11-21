@@ -883,6 +883,17 @@ void hv_vm_screen_touch(int slot, int phase, int x, int y) {
 void hv_vm_screen_touch_frame(void) { hv_virtio_input_touch_frame(devs.touch); }
 void hv_vm_screen_touch_cancel(void) { hv_virtio_input_touch_cancel(devs.touch); }
 
+void hv_vm_remote_plug(int on) {
+    hv_xhci_plug(devs.usb, 3, on);
+    hv_xhci_plug(devs.usb, 4, on);
+}
+void hv_vm_remote_touch(int slot, int phase, int x, int y) { hv_xhci_remote_touch(devs.usb, slot, phase, x, y); }
+void hv_vm_remote_touch_frame(void) { hv_xhci_remote_touch_frame(devs.usb); }
+void hv_vm_remote_touch_cancel(void) { hv_xhci_remote_touch_cancel(devs.usb); }
+void hv_vm_remote_mouse(int dx, int dy, unsigned buttons, int wheel120, int pan120) {
+    hv_xhci_remote_mouse(devs.usb, dx, dy, buttons, wheel120, pan120);
+}
+
 void hv_vm_set_touch_mode(int on) {
     atomic_store(&touch_mode, !!on);
     pointer_image(!!on);

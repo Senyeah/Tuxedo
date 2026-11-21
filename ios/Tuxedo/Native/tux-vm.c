@@ -536,6 +536,31 @@ void tux_vm_screen_touch_cancel(void) {
     hv_vm_screen_touch_cancel();
     pthread_rwlock_unlock(&api_lock);
 }
+void tux_vm_remote_plug(int on) {
+    if (!lock_running()) return;
+    hv_vm_remote_plug(on);
+    pthread_rwlock_unlock(&api_lock);
+}
+void tux_vm_remote_touch(int slot, int phase, int x, int y) {
+    if (!lock_running()) return;
+    hv_vm_remote_touch(slot, phase, x, y);
+    pthread_rwlock_unlock(&api_lock);
+}
+void tux_vm_remote_touch_frame(void) {
+    if (!lock_running()) return;
+    hv_vm_remote_touch_frame();
+    pthread_rwlock_unlock(&api_lock);
+}
+void tux_vm_remote_touch_cancel(void) {
+    if (!lock_running()) return;
+    hv_vm_remote_touch_cancel();
+    pthread_rwlock_unlock(&api_lock);
+}
+void tux_vm_remote_mouse(int dx, int dy, unsigned buttons, int wheel120, int pan120) {
+    if (!lock_running()) return;
+    hv_vm_remote_mouse(dx, dy, buttons, wheel120, pan120);
+    pthread_rwlock_unlock(&api_lock);
+}
 void tux_vm_set_touch_mode(int on) { hv_vm_set_touch_mode(on); } /* kept for the next machine */
 void tux_vm_set_display_layer(void *layer) {
     /* vm.c serializes this with unpublishing the old display before free.
