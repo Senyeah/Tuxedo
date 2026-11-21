@@ -20,6 +20,7 @@
 #include "vm.h"
 #include "fs_server.h"
 #include "vcodec.h"
+#include "audio_mac.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -544,6 +545,7 @@ void tux_vm_set_display_layer(void *layer) {
 void tux_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque) {
     hv_vm_set_display_sink(sink, opaque); /* as the layer: vm.c holds its own lock */
 }
+void tux_vm_set_audio_sink(HvAudioSink sink, void *opaque) { hv_audio_set_sink(sink, opaque); }
 uint64_t tux_vm_gpu_frames(void) {
     if (!lock_running()) return 0;
     uint64_t result = hv_vm_gpu_frames();

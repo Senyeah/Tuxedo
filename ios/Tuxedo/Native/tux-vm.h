@@ -159,6 +159,8 @@ void tux_vm_set_display_layer(void *layer);
 void tux_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque);
 /// How many frames have gone to it.
 uint64_t tux_vm_gpu_frames(void);
+/// The guest sound as s16 PCM to a sink, 10 ms at a time on its own thread; the speaker is silent (audio_mac.h). NULL: back to the speaker. Any time.
+void tux_vm_set_audio_sink(HvAudioSink sink, void *opaque);
 /* The largest single mapping the address space takes right now, in MB (the
    increased virtual addressing entitlement raises it). */
 uint64_t tux_largest_reservation_gb(void); /* measuring: the biggest PROT_NONE reservation, in GB */

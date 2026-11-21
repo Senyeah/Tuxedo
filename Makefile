@@ -38,7 +38,7 @@ METAL_LIBS = -framework Foundation -framework QuartzCore -framework Metal -frame
 
 TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem $(B)/test_share_keyboard \
         $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_virtio_hvcodec $(B)/test_shutdown $(B)/test_pause $(B)/test_big_lock $(B)/test_machine_rebuild $(B)/test_fdt $(B)/test_console $(B)/test_virt $(B)/test_cli \
-        $(B)/test_status $(B)/test_secrets $(B)/test_share_paths $(B)/test_fs_server $(B)/test_additions $(B)/test_additions_share $(B)/test_additions_vm $(B)/test_virtio_fs $(B)/test_vgpu_metal $(B)/test_vcodec $(B)/test_net_forward $(if $(GFX),$(B)/test_vgpu_virgl)
+        $(B)/test_status $(B)/test_secrets $(B)/test_share_paths $(B)/test_fs_server $(B)/test_additions $(B)/test_additions_share $(B)/test_additions_vm $(B)/test_virtio_fs $(B)/test_vgpu_metal $(B)/test_vcodec $(B)/test_screen_encoder $(B)/test_audio_sink $(B)/test_net_forward $(if $(GFX),$(B)/test_vgpu_virgl)
 
 all: $(TESTS) $(B)/tuxvm $(B)/tuxvm-ref $(B)/hvsparse
 
@@ -453,7 +453,7 @@ IOS_GFX_DIR ?= $(GFX_ROOT)/ios
 IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
           $(wildcard devices/*.c)
 # hvcodec, for a machine's Video encode setting. The app links VideoToolbox for it (ios/project.yml).
-IOS_VCODEC_OBJ = $(IB)/host/vcodec.o $(IB)/host/vt_decode.o $(IB)/host/vt_caps.o
+IOS_VCODEC_OBJ = $(IB)/host/vcodec.o $(IB)/host/vt_decode.o $(IB)/host/vt_caps.o $(IB)/host/screen_encoder.o # the last: the screen link's HEVC encoder
 IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/vgpu_metal.o $(if $(GFX),$(IB)/devices/vgpu_virgl.o) $(IOS_VCODEC_OBJ)
 
 $(IB)/.gfx-stamp: FORCE
@@ -680,6 +680,14 @@ ios-vt-bench: | $(B)
 
 # hvcodec's core through a socket pair: decode, encode, transfers, limits and the parser fuzz. No guest; part of make test
 # (about 5 s). test-vcodec runs it again with a longer fuzz under libgmalloc. Skipped where there is no media engine.
+# The screen link's HEVC encoder (host/screen_encoder.m): encode, decode, compare; the sound tap.
+$(B)/screen_encoder.o: host/screen_encoder.m host/screen_encoder.h | $(B)
+	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
+$(B)/test_screen_encoder: tests/test_screen_encoder.m $(B)/screen_encoder.o
+	$(CC) $(CFLAGS) -fobjc-arc $^ $(VT_FRAMEWORKS) -o $@
+$(B)/test_audio_sink: tests/test_audio_sink.c $(B)/audio_mac.o $(ENGINE) $(DEV)
+	$(CC) $(CFLAGS) $^ $(METAL_LIBS) -framework AudioToolbox -o $@
+
 $(B)/test_vcodec: tests/test_vcodec.m $(VCODEC_OBJ)
 	$(CC) $(CFLAGS) -fobjc-arc $^ $(VT_FRAMEWORKS) -o $@
 # And under ThreadSanitizer, for hv_vcodec_lose_sessions against the connection threads.
