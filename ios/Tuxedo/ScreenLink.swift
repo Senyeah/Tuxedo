@@ -39,6 +39,10 @@ struct ScreenLinkMediaStats {
     var lowLatency = -1
     var sinkToOutput = DelayStats()
     var ackDelay = DelayStats()
+    /// `skipped` by reason (see VideoFlow).
+    var skippedLink: UInt64 = 0
+    var skippedWindow: UInt64 = 0
+    var skippedEncoder: UInt64 = 0
 }
 
 /// Remote calls that reached the engine, and calls the bridge refused because the machine did not run.
@@ -46,15 +50,16 @@ struct ScreenLinkRemoteCounts {
     var plug: UInt64 = 0, touch: UInt64 = 0, touchFrame: UInt64 = 0, touchCancel: UInt64 = 0, mouse: UInt64 = 0, refused: UInt64 = 0
 }
 
-/// The engine calls ScreenLink makes. TuxScreenEngine is the real one. All calls come from the main thread.
+/// The engine calls ScreenLink makes. TuxScreenEngine is the real one. Calls come from the main thread,
+/// except the input calls: they are safe from any thread, and the connection's queue makes them.
 @MainActor
 protocol ScreenLinkEngine: AnyObject {
     func plug(_ on: Bool)
-    func touch(slot: Int, phase: Int, x: Int, y: Int)
-    func touchFrame()
-    func touchCancel()
-    func mouse(dx: Int, dy: Int, buttons: UInt, wheel: Int, pan: Int)
-    func key(usage: UInt8, down: Bool)
+    nonisolated func touch(slot: Int, phase: Int, x: Int, y: Int)
+    nonisolated func touchFrame()
+    nonisolated func touchCancel()
+    nonisolated func mouse(dx: Int, dy: Int, buttons: UInt, wheel: Int, pan: Int)
+    nonisolated func key(usage: UInt8, down: Bool)
     /// Makes the encoder and sets both sinks. A second call replaces the first.
     func startMedia(bitrate: UInt32, maxFPS: UInt32, output: ScreenLinkMedia)
     /// Clears both sinks first (no call after that), then destroys the encoder.
@@ -62,6 +67,8 @@ protocol ScreenLinkEngine: AnyObject {
     /// Frames and sound pass (true) or are dropped (false).
     func setSending(_ on: Bool)
     func requestKeyframe()
+    /// Applies a new bitrate to the running encoder, if there is one.
+    func setBitrate(_ bps: UInt32)
     /// The iPad handled the video frame with this pts and every one before it.
     func videoAck(pts: UInt64)
     func mediaStats() -> ScreenLinkMediaStats?
@@ -69,16 +76,48 @@ protocol ScreenLinkEngine: AnyObject {
 }
 
 extension ScreenLinkEngine {
+    func setBitrate(_ bps: UInt32) {}
     func videoAck(pts: UInt64) {}
     func mediaStats() -> ScreenLinkMediaStats? { nil }
     func remoteCounts() -> ScreenLinkRemoteCounts? { nil }
+}
+
+/// Whether input may reach the engine, readable from the connection's queue. The main actor writes it.
+final class InputGate {
+    private let lock = NSLock()
+    private var on = false
+    var allowed: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return on }
+        set { lock.lock(); on = newValue; lock.unlock() }
+    }
+}
+
+/// Receive to engine call, for touches, from the connection's queue and from the main actor.
+final class InputTimings {
+    private let lock = NSLock()
+    private var stats = DelayStats()
+    private var fastCount = 0, slowCount = 0
+
+    func add(_ delay: TimeInterval, fast: Bool) {
+        lock.lock()
+        stats.add(delay)
+        if fast { fastCount += 1 } else { slowCount += 1 }
+        lock.unlock()
+    }
+
+    /// The delays since the last call. The counts run on.
+    func take() -> (stats: DelayStats, fast: Int, slow: Int) {
+        lock.lock(); defer { lock.unlock() }
+        let s = stats
+        stats = DelayStats()
+        return (s, fastCount, slowCount)
+    }
 }
 
 /// The iPad as the screen of the running machine. One per session, owned by SessionView. Main actor.
 /// The decisions are in ScreenLinkPolicy. This class runs its commands against the network, the router and the engine.
 @MainActor
 final class ScreenLink: ObservableObject {
-    static let bitrate: UInt32 = 12_000_000
     static let maxFPS: UInt32 = 60
     static let statsInterval: TimeInterval = 2
 
@@ -121,6 +160,8 @@ final class ScreenLink: ObservableObject {
     private var cause = "unknown"
     private var nextKeyframeSource = "resume (un-hide, wake, or the router gave the picture back)"
     private var rx = Received()
+    private let inputGate = InputGate()
+    private let inputTimings = InputTimings()
     private var statsTask: Task<Void, Never>?
     private var statsAt: TimeInterval = 0
     private var statsVideoBytes: UInt64 = 0
@@ -214,6 +255,9 @@ final class ScreenLink: ObservableObject {
         dispatch { [now] p in p.takeBack(take, now: now()) }
     }
 
+    /// How many inputs took the fast path and the slow one. For tests.
+    func inputTimingsForTests() -> (fast: Int, slow: Int) { let t = inputTimings.take(); return (t.fast, t.slow) }
+
     /// The counters of the linked connection. For tests.
     func activeStats() -> LinkConnectionStats? { active?.connection.statsSnapshot() }
 
@@ -238,6 +282,7 @@ final class ScreenLink: ObservableObject {
     private func settle() {
         let t: Tool? = policy.hasPicture ? .takeBack
             : (policy.takenBack && policy.hasPeers && policy.machineRunning ? .send : nil)
+        if inputGate.allowed != policy.acceptsInput { inputGate.allowed = policy.acceptsInput }
         if tool != t { tool = t }
         let name = policy.phase == .active ? active?.peer.name : nil
         if screenName != name { screenName = name }
@@ -280,10 +325,13 @@ final class ScreenLink: ObservableObject {
             LinkLog.log("plug \(on ? "on" : "off") (call made now)")
             engine.plug(on)
         case .startMedia:
-            LinkLog.log("media start bitrate=\(Self.bitrate) maxFPS=\(Self.maxFPS)")
+            LinkLog.log("media start bitrate=\(policy.bitrate) maxFPS=\(Self.maxFPS)")
             if let conn = active?.connection {
-                engine.startMedia(bitrate: Self.bitrate, maxFPS: Self.maxFPS, output: Self.media(for: conn))
+                engine.startMedia(bitrate: policy.bitrate, maxFPS: Self.maxFPS, output: Self.media(for: conn))
             }
+        case let .setBitrate(bps):
+            LinkLog.log("bitrate set \(bps) source=ipad")
+            engine.setBitrate(bps)
         case .stopMedia:
             LinkLog.log("media stop")
             engine.stopMedia()
@@ -316,15 +364,7 @@ final class ScreenLink: ObservableObject {
         }
     }
 
-    private func run(_ i: ScreenLinkPolicy.Input) {
-        switch i {
-        case let .touch(slot, phase, x, y): engine.touch(slot: Int(slot), phase: Int(phase), x: Int(x), y: Int(y))
-        case .touchFrame: engine.touchFrame()
-        case .touchCancel: engine.touchCancel()
-        case let .mouse(dx, dy, buttons, wheel, pan): engine.mouse(dx: Int(dx), dy: Int(dy), buttons: UInt(buttons), wheel: Int(wheel), pan: Int(pan))
-        case let .key(usage, down): engine.key(usage: usage, down: down)
-        }
-    }
+    private func run(_ i: ScreenLinkPolicy.Input) { Self.run(i, on: engine) }
 
     /// The engine's threads talk to the connection directly: it queues, and drops what the policy of its queue says.
     private static func media(for conn: LinkConnection) -> ScreenLinkMedia {
@@ -431,10 +471,25 @@ final class ScreenLink: ObservableObject {
         conn.onState = { [weak self] s in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectionState(s, gen) } }
         }
+        conn.onPath = { info, initial in
+            LinkLog.log("path \(initial ? "at ready" : "changed") peer=\(peer.name) \(info.text)")
+        }
+        // Input goes to the engine here, on the connection's queue, when the gate is open. The main actor only tracks it.
+        let gate = inputGate, timings = inputTimings, engine = self.engine
         conn.onMessage = { [weak self] m in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(m, gen) } }
+            let at = LinkConnection.clock()
+            var fast = false
+            if let i = ScreenLinkPolicy.Input(m), gate.allowed {
+                Self.run(i, on: engine)
+                timings.add(LinkConnection.clock() - at, fast: true)
+                fast = true
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(m, gen, fast: fast, at: at) } }
         }
         conn.start()
+        // One iPad at a time: no listener while linked, and no pairing listener waiting either.
+        for c in policy.listenCommands() { execute(c) }
+        peers.linkStarted()
         settle()
     }
 
@@ -452,7 +507,7 @@ final class ScreenLink: ObservableObject {
         }
     }
 
-    private func received(_ m: LinkMessage, _ gen: Int) {
+    private func received(_ m: LinkMessage, _ gen: Int, fast: Bool = false, at: TimeInterval = 0) {
         guard gen == active?.generation else { return }
         switch m {
         case let .hello(version, width, height, scale, hevc):
@@ -462,23 +517,25 @@ final class ScreenLink: ObservableObject {
         case let .touch(slot, phase, x, y):
             rx.touch += 1
             noteInput("touch", rx.touch, "slot=\(slot) phase=\(phase) x=\(x) y=\(y)")
-            dispatch { p in p.input(.touch(slot: slot, phase: phase, x: x, y: y)) }
+            input(.touch(slot: slot, phase: phase, x: x, y: y), fast: fast, at: at)
         case .touchFrame:
             rx.touchFrame += 1
             noteGate()
-            dispatch { p in p.input(.touchFrame) }
+            input(.touchFrame, fast: fast, at: at)
         case .touchCancel:
             rx.touchCancel += 1
             noteGate()
-            dispatch { p in p.input(.touchCancel) }
+            input(.touchCancel, fast: fast, at: at)
         case let .mouse(dx, dy, buttons, wheel, pan):
             rx.mouse += 1
             noteInput("mouse", rx.mouse, "dx=\(dx) dy=\(dy) buttons=\(buttons) wheel=\(wheel) pan=\(pan)")
-            dispatch { p in p.input(.mouse(dx: dx, dy: dy, buttons: buttons, wheel: wheel, pan: pan)) }
+            input(.mouse(dx: dx, dy: dy, buttons: buttons, wheel: wheel, pan: pan), fast: fast, at: at)
         case let .key(usage, down):
             rx.key += 1
             noteInput("key", rx.key, "usage=\(usage) down=\(down)")
-            dispatch { p in p.input(.key(usage: usage, down: down)) }
+            input(.key(usage: usage, down: down), fast: fast, at: at)
+        case let .videoBitrate(bps):
+            dispatch { p in p.videoBitrate(bps) }
         case .needKeyframe:
             rx.needKey += 1
             LinkLog.log("keyframe requested source=ipad mediaOn=\(policy.mediaOn)")
@@ -488,6 +545,33 @@ final class ScreenLink: ObservableObject {
             engine.videoAck(pts: pts)
         default:
             break
+        }
+    }
+
+    /// The engine call was made already when `fast`. Then the policy only tracks it, and a call that came
+    /// too late (the gate closed in between) is undone at once.
+    private func input(_ i: ScreenLinkPolicy.Input, fast: Bool, at: TimeInterval) {
+        if !fast {
+            dispatch { p in p.input(i) }
+            if at > 0, policy.acceptsInput { inputTimings.add(LinkConnection.clock() - at, fast: false) }
+            return
+        }
+        guard !policy.track(i) else { return }
+        switch i {
+        case .touch(_, let phase, _, _) where phase != 2: engine.touchCancel()
+        case .key(let usage, true): engine.key(usage: usage, down: false)
+        case .mouse(_, _, let b, _, _) where b != 0: engine.mouse(dx: 0, dy: 0, buttons: 0, wheel: 0, pan: 0)
+        default: break
+        }
+    }
+
+    nonisolated private static func run(_ i: ScreenLinkPolicy.Input, on engine: ScreenLinkEngine) {
+        switch i {
+        case let .touch(slot, phase, x, y): engine.touch(slot: Int(slot), phase: Int(phase), x: Int(x), y: Int(y))
+        case .touchFrame: engine.touchFrame()
+        case .touchCancel: engine.touchCancel()
+        case let .mouse(dx, dy, buttons, wheel, pan): engine.mouse(dx: Int(dx), dy: Int(dy), buttons: UInt(buttons), wheel: Int(wheel), pan: Int(pan))
+        case let .key(usage, down): engine.key(usage: usage, down: down)
         }
     }
 
@@ -533,30 +617,36 @@ final class ScreenLink: ObservableObject {
         guard let a = active else { return }
         let t = now()
         let dt = max(t - statsAt, 0.001)
+        let origin = LinkConnection.clock() - dt // window start on the connection's clock
         statsAt = t
         let c = a.connection.statsSnapshot(resetWindow: true)
         let mbit = Double(c.videoBytes &- statsVideoBytes) * 8 / dt / 1e6
         statsVideoBytes = c.videoBytes
         var line = String(format: "stats %.1fs", dt)
         if let m = engine.mediaStats() {
-            line += " | sink=\(m.sinkFrames) submitted=\(m.submitted) skipped=\(m.skipped) replaced=\(m.replaced) stale=\(m.hasStale ? 1 : 0)"
+            line += " | sink=\(m.sinkFrames) submitted=\(m.submitted) skipped=\(m.skipped) (link=\(m.skippedLink) window=\(m.skippedWindow) encoder=\(m.skippedEncoder)) replaced=\(m.replaced) stale=\(m.hasStale ? 1 : 0)"
             line += " | enc out=\(m.encoderOut) key=\(m.keyFrames) drop=\(m.encoderDropped) stalls=\(m.encoderStalls)"
             line += " | sent frames=\(c.videoFrames) qdrop=\(c.queueDrops) qkey=\(c.queueKeyRequests)"
             line += String(format: " video=%.2fMbit/s largest=%dKB audio=%dB", mbit, max(m.largestFrame, c.largestVideo) / 1024, Int(c.audioBytes))
             line += " | delay sink>enc=\(m.sinkToOutput.text) enc>write=\(c.writeDelay.text) send>ack=\(m.ackDelay.text) ackTimeouts=\(m.ackTimeouts) acks=\(m.acksWork ? "ok" : "OFF")"
+            line += " | hist send>ack[\(m.ackDelay.histogramText)] rtt[\(c.rtt.histogramText)] enc>write[\(c.writeDelay.histogramText)]"
+            line += " | over100ms@ms send>ack=\(m.ackDelay.spikeText(since: origin)) rtt=\(c.rtt.spikeText(since: origin)) enc>write=\(c.writeDelay.spikeText(since: origin))"
             if m.hardware >= 0, !statsLoggedEncoder {
                 statsLoggedEncoder = true
-                LinkLog.log("encoder session hardware=\(m.hardware) lowLatency=\(m.lowLatency) bitrate=\(Self.bitrate)")
+                LinkLog.log("encoder session hardware=\(m.hardware) lowLatency=\(m.lowLatency) bitrate=\(policy.bitrate)")
             }
         } else {
             line += " | no media"
         }
+        line += String(format: " | target=%.1fMbit/s", Double(policy.bitrate) / 1e6)
         line += " | rtt=\(c.rtt.text)"
+        let rxe = inputTimings.take()
+        line += " | rx>engine=\(rxe.stats.text) fast=\(rxe.fast) slow=\(rxe.slow) hist[\(rxe.stats.histogramText)]"
         line += " | rx touch=\(rx.touch) frame=\(rx.touchFrame) cancel=\(rx.touchCancel) mouse=\(rx.mouse) key=\(rx.key) ack=\(rx.ack) gated=\(rx.gated)"
         if let r = engine.remoteCounts() {
             line += " | engine plug=\(r.plug) touch=\(r.touch) frame=\(r.touchFrame) cancel=\(r.touchCancel) mouse=\(r.mouse) refused=\(r.refused)"
         }
-        LinkLog.log(line)
+        LinkLog.log(line, async: true)
     }
 }
 

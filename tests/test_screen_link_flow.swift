@@ -136,6 +136,21 @@ struct ScreenLinkFlowTests {
             // After the last tick the newest frame (599) is either sent or still the stale one.
             check(sentFrames.last == 599 || f.stale == 599, "the newest frame is the one that goes next: last sent \(sentFrames.last ?? -1), stale \(f.stale ?? -1)")
         }
+        // Skips by reason: link busy, acks fill the window, or the encoder holds frames.
+        do {
+            var f = Flow()
+            _ = f.offer(1, linkBusy: true, encoderDropped: 0, now: 0)
+            check(f.skippedLink == 1 && f.skippedWindow == 0 && f.skippedEncoder == 0, "link busy")
+            _ = f.offer(2, linkBusy: false, encoderDropped: 0, now: 0.01)
+            _ = f.offer(3, linkBusy: false, encoderDropped: 0, now: 0.02)
+            _ = f.offer(4, linkBusy: false, encoderDropped: 0, now: 0.03)
+            check(f.skippedEncoder == 1 && f.skippedWindow == 0 && f.skipped == 2, "two frames in the encoder: encoder busy")
+            f.encoderOutput(pts: 10, now: 0.04)
+            f.encoderOutput(pts: 20, now: 0.05)
+            _ = f.offer(5, linkBusy: false, encoderDropped: 0, now: 0.06)
+            check(f.skippedWindow == 1 && f.skippedLink == 1 && f.skippedEncoder == 1 && f.skipped == 3, "two unacked: window full")
+            check(f.skippedLink + f.skippedWindow + f.skippedEncoder == f.skipped, "the reasons add up")
+        }
         print("screen link flow: ok")
     }
 }

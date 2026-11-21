@@ -22,6 +22,11 @@ struct VideoFlow<Frame> {
     private(set) var stale: Frame?
     private(set) var submitted: UInt64 = 0
     private(set) var skipped: UInt64 = 0
+    /// `skipped` by reason. Link: a frame was not yet handed to the network. Window: acks alone fill the window.
+    /// Encoder: else, frames in the encoder take part of the window.
+    private(set) var skippedLink: UInt64 = 0
+    private(set) var skippedWindow: UInt64 = 0
+    private(set) var skippedEncoder: UInt64 = 0
     private(set) var replaced: UInt64 = 0
     private(set) var ackTimeouts: UInt64 = 0
     private(set) var encoderStalls: UInt64 = 0
@@ -74,6 +79,13 @@ struct VideoFlow<Frame> {
             return (submit(f, encoderDropped: encoderDropped, now: now), old)
         }
         skipped += 1
+        if linkBusy {
+            skippedLink += 1
+        } else if acksWork, unacked.count >= Self.maxInFlight {
+            skippedWindow += 1
+        } else {
+            skippedEncoder += 1
+        }
         stale = f
         if old != nil { replaced += 1 }
         return (nil, old)

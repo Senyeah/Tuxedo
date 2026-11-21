@@ -81,18 +81,25 @@ final class TuxScreenEngine: ScreenLinkEngine {
 
     func plug(_ on: Bool) { tux_vm_remote_plug(on ? 1 : 0) }
 
-    func touch(slot: Int, phase: Int, x: Int, y: Int) {
+    // Input: the C calls take the engine's read lock, so any thread may call them.
+    nonisolated func touch(slot: Int, phase: Int, x: Int, y: Int) {
         tux_vm_remote_touch(Int32(slot), Int32(phase), Int32(x), Int32(y))
     }
 
-    func touchFrame() { tux_vm_remote_touch_frame() }
-    func touchCancel() { tux_vm_remote_touch_cancel() }
+    nonisolated func touchFrame() { tux_vm_remote_touch_frame() }
+    nonisolated func touchCancel() { tux_vm_remote_touch_cancel() }
 
-    func mouse(dx: Int, dy: Int, buttons: UInt, wheel: Int, pan: Int) {
+    nonisolated func mouse(dx: Int, dy: Int, buttons: UInt, wheel: Int, pan: Int) {
         tux_vm_remote_mouse(Int32(dx), Int32(dy), UInt32(buttons), Int32(wheel), Int32(pan))
     }
 
-    func key(usage: UInt8, down: Bool) { tux_vm_key_hid(usage, down ? 1 : 0) }
+    nonisolated func key(usage: UInt8, down: Bool) { tux_vm_key_hid(usage, down ? 1 : 0) }
+
+    func setBitrate(_ bps: UInt32) {
+        media?.state.flow.withLock { f in
+            if let e = f.encoder, !f.closed { hv_screen_encoder_set_bitrate(e, bps) }
+        }
+    }
 
     func startMedia(bitrate: UInt32, maxFPS: UInt32, output: ScreenLinkMedia) {
         stopMedia()
@@ -239,6 +246,9 @@ final class TuxScreenEngine: ScreenLinkEngine {
             s.hasStale = f.flow.stale != nil
             s.ackTimeouts = f.flow.ackTimeouts
             s.encoderStalls = f.flow.encoderStalls
+            s.skippedLink = f.flow.skippedLink
+            s.skippedWindow = f.flow.skippedWindow
+            s.skippedEncoder = f.flow.skippedEncoder
             s.acksWork = f.flow.acksWork
             s.sinkToOutput = f.sinkToOutput
             f.sinkToOutput = DelayStats()

@@ -13,6 +13,7 @@ struct ScreenLinkPolicyTests {
         _ = p.machine(running: true, now: now)
         _ = p.peers(count: 1)
         check(p.incoming(), "accepts the first connection")
+        check(p.listenCommands() == [.listen(false)], "a link stops the listeners")
         _ = p.hello(version: LinkMessage.protocolVersion, width: 1488, height: 2266, hevc: true, now: now)
         return p
     }
@@ -67,6 +68,64 @@ struct ScreenLinkPolicyTests {
             check(p.incoming(), "accepted again after the end")
         }
 
+        // No listener while linked: it stops when a connection is taken, and starts again when the link ends.
+        do {
+            var p = P()
+            _ = p.machine(running: true, now: 0); _ = p.peers(count: 1)
+            check(p.listening, "listening before a link")
+            check(p.incoming(), "accepted")
+            check(p.listenCommands() == [.listen(false)] && !p.listening, "listeners stop at once")
+            check(p.listenCommands().isEmpty, "no repeat")
+            _ = p.hello(version: v, width: 1000, height: 800, hevc: true, now: 1)
+            check(!p.listening, "none while active")
+            check(p.peers(count: 2).isEmpty && !p.listening, "a new peer does not start a listener while linked")
+            let c = p.closed(now: 2)
+            check(c.last == .listen(true) && p.listening, "the link ends: listen again \(c)")
+            // A hello that fails ends the link too.
+            check(p.incoming(), "again")
+            _ = p.listenCommands()
+            let f = p.hello(version: 99, width: 1000, height: 800, hevc: true, now: 3)
+            check(f.last == .listen(true), "a refused hello ends the link and listens again: \(f)")
+            // The owner takes the picture back: the link ends and no listener starts.
+            check(p.incoming(), "again 2")
+            _ = p.listenCommands()
+            _ = p.hello(version: v, width: 1000, height: 800, hevc: true, now: 4)
+            let t = p.takeBack(true, now: 5)
+            check(!t.contains(.listen(true)) && !p.listening, "taken back: stays off")
+            check(p.takeBack(false, now: 6) == [.listen(true)], "sent again: listens")
+            // The machine stops while linked: no listener command is needed, none is running.
+            check(p.incoming(), "again 3")
+            _ = p.listenCommands()
+            _ = p.hello(version: v, width: 1000, height: 800, hevc: true, now: 7)
+            let m = p.machine(running: false, now: 8)
+            check(!m.contains(.listen(true)) && !p.listening, "machine stop while linked")
+        }
+
+        // The bitrate: the iPad's value, clamped, for this link only.
+        do {
+            var p = P()
+            check(p.bitrate == 12_000_000, "default 12 Mbit/s")
+            _ = p.machine(running: true, now: 0); _ = p.peers(count: 1)
+            check(p.videoBitrate(20_000_000).isEmpty, "no link, no command")
+            _ = p.incoming(); _ = p.listenCommands()
+            _ = p.hello(version: v, width: 1000, height: 800, hevc: true, now: 1)
+            check(p.videoBitrate(20_000_000) == [.setBitrate(20_000_000)] && p.bitrate == 20_000_000, "set")
+            check(p.videoBitrate(20_000_000).isEmpty, "same value: no command")
+            check(p.videoBitrate(0) == [.setBitrate(1_000_000)], "clamped up")
+            check(p.videoBitrate(UInt32.max) == [.setBitrate(60_000_000)] && p.bitrate == 60_000_000, "clamped down")
+            _ = p.closed(now: 2)
+            check(p.bitrate == 12_000_000, "the next link starts at the default")
+        }
+
+        // The fast input path: tracking only, and the same gate.
+        do {
+            var p = linked()
+            check(p.track(.key(usage: 7, down: true)) && p.heldKeys == [7], "tracked")
+            check(p.track(.touch(slot: 2, phase: 0, x: 1, y: 1)) && p.contacts == [2], "contact tracked")
+            _ = p.guestHidden(true, now: 5)
+            check(!p.track(.touchFrame), "gated")
+        }
+
         // Connect: target, plug, media, running, key frame, in this order.
         do {
             var p = P()
@@ -115,7 +174,7 @@ struct ScreenLinkPolicyTests {
             check(p.nextWake == nil, "no wake")
             _ = p.appActive(false, now: 300)
             let c = p.tick(now: 330)
-            check(c.last == .closeConnection(flush: false) && c.contains(.plug(false)) && c.contains(.removeTarget), "30 s closes: \(c)")
+            check(c.suffix(2) == [.closeConnection(flush: false), .listen(true)] && c.contains(.plug(false)) && c.contains(.removeTarget), "30 s closes: \(c)")
             check(p.phase == .idle, "idle after the timeout")
         }
 
@@ -146,7 +205,7 @@ struct ScreenLinkPolicyTests {
             _ = p.input(.touch(slot: 1, phase: 1, x: 5, y: 5))
             let c = p.closed(now: 150)
             check(c == [.input(.key(usage: 9, down: false)), .input(.mouse(dx: 0, dy: 0, buttons: 0, wheel: 0, pan: 0)), .input(.touchCancel),
-                        .plug(false), .stopMedia, .removeTarget, .closeConnection(flush: false)], "disconnect: \(c)")
+                        .plug(false), .stopMedia, .removeTarget, .closeConnection(flush: false), .listen(true)], "disconnect: \(c)")
             check(p.closed(now: 151).isEmpty, "a second close does nothing")
         }
 
@@ -155,14 +214,14 @@ struct ScreenLinkPolicyTests {
             var p = linked()
             let c = p.machine(running: false, now: 300)
             check(c.first == .send(.state(.stopped)) && c.contains(.plug(false)) && c.contains(.stopMedia) && c.contains(.removeTarget)
-                  && c.suffix(2) == [.closeConnection(flush: true), .listen(false)], "machine stop: \(c)")
+                  && c.last == .closeConnection(flush: true), "machine stop: \(c)")
         }
 
         // Take the picture back: a close, and no new connection until it is sent again.
         do {
             var p = linked()
             let c = p.takeBack(true, now: 50)
-            check(c.contains(.closeConnection(flush: false)) && c.contains(.removeTarget) && c.last == .listen(false), "take back: \(c)")
+            check(c.contains(.closeConnection(flush: false)) && c.contains(.removeTarget) && c.last == .closeConnection(flush: false), "take back: \(c)")
             check(!p.incoming(), "refused while taken back")
             _ = p.takeBack(false, now: 51)
             check(p.incoming(), "accepted after sending again")

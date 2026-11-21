@@ -8,6 +8,9 @@ struct ScreenLinkPolicy {
     static let replugGap: TimeInterval = 0.5
     /// A phone that stays inactive this long closes the link.
     static let inactiveLimit: TimeInterval = 30
+    /// The encoder's bitrate for a link until the iPad asks for another. The iPad's value is clamped to the range.
+    static let defaultBitrate: UInt32 = 12_000_000
+    static let bitrateRange: ClosedRange<UInt32> = 1_000_000...60_000_000
 
     enum Input: Equatable {
         case touch(slot: UInt8, phase: UInt8, x: UInt16, y: UInt16)
@@ -15,6 +18,18 @@ struct ScreenLinkPolicy {
         case touchCancel
         case mouse(dx: Int16, dy: Int16, buttons: UInt8, wheel: Int16, pan: Int16)
         case key(usage: UInt8, down: Bool)
+
+        /// The input a link message carries, if it is one.
+        init?(_ m: LinkMessage) {
+            switch m {
+            case let .touch(slot, phase, x, y): self = .touch(slot: slot, phase: phase, x: x, y: y)
+            case .touchFrame: self = .touchFrame
+            case .touchCancel: self = .touchCancel
+            case let .mouse(dx, dy, buttons, wheel, pan): self = .mouse(dx: dx, dy: dy, buttons: buttons, wheel: wheel, pan: pan)
+            case let .key(usage, down): self = .key(usage: usage, down: down)
+            default: return nil
+            }
+        }
     }
 
     enum Command: Equatable {
@@ -30,6 +45,8 @@ struct ScreenLinkPolicy {
         /// Frames and sound pass, or are dropped.
         case sending(Bool)
         case keyframe
+        /// Set the running encoder's bitrate, in bit/s.
+        case setBitrate(UInt32)
         case send(LinkMessage)
         /// flush: let a message just sent leave first.
         case closeConnection(flush: Bool)
@@ -53,6 +70,8 @@ struct ScreenLinkPolicy {
     private(set) var pixels: (width: UInt32, height: UInt32)?
     private(set) var heldKeys = Set<UInt8>()
     private(set) var buttons: UInt8 = 0
+    /// The bitrate for this link: what the iPad asked for, else the default. `startMedia` uses it.
+    private(set) var bitrate = ScreenLinkPolicy.defaultBitrate
     private(set) var contacts = Set<UInt8>()
     private var targetAdded = false
     private var sentState: LinkState?
@@ -73,7 +92,8 @@ struct ScreenLinkPolicy {
         return wake
     }
 
-    private var wantsListen: Bool { machineRunning && hasPeers && !takenBack }
+    /// No listener while a link is up: a Bonjour advertisement with peer-to-peer keeps AWDL on.
+    private var wantsListen: Bool { machineRunning && hasPeers && !takenBack && phase == .idle }
     private var inputAllowed: Bool { phase == .active && machineRunning && !guestHidden }
 
     /// Input from the iPad reaches the engine. It does not depend on the phone's own input mode (touch or trackpad).
@@ -156,11 +176,23 @@ struct ScreenLinkPolicy {
 
     // MARK: connection events
 
-    /// A connection came in. True: take it. False: close it at once.
+    /// A connection came in. True: take it, and call `listenCommands` next. False: close it at once.
     mutating func incoming() -> Bool {
         guard phase == .idle, machineRunning, hasPeers, !takenBack else { return false }
         phase = .waitingHello
         return true
+    }
+
+    /// Brings the listeners in line with the state. After `incoming` it stops them.
+    mutating func listenCommands() -> [Command] { listenChange() }
+
+    /// The iPad asks for a video bitrate, in bit/s. Out of range values are clamped.
+    mutating func videoBitrate(_ bps: UInt32) -> [Command] {
+        guard phase != .idle else { return [] }
+        let v = min(max(bps, Self.bitrateRange.lowerBound), Self.bitrateRange.upperBound)
+        guard v != bitrate else { return [] }
+        bitrate = v
+        return [.setBitrate(v)]
     }
 
     mutating func hello(version: UInt16, width: UInt32, height: UInt32, hevc: Bool, now: TimeInterval) -> [Command] {
@@ -197,8 +229,11 @@ struct ScreenLinkPolicy {
 
     // MARK: input from the iPad
 
-    mutating func input(_ i: Input) -> [Command] {
-        guard inputAllowed else { return [] }
+    /// Tracks what is held, for the release at the end of a link. Returns false when input is not allowed.
+    /// The engine call for this input was made already, on the connection's queue.
+    @discardableResult
+    mutating func track(_ i: Input) -> Bool {
+        guard inputAllowed else { return false }
         switch i {
         case let .key(usage, down):
             if down { heldKeys.insert(usage) } else { heldKeys.remove(usage) }
@@ -211,7 +246,11 @@ struct ScreenLinkPolicy {
         case .touchFrame:
             break
         }
-        return [.input(i)]
+        return true
+    }
+
+    mutating func input(_ i: Input) -> [Command] {
+        track(i) ? [.input(i)] : []
     }
 
     // MARK: pieces
@@ -291,6 +330,7 @@ struct ScreenLinkPolicy {
         pixels = nil
         sentState = nil
         inactiveSince = nil
-        return c
+        bitrate = Self.defaultBitrate
+        return c + listenChange()
     }
 }

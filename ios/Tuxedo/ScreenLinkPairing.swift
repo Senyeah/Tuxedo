@@ -245,6 +245,12 @@ final class ScreenPeers: ObservableObject {
         pairing = .waiting
     }
 
+    /// A link started. A pairing listener that waits stops, since it keeps AWDL on. A run that shows a code goes on.
+    func linkStarted() {
+        guard pairing == .waiting else { return }
+        fail("Pairing stopped because an iPad linked. Start it again when the link ends.")
+    }
+
     /// Back to idle: the listener and any run stop.
     func cancelPairing() {
         if case .code = pairing {
