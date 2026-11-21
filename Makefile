@@ -227,6 +227,12 @@ test-linux-remote-desktop: $(B)/tuxvm
 	uv run tools/linux/remote-desktop-check.py $(REMOTE_DESKTOP_ARGS)
 .PHONY: test-linux-remote-desktop
 
+# S4: a long remote touch stream (3000 frames: drags with host gaps, holds, taps, four-finger cancels, a second finger), then 25 s of host silence: no event, the guest idle, tuxvm idle, no xhci fault.
+# REMOTE_SOAK_ARGS="--desktop --no-reader --frames N --seed N --quiet SEC --save LOG".
+test-linux-remote-soak: $(B)/tuxvm
+	uv run tools/linux/remote-touch-soak.py $(REMOTE_SOAK_ARGS)
+.PHONY: test-linux-remote-soak
+
 # A8: the desktop image booted twice, with and without --gpu-accel: renderer string, virgl frame time (median <= 4 ms, p99 <= 16.7 ms), glmark2 against the same run software score, no virtio_gpu error.
 # Builds tuxvm with GFX=1 in its own directory so the objects of a plain build are not mixed in. Skipped when GFX_DIR is missing.
 # ACCEL_ARGS="--full" runs the whole default glmark2 benchmark instead of the short scene set.

@@ -46,7 +46,7 @@ def read(node, sec, stamp=False):
         except BlockingIOError: continue
         while len(buf) >= 24:
             sec_, usec, t, c, v = struct.unpack("<qqHHi", buf[:24]); buf = buf[24:]
-            if (t, c) == (0, 0): print(f"SYN {sec_ * 1000 + usec // 1000}" if stamp else "SYN")
+            if (t, c) == (0, 0): print(f"SYN {sec_ * 1000 + usec // 1000}" if stamp else "SYN", flush=True)
             else: print(f"{t} {c} {v}")
     sys.stdout.flush()
 
