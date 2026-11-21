@@ -19,13 +19,19 @@ enum LinkCodec {
         static let hello: UInt8 = 1, touch: UInt8 = 2, touchFrame: UInt8 = 3, touchCancel: UInt8 = 4
         static let mouse: UInt8 = 5, key: UInt8 = 6, needKeyframe: UInt8 = 7, videoBitrate: UInt8 = 8
         static let videoFormat: UInt8 = 16, videoFrame: UInt8 = 17, audioFormat: UInt8 = 18, audio: UInt8 = 19
-        static let state: UInt8 = 20, videoAck: UInt8 = 21, cursorImage: UInt8 = 22, cursorMove: UInt8 = 23, ping: UInt8 = 32
+        static let state: UInt8 = 20, videoAck: UInt8 = 21, cursorImage: UInt8 = 22, cursorMove: UInt8 = 23
+        static let peerIdentity: UInt8 = 24, fallbackKey: UInt8 = 25, ping: UInt8 = 32
     }
+
+    /// A device ID is a UUID text. Names are cut at a character boundary to fit.
+    static let maxIDBytes = 64
+    static let maxNameBytes = 255
 
     static func isKnown(_ type: UInt8) -> Bool {
         switch type {
         case Kind.hello, Kind.touch, Kind.touchFrame, Kind.touchCancel, Kind.mouse, Kind.key, Kind.needKeyframe, Kind.videoBitrate,
-             Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.videoAck, Kind.cursorImage, Kind.cursorMove, Kind.ping: return true
+             Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.videoAck, Kind.cursorImage, Kind.cursorMove,
+             Kind.peerIdentity, Kind.fallbackKey, Kind.ping: return true
         default: return false
         }
     }
@@ -78,6 +84,12 @@ enum LinkCodec {
         case let .cursorMove(x, y, visible, serial):
             type = Kind.cursorMove
             p.put(UInt32(bitPattern: x)); p.put(UInt32(bitPattern: y)); p.put(UInt8(visible ? 1 : 0)); p.put(serial)
+        case let .peerIdentity(deviceID, name):
+            type = Kind.peerIdentity
+            p.put(string: deviceID, max: maxIDBytes); p.put(string: name, max: maxNameBytes)
+        case let .fallbackKey(deviceID, name, key):
+            type = Kind.fallbackKey
+            p.put(string: deviceID, max: maxIDBytes); p.put(string: name, max: maxNameBytes); p.append(key)
         case let .ping(n):
             type = Kind.ping
             p.put(n)
@@ -150,6 +162,14 @@ enum LinkCodec {
         case Kind.cursorMove:
             try size(13)
             return .cursorMove(x: Int32(bitPattern: r.u32()), y: Int32(bitPattern: r.u32()), visible: r.u8() != 0, serial: r.u32())
+        case Kind.peerIdentity:
+            let id = try r.string(type: type), name = try r.string(type: type)
+            guard !id.isEmpty, r.remaining == 0 else { throw LinkCodecError.badValue(type: type) }
+            return .peerIdentity(deviceID: id, name: name)
+        case Kind.fallbackKey:
+            let id = try r.string(type: type), name = try r.string(type: type)
+            guard !id.isEmpty, r.remaining == LinkMessage.fallbackKeyBytes else { throw LinkCodecError.badValue(type: type) }
+            return .fallbackKey(deviceID: id, name: name, key: r.bytes(r.remaining))
         case Kind.ping:
             try size(4)
             return .ping(r.u32())
@@ -194,6 +214,14 @@ extension Data {
         var be = v.bigEndian
         Swift.withUnsafeBytes(of: &be) { append(contentsOf: $0) }
     }
+
+    /// 1-byte length, then UTF-8. Cut at a character boundary when longer than `max` bytes.
+    mutating func put(string: String, max: Int) {
+        var s = string
+        while s.utf8.count > max { s.removeLast() }
+        put(UInt8(s.utf8.count))
+        append(contentsOf: s.utf8)
+    }
 }
 
 // Callers check the size first.
@@ -207,4 +235,13 @@ struct LinkReader {
     mutating func u32() -> UInt32 { UInt32(u16()) << 16 | UInt32(u16()) }
     mutating func u64() -> UInt64 { UInt64(u32()) << 32 | UInt64(u32()) }
     mutating func bytes(_ n: Int) -> Data { defer { pos += n }; return Data(data[pos..<(pos + n)]) }
+
+    /// 1-byte length, then UTF-8. Throws on a short payload or bad UTF-8.
+    mutating func string(type: UInt8) throws -> String {
+        guard remaining >= 1 else { throw LinkCodecError.badPayloadSize(type: type) }
+        let n = Int(u8())
+        guard n <= remaining else { throw LinkCodecError.badPayloadSize(type: type) }
+        guard let s = String(data: bytes(n), encoding: .utf8) else { throw LinkCodecError.badValue(type: type) }
+        return s
+    }
 }

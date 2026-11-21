@@ -27,6 +27,8 @@ struct LinkCodecTests {
         .cursorImage(serial: UInt32.max, width: 256, height: 256, hotX: 255, hotY: 255, bgra: Data(repeating: 9, count: 256 * 256 * 4)),
         .cursorMove(x: 10, y: 20, visible: true, serial: 7), .cursorMove(x: -5, y: Int32.min, visible: false, serial: 0),
         .cursorMove(x: Int32.max, y: -1, visible: true, serial: UInt32.max),
+        .peerIdentity(deviceID: "3F2504E0-4F89-11D3-9A0C-0305E82C3301", name: "Kitchen iPad"), .peerIdentity(deviceID: "A", name: ""),
+        .fallbackKey(deviceID: "B", name: "Sam\u{2019}s iPhone", key: Data(repeating: 0xAB, count: 32)),
         .ping(0xDEADBEEF),
     ]
 
@@ -57,6 +59,7 @@ struct LinkCodecTests {
         check(LinkCodec.encode(.videoBitrate(bps: 0x01020304)) == Data([8, 0, 0, 0, 4, 1, 2, 3, 4]), "videoBitrate layout")
         check(throwsError(raw(8, [0, 0, 1])), "short videoBitrate")
         check(throwsError(raw(8, [0, 0, 0, 0, 0])), "long videoBitrate")
+        keyExchange()
 
         check(LinkCodec.encode(.cursorMove(x: 0x0102, y: -1, visible: true, serial: 3))
               == Data([23, 0, 0, 0, 13, 0, 0, 1, 2, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0, 3]), "cursorMove layout")
@@ -118,6 +121,31 @@ struct LinkCodecTests {
 
         frameQueue()
         print("link codec tests passed")
+    }
+
+    /// The fallback key exchange messages: layout, limits and bad input.
+    static func keyExchange() {
+        check(LinkCodec.Kind.peerIdentity == 24 && LinkCodec.Kind.fallbackKey == 25, "new kinds follow cursorMove (23), ping stays 32")
+        check(LinkCodec.encode(.peerIdentity(deviceID: "ID", name: "Pad")) == Data([24, 0, 0, 0, 7, 2, 0x49, 0x44, 3, 0x50, 0x61, 0x64]), "peerIdentity layout")
+        let key = Data(repeating: 1, count: 32)
+        check(LinkCodec.encode(.fallbackKey(deviceID: "I", name: "P", key: key)) == Data([25, 0, 0, 0, 36, 1, 0x49, 1, 0x50]) + key, "fallbackKey layout")
+        let longName = String(repeating: "\u{E9}", count: 300) // 2 bytes each: cut at a character boundary to 255 bytes
+        if case let .peerIdentity(_, name)? = try? decodeAll(LinkCodec.encode(.peerIdentity(deviceID: "ID", name: longName))).first {
+            check(name.utf8.count == 254 && name.allSatisfy { $0 == "\u{E9}" }, "long name cut to \(name.utf8.count) bytes")
+        } else { check(false, "long name decodes") }
+        if case let .peerIdentity(id, _)? = try? decodeAll(LinkCodec.encode(.peerIdentity(deviceID: String(repeating: "x", count: 100), name: "n"))).first {
+            check(id.utf8.count == LinkCodec.maxIDBytes, "long id cut to 64 bytes")
+        } else { check(false, "long id decodes") }
+        check(throwsError(raw(24, [0, 0])), "empty device ID")
+        check(throwsError(raw(24, [])), "peerIdentity with no payload")
+        check(throwsError(raw(24, [5, 0x41, 0x42])), "ID longer than the payload")
+        check(throwsError(raw(24, [1, 0x41, 4, 0x41])), "name longer than the payload")
+        check(throwsError(raw(24, [1, 0x41, 0, 9])), "a byte after the name")
+        check(throwsError(raw(24, [1, 0xFF, 0])), "ID that is not UTF-8")
+        check(throwsError(raw(25, [1, 0x41, 0] + [UInt8](repeating: 1, count: 31))), "key of 31 bytes")
+        check(throwsError(raw(25, [1, 0x41, 0] + [UInt8](repeating: 1, count: 33))), "key of 33 bytes")
+        check(throwsError(raw(25, [0, 0] + [UInt8](repeating: 1, count: 32))), "fallbackKey with an empty ID")
+        check(!throwsError(raw(25, [1, 0x41, 0] + [UInt8](repeating: 1, count: 32))), "fallbackKey with an empty name is fine")
     }
 
     static func frame(_ pts: UInt64, key: Bool) -> LinkMessage { .videoFrame(ptsNanos: pts, keyframe: key, data: Data([1])) }

@@ -41,7 +41,7 @@ struct LinkTransportTests {
     /// Starts a listener with `serverPSK`, connects with `clientPSK`. Returns the two ends once the client settles.
     static func connect(serverPSK: Data?, clientPSK: Data?, expectReady: Bool)
         -> (listener: LinkListener, server: Box<LinkConnection?>, client: LinkConnection, clientState: Box<[LinkConnectionState]>) {
-        let listener = LinkListener(deviceID: "dev", name: "test", mode: .link, psk: serverPSK, identity: "tuxedo")
+        let listener = LinkListener(deviceID: "dev", name: "test", psk: serverPSK, identity: "tuxedo")
         let server = Box<LinkConnection?>(nil)
         let port = Box<NWEndpoint.Port?>(nil)
         listener.onConnection = { c in
@@ -77,9 +77,128 @@ struct LinkTransportTests {
         for i in 0..<20 { many.add(0.5, at: Double(i)) }
         check(many.spikeTimes.count == DelayStats.maxSpikes && many.buckets[4] == 20, "at most 8 spikes are kept, all are counted")
         check(LinkParameters.make(psk: nil, identity: nil).includePeerToPeer == false, "p2p is off unless asked")
-        check(LinkParameters.make(psk: nil, identity: nil, peerToPeer: false).includePeerToPeer == false
-              && LinkParameters.make(psk: nil, identity: nil, peerToPeer: true).includePeerToPeer
-              && LinkParameters.make(psk: nil, identity: nil).serviceClass == .interactiveVideo, "parameters")
+        check(LinkParameters.make(psk: nil, identity: nil).serviceClass == .interactiveVideo
+              && LinkParameters.make(psk: Data(repeating: 1, count: 32), identity: "x").includePeerToPeer == false, "parameters: interactive video, no peer-to-peer")
+    }
+
+    // MARK: the seam: LinkConnection runs on any LinkByteStream
+
+    /// One end of an in-memory pipe. Bytes written at one end come out at the other, in order, in chunks of at most `chunk`.
+    final class PipeStream: LinkByteStream {
+        let kind: LinkTransportKind
+        var onState: ((LinkStreamState) -> Void)?
+        var onPath: ((LinkPathInfo) -> Void)?
+        var onMetrics: ((String) -> Void)?
+        var pathText: String? { "pipe" }
+        weak var peer: PipeStream?
+        private let lock = NSLock()
+        private var inbox = Data()
+        private var waiting: ((Data?, Bool, Error?) -> Void)?
+        private var maxLength = 0
+        private var ended = false
+        private var queue: DispatchQueue?
+        let chunk: Int
+        private(set) var sent = 0
+
+        init(kind: LinkTransportKind, chunk: Int = 7) { self.kind = kind; self.chunk = chunk }
+
+        func start(queue: DispatchQueue) {
+            self.queue = queue
+            queue.async { self.onState?(.ready) }
+        }
+
+        func send(_ data: Data, completion: @escaping (Error?) -> Void) {
+            lock.lock(); sent += data.count; lock.unlock()
+            peer?.deliver(data)
+            queue?.async { completion(nil) }
+        }
+
+        func receive(maximumLength: Int, completion: @escaping (Data?, Bool, Error?) -> Void) {
+            lock.lock()
+            waiting = completion
+            maxLength = maximumLength
+            lock.unlock()
+            flush()
+        }
+
+        func cancel() { peer?.finishInput() }
+
+        func emitMetrics(_ text: String) { queue?.async { self.onMetrics?(text) } }
+
+        fileprivate func deliver(_ d: Data) { lock.lock(); inbox.append(d); lock.unlock(); flush() }
+        fileprivate func finishInput() { lock.lock(); ended = true; lock.unlock(); flush() }
+
+        private func flush() {
+            lock.lock()
+            guard let w = waiting, let q = queue else { lock.unlock(); return }
+            if !inbox.isEmpty {
+                let n = min(inbox.count, min(chunk, maxLength))
+                let out = Data(inbox.prefix(n))
+                inbox = Data(inbox.dropFirst(n))
+                waiting = nil
+                lock.unlock()
+                q.async { w(out, false, nil) }
+            } else if ended {
+                waiting = nil
+                lock.unlock()
+                q.async { w(nil, true, nil) }
+            } else { lock.unlock() }
+        }
+    }
+
+    static func seam() {
+        let a = PipeStream(kind: .aware), b = PipeStream(kind: .network)
+        a.peer = b; b.peer = a
+        let ca = LinkConnection(stream: a), cb = LinkConnection(stream: b)
+        check(ca.transport == .aware && cb.transport == .network, "the connection reports the stream's transport")
+        let atA = Box<[LinkMessage]>([]), atB = Box<[LinkMessage]>([])
+        let metrics = Box<[String]>([]), paths = Box<[String]>([]), closed = Box<String?>(nil)
+        ca.onMessage = { m in atA.with { $0.append(m) } }
+        cb.onMessage = { m in atB.with { $0.append(m) } }
+        ca.onMetrics = { t in metrics.with { $0.append(t) } }
+        ca.onPath = { info, initial in paths.with { $0.append("\(initial):\(info.text)") } }
+        cb.onState = { if case let .closed(r) = $0 { closed.with { $0 = r ?? "nil" } } }
+        ca.start(); cb.start()
+        // Frames cut into 7-byte chunks still decode: the framing is above the stream.
+        for m in messages { ca.send(m) }
+        let ok = wait(10) { atB.with { $0.count } >= messages.count }
+        let strip: ([LinkMessage]) -> [LinkMessage] = { $0.filter { if case .ping = $0 { return false }; return true } }
+        let expected = strip(messages).filter { !$0.isVideoFrame } + strip(messages).filter { $0.isVideoFrame }
+        check(ok && strip(atB.with { $0 }).prefix(expected.count) == expected[...], "all messages through a pipe in 7-byte chunks, in order")
+        check(a.sent > 200_000, "the bytes went through the stream's send: \(a.sent)")
+        check(wait(3) { paths.with { $0.first == "true:pipe" } }, "the first path comes from pathText")
+        a.emitMetrics("aware signal=-50")
+        check(wait(3) { metrics.with { $0 == ["aware signal=-50"] } }, "metrics reach the connection's callback")
+        // A ping goes both ways, so both ends measure a round trip, and a peer that cancels is seen as closed.
+        check(wait(6) { ca.statsSnapshot().rtt.count > 0 && cb.statsSnapshot().rtt.count > 0 }, "round trip over the seam")
+        ca.close()
+        check(wait(5) { closed.with { $0 } == "peer closed" }, "cancel on one stream ends the other connection: \(closed.with { $0 } ?? "-")")
+        // Backpressure: a send that never completes keeps the video-busy flag up.
+        let c = PipeStream(kind: .network), d = PipeStream(kind: .network)
+        c.peer = d; d.peer = c
+        let slow = LinkConnection(stream: StallStream(c))
+        slow.start()
+        _ = wait(2) { slow.state == .ready }
+        slow.send(.videoFrame(ptsNanos: 1, keyframe: true, data: Data(repeating: 1, count: 1000)))
+        check(slow.isVideoBusy, "busy at once")
+        Thread.sleep(forTimeInterval: 0.3)
+        check(slow.isVideoBusy, "still busy while the stream does not take the bytes")
+        slow.close()
+    }
+
+    /// A stream whose send never completes, as a full socket.
+    final class StallStream: LinkByteStream {
+        private let inner: PipeStream
+        init(_ i: PipeStream) { inner = i }
+        var kind: LinkTransportKind { inner.kind }
+        var onState: ((LinkStreamState) -> Void)? { get { inner.onState } set { inner.onState = newValue } }
+        var onPath: ((LinkPathInfo) -> Void)? { get { inner.onPath } set { inner.onPath = newValue } }
+        var onMetrics: ((String) -> Void)? { get { inner.onMetrics } set { inner.onMetrics = newValue } }
+        var pathText: String? { nil }
+        func start(queue: DispatchQueue) { inner.start(queue: queue) }
+        func send(_ data: Data, completion: @escaping (Error?) -> Void) {}
+        func receive(maximumLength: Int, completion: @escaping (Data?, Bool, Error?) -> Void) {}
+        func cancel() { inner.cancel() }
     }
 
     static func main() {
@@ -105,7 +224,7 @@ struct LinkTransportTests {
             check(atServer.with { $0.contains(.ping(77)) } && atClient.with { $0.contains(.ping(77)) }, "ping arrived")
             check(wait(5) { lastPath.with { $0 != nil } }, "the path is reported")
             let path = lastPath.with { $0! }
-            check(path.text.contains("status=satisfied") && path.text.contains("used=[") && !path.awdl, "path text: \(path.text)")
+            check(path.text.contains("status=satisfied") && path.text.contains("used=["), "path text: \(path.text)")
             print("path: \(path.text)")
             // A ping without the reply bit is echoed with it set, to the sender.
             let echo = LinkMessage.ping(77 | LinkMessage.pingReplyBit)
@@ -158,7 +277,7 @@ struct LinkTransportTests {
             listener.stop()
         }
 
-        // Pairing mode: plain TCP works.
+        // Plain TCP works (tests only).
         do {
             let (listener, server, client, clientState) = connect(serverPSK: nil, clientPSK: nil, expectReady: true)
             check(wait(5) { clientState.with { $0.contains(.ready) } && server.with { $0 != nil } }, "plain connection")
@@ -240,6 +359,7 @@ struct LinkTransportTests {
             l.cancel()
         }
 
+        seam()
         print("link transport tests passed")
     }
 }

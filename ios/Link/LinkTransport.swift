@@ -9,34 +9,16 @@ struct LinkPSK: Equatable {
     let key: Data
 }
 
-/// Peer-to-peer (AWDL) use. UserDefaults `link.p2p`: auto (default), on, off.
-/// auto: peer-to-peer only when this device has no infrastructure Wi-Fi (see LinkDiscoveryPolicy).
-/// on: infrastructure and peer-to-peer, always. off: never. The "Direct link" switch writes on or auto.
-enum LinkP2PMode: String {
-    case auto, on, off
-
-    static let defaultsKey = "link.p2p"
-
-    static var current: LinkP2PMode {
-        UserDefaults.standard.string(forKey: defaultsKey).flatMap(LinkP2PMode.init(rawValue:)) ?? .auto
-    }
-
-    static var directLink: Bool {
-        get { current == .on }
-        set { UserDefaults.standard.set(newValue ? "on" : "auto", forKey: defaultsKey) }
-    }
-}
-
 enum LinkParameters {
     static let serviceType = "_tuxedo-screen._tcp"
 
-    /// psk nil: plain TCP, for pairing only. With a psk: TLS 1.2 with that pre-shared key.
-    static func make(psk: Data?, identity: String?, peerToPeer: Bool = false) -> NWParameters {
-        make(psks: psk.map { [LinkPSK(identity: identity ?? "tuxedo", key: $0)] } ?? [], peerToPeer: peerToPeer)
+    /// psk nil: plain TCP, for tests only. With a psk: TLS 1.2 with that pre-shared key.
+    static func make(psk: Data?, identity: String?) -> NWParameters {
+        make(psks: psk.map { [LinkPSK(identity: identity ?? "tuxedo", key: $0)] } ?? [])
     }
 
     /// Empty: plain TCP. Else TLS 1.2 with each key added. A listener accepts any of them.
-    static func make(psks: [LinkPSK], peerToPeer: Bool = false) -> NWParameters {
+    static func make(psks: [LinkPSK]) -> NWParameters {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         let params: NWParameters
@@ -55,43 +37,26 @@ enum LinkParameters {
         } else {
             params = NWParameters(tls: nil, tcp: tcpOptions)
         }
-        params.includePeerToPeer = peerToPeer
         params.prohibitedInterfaceTypes = [.cellular]
         params.serviceClass = .interactiveVideo
         return params
     }
 }
 
-/// Which key a connection uses: `pair` is plain TCP for pairing, `link` is TLS with the stored key.
-enum LinkMode: String {
-    case pair, link
-}
-
-/// A screen or phone found by the browser.
+/// A phone found by the browser.
 struct LinkEndpoint: Equatable {
     let deviceID: String
     let name: String
-    let mode: LinkMode
-    /// TXT `for`: the screen a link listener serves. Nil in pairing mode.
-    let forScreenID: String?
+    /// TXT `for`: the screen a link listener serves.
+    let forScreenID: String
     let endpoint: NWEndpoint
-    /// Names of the interfaces where the browser found it. Empty when unknown.
-    var interfaceNames: [String] = []
-    /// TXT `net`: which listener advertised it. An old phone has none: it counts as infra when seen on a non-AWDL interface.
-    var net: LinkNet {
-        if let advertised { return advertised }
-        return interfaceNames.contains { !LinkPathInfo.isAWDL($0) } ? .infra : .p2p
-    }
-    var advertised: LinkNet?
 }
 
 /// Where a connection's path goes, for the log.
 struct LinkPathInfo: Equatable {
     var text: String
-    /// An endpoint or the only available interfaces are AWDL.
-    var awdl: Bool
 
-    static func isAWDL(_ name: String) -> Bool { name.hasPrefix("awdl") }
+    init(text: String) { self.text = text }
 
     init(_ path: NWPath) {
         let types: [(NWInterface.InterfaceType, String)] = [(.wifi, "wifi"), (.wiredEthernet, "wired"), (.cellular, "cellular"),
@@ -107,9 +72,7 @@ struct LinkPathInfo: Equatable {
             }
         }
         let l = host(path.localEndpoint), r = host(path.remoteEndpoint)
-        let names = path.availableInterfaces.map { $0.name }
-        awdl = [l.iface, r.iface].compactMap { $0 }.contains(where: Self.isAWDL) || (!names.isEmpty && names.allSatisfy(Self.isAWDL))
-        text = "status=\(path.status) used=\(used) available=\(available) awdl0Available=\(names.contains(where: Self.isAWDL)) awdlInUse=\(awdl)"
+        text = "status=\(path.status) used=\(used) available=\(available)"
             + " local=\(l.text) localIf=\(l.iface ?? "-") remote=\(r.text) remoteIf=\(r.iface ?? "-")"
             + " expensive=\(path.isExpensive) constrained=\(path.isConstrained)"
     }
@@ -191,8 +154,11 @@ final class LinkConnection {
     var onState: ((LinkConnectionState) -> Void)?
     /// The path of the connection: once when it is ready (initial) and at each change. Runs on `queue`.
     var onPath: ((LinkPathInfo, _ initial: Bool) -> Void)?
+    /// A line about the radio link, about every 2 seconds, on a Wi-Fi Aware link only. Runs on `queue`.
+    var onMetrics: ((String) -> Void)?
 
-    private let connection: NWConnection
+    private let stream: LinkByteStream
+    var transport: LinkTransportKind { stream.kind }
     private var decoder = LinkDecoder()
     private var outgoing = FrameQueue()
     private var sending = false
@@ -208,7 +174,6 @@ final class LinkConnection {
     /// The frame in flight, and when each video frame was given to `send`. Queue only.
     private var inFlightVideo: UInt64?
     private var videoGivenAt: [UInt64: TimeInterval] = [:]
-    private var registryID: Int?
 
     /// Read from any thread: the counters, the pending video frames and the key frame flag.
     private let lock = NSLock()
@@ -219,10 +184,13 @@ final class LinkConnection {
 
     static func clock() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    init(connection: NWConnection, queue: DispatchQueue = DispatchQueue(label: "tuxedo.link.connection")) {
-        self.connection = connection
+    init(stream: LinkByteStream, queue: DispatchQueue = DispatchQueue(label: "tuxedo.link.connection")) {
+        self.stream = stream
         self.queue = queue
-        registryID = LinkNetRegistry.shared.track(.connection, p2p: connection.parameters.includePeerToPeer)
+    }
+
+    convenience init(connection: NWConnection, queue: DispatchQueue = DispatchQueue(label: "tuxedo.link.connection")) {
+        self.init(stream: NWConnectionStream(connection), queue: queue)
     }
 
     convenience init(endpoint: NWEndpoint, parameters: NWParameters) {
@@ -234,12 +202,16 @@ final class LinkConnection {
         queue.async { [self] in
             guard !started else { return }
             started = true
-            connection.stateUpdateHandler = { [weak self] s in self?.handle(s) }
-            connection.pathUpdateHandler = { [weak self] path in
+            stream.onState = { [weak self] s in self?.handle(s) }
+            stream.onPath = { [weak self] info in
                 guard let self, self.state == .ready else { return }
-                self.onPath?(LinkPathInfo(path), false)
+                self.onPath?(info, false)
             }
-            connection.start(queue: queue)
+            stream.onMetrics = { [weak self] text in
+                guard let self, self.state == .ready else { return }
+                self.onMetrics?(text)
+            }
+            stream.start(queue: queue)
         }
     }
 
@@ -319,20 +291,18 @@ final class LinkConnection {
         queue.async { [self] in finish(nil) }
     }
 
-    private func handle(_ s: NWConnection.State) {
+    private func handle(_ s: LinkStreamState) {
         switch s {
         case .ready:
             guard !closed else { return }
             state = .ready
-            if let path = connection.currentPath { onPath?(LinkPathInfo(path), true) }
+            if let text = stream.pathText { onPath?(LinkPathInfo(text: text), true) }
             onState?(.ready)
             startTimer()
             receive()
             pump()
-        case let .failed(e): finish("\(e)")
+        case let .failed(why): finish(why) // no retry: the owner reconnects
         case .cancelled: finish(nil)
-        case let .waiting(e): finish("\(e)") // no retry: the owner reconnects
-        default: break
         }
     }
 
@@ -347,7 +317,7 @@ final class LinkConnection {
     private func receive() {
         guard !receivePaused, !receiving, !closed else { return }
         receiving = true
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, complete, error in
+        stream.receive(maximumLength: 64 * 1024) { [weak self] data, complete, error in
             guard let self else { return }
             self.receiving = false
             guard !self.closed else { return }
@@ -392,7 +362,7 @@ final class LinkConnection {
         }
         inFlightVideo = videoPts
         let bytes = LinkCodec.encode(m)
-        connection.send(content: bytes, completion: .contentProcessed { [weak self] error in
+        stream.send(bytes) { [weak self] error in
             guard let self else { return }
             self.queue.async {
                 self.sending = false
@@ -412,7 +382,7 @@ final class LinkConnection {
                 self.pump()
                 if videoPts != nil { self.freeIfIdle() }
             }
-        })
+        }
     }
 
     private func startTimer() {
@@ -437,134 +407,9 @@ final class LinkConnection {
         closed = true
         timer?.cancel()
         timer = nil
-        connection.stateUpdateHandler = nil
-        connection.pathUpdateHandler = nil
-        connection.cancel()
-        LinkNetRegistry.shared.release(registryID)
-        registryID = nil
+        stream.cancel()
         locked { videoPending = 0 }
         state = .closed(reason)
         onState?(state)
-    }
-}
-
-/// Phone side: advertises the service and accepts connections.
-final class LinkListener {
-    let queue = DispatchQueue(label: "tuxedo.link.listener")
-    var onConnection: ((LinkConnection) -> Void)?
-    /// Pairing needs the bare connection: it has its own framing. Replaces `onConnection` when set. Runs on `queue`.
-    var onRawConnection: ((NWConnection) -> Void)?
-    /// Called with the port once the listener is ready.
-    var onReady: ((NWEndpoint.Port) -> Void)?
-    var onFailed: ((String) -> Void)?
-
-    private let deviceID: String
-    private let name: String
-    private let mode: LinkMode
-    private let psk: Data?
-    private let identity: String?
-    /// The screen this listener serves, advertised as TXT `for`. Nil in pairing mode.
-    let forScreenID: String?
-    private var listener: NWListener?
-    private var registryID: Int?
-    /// This listener and the connections it accepts have peer-to-peer (AWDL).
-    let peerToPeer: Bool
-
-    init(deviceID: String, name: String, mode: LinkMode, psk: Data?, identity: String?, forScreenID: String? = nil, peerToPeer: Bool = false) {
-        self.peerToPeer = peerToPeer
-        self.deviceID = deviceID
-        self.name = name
-        self.mode = mode
-        self.psk = psk
-        self.identity = identity
-        self.forScreenID = forScreenID
-    }
-
-    /// advertise false and a fixed port are for tests.
-    func start(port: NWEndpoint.Port = .any, advertise: Bool = true) throws {
-        let l = try NWListener(using: LinkParameters.make(psk: psk, identity: identity, peerToPeer: peerToPeer), on: port)
-        if advertise {
-            var txt = NWTXTRecord()
-            txt["id"] = deviceID
-            txt["mode"] = mode.rawValue
-            txt["net"] = (peerToPeer ? LinkNet.p2p : LinkNet.infra).rawValue
-            if let forScreenID { txt["for"] = forScreenID }
-            l.service = NWListener.Service(name: name, type: LinkParameters.serviceType, txtRecord: txt)
-        }
-        l.newConnectionHandler = { [weak self] c in
-            guard let self else { return }
-            if let raw = self.onRawConnection { raw(c); return }
-            let conn = LinkConnection(connection: c)
-            self.onConnection?(conn)
-        }
-        l.stateUpdateHandler = { [weak self] s in
-            switch s {
-            case .ready: if let p = l.port { self?.onReady?(p) }
-            case let .failed(e): self?.onFailed?("\(e)")
-            default: break
-            }
-        }
-        listener = l
-        registryID = LinkNetRegistry.shared.track(.listener, p2p: peerToPeer)
-        l.start(queue: queue)
-    }
-
-    func stop() {
-        listener?.cancel()
-        listener = nil
-        LinkNetRegistry.shared.release(registryID)
-        registryID = nil
-    }
-}
-
-/// Screen side: browses for phones and connects.
-final class LinkBrowser {
-    let queue = DispatchQueue(label: "tuxedo.link.browser")
-    /// The phones now in range. Runs on `queue`.
-    var onResults: (([LinkEndpoint]) -> Void)?
-    var onFailed: ((String) -> Void)?
-
-    private var browser: NWBrowser?
-    private var registryID: Int?
-    let peerToPeer: Bool
-
-    init(peerToPeer: Bool = false) { self.peerToPeer = peerToPeer }
-
-    var isRunning: Bool { browser != nil }
-
-    func start() {
-        guard browser == nil else { return }
-        let b = NWBrowser(for: .bonjourWithTXTRecord(type: LinkParameters.serviceType, domain: nil),
-                          using: LinkParameters.make(psk: nil, identity: nil, peerToPeer: peerToPeer))
-        registryID = LinkNetRegistry.shared.track(.browser, p2p: peerToPeer)
-        b.browseResultsChangedHandler = { [weak self] results, _ in
-            self?.onResults?(results.compactMap(Self.endpoint))
-        }
-        b.stateUpdateHandler = { [weak self] s in
-            if case let .failed(e) = s { self?.onFailed?("\(e)") }
-        }
-        browser = b
-        b.start(queue: queue)
-    }
-
-    func stop() {
-        browser?.cancel()
-        browser = nil
-        LinkNetRegistry.shared.release(registryID)
-        registryID = nil
-    }
-
-    /// psk nil connects in pairing mode. The caller decides `peerToPeer` (see LinkDiscoveryPolicy).
-    static func connect(to peer: LinkEndpoint, psk: Data?, identity: String?, peerToPeer: Bool) -> LinkConnection {
-        LinkConnection(endpoint: peer.endpoint, parameters: LinkParameters.make(psk: psk, identity: identity, peerToPeer: peerToPeer))
-    }
-
-    private static func endpoint(_ r: NWBrowser.Result) -> LinkEndpoint? {
-        guard case let .service(name, _, _, _) = r.endpoint, case let .bonjour(txt) = r.metadata,
-              let id = txt["id"], let m = txt["mode"], let mode = LinkMode(rawValue: m) else { return nil }
-        var e = LinkEndpoint(deviceID: id, name: name, mode: mode, forScreenID: txt["for"], endpoint: r.endpoint)
-        e.interfaceNames = r.interfaces.map { $0.name }
-        e.advertised = txt["net"].flatMap(LinkNet.init(rawValue:))
-        return e
     }
 }

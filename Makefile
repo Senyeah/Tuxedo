@@ -445,7 +445,7 @@ $(B)/test_devices: tests/test_devices.c tests/devices_programs.S tests/harness.S
 $(B)/test_%: tests/test_%.c tests/%_programs.S tests/harness.S tests/harness.h $(ENGINE)
 	$(CC) $(CFLAGS) -Itests tests/test_$*.c tests/$*_programs.S tests/harness.S $(ENGINE) -o $@
 
-PAD_TESTS = $(B)/test_pad_field $(B)/test_pad_layout $(B)/test_pointer_buttons $(B)/test_pad_motion $(B)/test_link_codec $(B)/test_link_pairing $(B)/test_link_transport
+PAD_TESTS = $(B)/test_pad_field $(B)/test_pad_layout $(B)/test_pointer_buttons $(B)/test_pad_motion $(B)/test_link_codec $(B)/test_link_transport $(B)/test_link_policy
 
 test: all $(PAD_TESTS)
 	@ulimit -s 65520; for t in $(TESTS) $(PAD_TESTS); do echo "== $$t"; $$t || exit 1; done # a test keeps a whole HvCpu (2 MB of TLB and more) on its stack
@@ -589,12 +589,10 @@ test-memory-amount: $(B)/test_memory_amount
 	$<
 .PHONY: test-memory-amount
 
-LINK_SRC = ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Link/LinkPairing.swift ios/Link/LinkKeyStore.swift ios/Link/LinkTransport.swift ios/Link/LinkDiscovery.swift
+LINK_SRC = ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Link/LinkKeyStore.swift ios/Link/LinkByteStream.swift ios/Link/LinkTransport.swift \
+  ios/Link/LinkBonjour.swift ios/Link/LinkNetRegistry.swift ios/Link/LinkAware.swift ios/Link/LinkKeyExchange.swift ios/Link/LinkTransportPolicy.swift
 
 $(B)/test_link_codec: ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift tests/test_link_codec.swift | $(B)
-	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
-
-$(B)/test_link_pairing: ios/Link/LinkMessage.swift ios/Link/LinkPairing.swift ios/Link/LinkKeyStore.swift tests/test_link_pairing.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 $(B)/test_link_transport: $(LINK_SRC) tests/test_link_transport.swift | $(B)
@@ -602,12 +600,10 @@ $(B)/test_link_transport: $(LINK_SRC) tests/test_link_transport.swift | $(B)
 
 test-link-codec: $(B)/test_link_codec
 	$<
-test-link-pairing: $(B)/test_link_pairing
-	$<
 test-link-transport: $(B)/test_link_transport
 	$<
-# Tuxedo Screen (iPad app): picture and touch mapping, mouse coalescing, key state, scroll, sound queue, pairing frames.
-SCREEN_SRC = ios/TuxScreen/ScreenLogic.swift ios/TuxScreen/MouseLogic.swift ios/Shared/TouchMapping.swift ios/Link/LinkMessage.swift ios/Link/LinkPairingFrames.swift
+# Tuxedo Screen (iPad app): picture and touch mapping, mouse coalescing, key state, scroll, sound queue.
+SCREEN_SRC = ios/TuxScreen/ScreenLogic.swift ios/TuxScreen/MouseLogic.swift ios/Shared/TouchMapping.swift ios/Link/LinkMessage.swift
 
 $(B)/test_screen_logic: $(SCREEN_SRC) tests/test_screen_logic.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
@@ -633,16 +629,16 @@ test-screen-link-policy: $(B)/test_screen_link_policy
 .PHONY: test-screen-link-policy
 
 # Which presented frames go to the encoder: the link, the encoder and the iPad's acks decide. Pure.
-$(B)/test_screen_link_flow: ios/Link/LinkTransport.swift ios/Link/LinkDiscovery.swift ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Tuxedo/ScreenLinkFlow.swift tests/test_screen_link_flow.swift | $(B)
+$(B)/test_screen_link_flow: $(LINK_SRC) ios/Tuxedo/ScreenLinkFlow.swift tests/test_screen_link_flow.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-screen-link-flow: $(B)/test_screen_link_flow
 	$<
 .PHONY: test-screen-link-flow
 
-# The phone's pairing and link against a fake iPad over loopback TCP, with a fake engine: no Bonjour, no encoder, no guest.
-LOOPBACK_SRC = $(wildcard ios/Link/*.swift) ios/TuxScreen/PairingSession.swift ios/Tuxedo/ScreenLink.swift ios/Tuxedo/ScreenLinkPolicy.swift ios/Tuxedo/ScreenLinkFlow.swift ios/Tuxedo/ScreenLinkLog.swift \
-  ios/Tuxedo/ScreenLinkPairing.swift ios/Tuxedo/DisplayRouter.swift ios/Tuxedo/DisplayTargetSelection.swift tests/test_screen_link_loopback.swift
+# The phone's link against a fake iPad over loopback TCP, with a fake engine: no Bonjour, no encoder, no guest.
+LOOPBACK_SRC = $(wildcard ios/Link/*.swift) ios/Tuxedo/ScreenLink.swift ios/Tuxedo/ScreenLinkPolicy.swift ios/Tuxedo/ScreenLinkFlow.swift ios/Tuxedo/ScreenLinkLog.swift \
+  ios/Tuxedo/ScreenPeers.swift ios/Tuxedo/DisplayRouter.swift ios/Tuxedo/DisplayTargetSelection.swift tests/test_screen_link_loopback.swift
 
 $(B)/test_screen_link_loopback: $(LOOPBACK_SRC) tests/display_engine_stub.h | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library -import-objc-header tests/display_engine_stub.h $(LOOPBACK_SRC) -o $@
@@ -651,14 +647,14 @@ test-screen-link-loopback: $(B)/test_screen_link_loopback
 	$<
 .PHONY: test-screen-link-loopback
 
-$(B)/test_link_discovery: $(LINK_SRC) tests/test_link_discovery.swift | $(B)
+$(B)/test_link_policy: $(LINK_SRC) tests/test_link_policy.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
-test-link-discovery: $(B)/test_link_discovery
+test-link-policy: $(B)/test_link_policy
 	$<
 
-test-link: test-link-codec test-link-pairing test-link-transport test-link-discovery
-.PHONY: test-link test-link-codec test-link-pairing test-link-transport test-link-discovery
+test-link: test-link-codec test-link-transport test-link-policy
+.PHONY: test-link test-link-codec test-link-transport test-link-policy
 
 $(B)/test_display_mode_policy: ios/Tuxedo/DisplayModePolicy.swift tests/test_display_mode_policy.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@
