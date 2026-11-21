@@ -19,7 +19,6 @@ struct ScreenLogicTests {
         coalescer()
         keys()
         scroll()
-        audio()
         pairingFrames()
         keyframes()
         decodeBacklog()
@@ -127,51 +126,6 @@ struct ScreenLogicTests {
         let again = stale.hiRes(1, 1) // x changed, y did not
         check(again.vertical == 0 && again.horizontal != 0, "a stale axis counts as no move")
         check(ScrollConverter.units(.nan, scale: 1) == 0 && ScrollConverter.units(1e9, scale: 1) == 32, "cap")
-    }
-
-    static func audio() {
-        // 48 kHz stereo: 60 ms is 2880 frames, 200 ms is 9600 frames. One 10 ms chunk is 480 frames, 1920 bytes.
-        func chunk(_ frames: Int) -> Data { Data(repeating: 1, count: frames * 4) }
-        var b = AudioBacklog(rate: 48000, channels: 2)
-        check(b.targetFrames == 2880 && b.maxFrames == 9600, "limits")
-        check(b.next() == nil, "nothing to play")
-        for _ in 0..<6 { check(b.push(chunk(480)) == 0, "no drop") }
-        var given = 0
-        while let c = b.next() { given += c.frames }
-        check(given == 2880 && b.scheduledFrames == 2880 && b.waitingFrames == 0, "60 ms goes to the player")
-        for _ in 0..<5 { _ = b.push(chunk(480)) }
-        check(b.next() == nil && b.waitingFrames == 2400, "the player is full: the rest waits")
-        b.played(480)
-        check(b.next()?.frames == 480, "a finished chunk lets the next one go")
-
-        // Past 200 ms in all (player and queue), the oldest in the queue go.
-        var d = AudioBacklog(rate: 48000, channels: 2)
-        var dropped = 0
-        for _ in 0..<20 { dropped += d.push(chunk(480)) }
-        check(dropped == 0 && d.waitingFrames == 9600, "exactly 200 ms stays")
-        check(d.push(chunk(480)) == 1 && d.waitingFrames == 9600, "one more: the oldest goes")
-        var e = AudioBacklog(rate: 48000, channels: 2)
-        while e.push(chunk(480)) == 0, e.waitingFrames < 2880 {}
-        while e.next() != nil {}
-        var gone = 0
-        for _ in 0..<30 { gone += e.push(chunk(480)) }
-        check(e.scheduledFrames + e.waitingFrames <= 9600 && gone > 0, "the player's share counts too")
-        // The newest sound is kept.
-        var f = AudioBacklog(rate: 100, channels: 1) // 60 ms = 6 frames, 200 ms = 20 frames
-        for i in 0..<30 { f.push(Data(repeating: UInt8(i), count: 2 * 5)) }
-        var firstByte: UInt8?
-        if let c = f.next() { firstByte = c.data.first }
-        check(firstByte == 26, "kept the newest four chunks: 26...29 (got \(String(describing: firstByte)))")
-        // Underrun just goes on. A short tail is cut. Mono counts 2 bytes a frame.
-        var g = AudioBacklog(rate: 48000, channels: 1)
-        g.push(Data(repeating: 0, count: 7))
-        check(g.waitingFrames == 3, "7 bytes of mono s16 is 3 frames")
-        g.push(Data(repeating: 0, count: 1))
-        check(g.waitingFrames == 3, "less than a frame is dropped")
-        g.played(1_000_000)
-        check(g.scheduledFrames == 0, "played never goes below zero")
-        g.reset()
-        check(g.waitingFrames == 0 && g.next() == nil, "reset")
     }
 
     static func pairingFrames() {

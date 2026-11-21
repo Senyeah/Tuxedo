@@ -610,6 +610,14 @@ test-screen-logic: $(B)/test_screen_logic
 	$(B)/test_screen_logic
 .PHONY: test-screen-logic
 
+# The iPad's jitter buffer for the sound: target delay, fades, overrun, drift. Pure, no AVFoundation.
+$(B)/test_audio_jitter: ios/TuxScreen/AudioJitter.swift tests/test_audio_jitter.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-audio-jitter: $(B)/test_audio_jitter
+	$<
+.PHONY: test-audio-jitter
+
 # The phone's side of the screen link: what to do on each event. Pure, no network and no engine.
 $(B)/test_screen_link_policy: ios/Link/LinkMessage.swift ios/Tuxedo/ScreenLinkPolicy.swift tests/test_screen_link_policy.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@

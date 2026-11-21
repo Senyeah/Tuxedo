@@ -363,7 +363,7 @@ final class ScreenModel: ObservableObject {
         case let .audioFormat(rate, channels):
             audio.start(rate: Int(rate), channels: Int(channels))
         case let .audio(data):
-            audio.push(data)
+            audio.push(data, arrived: arrived)
         case let .state(s):
             ScreenLog.log("state", "received \(s) (was \(phoneState))")
             phoneState = s
@@ -480,7 +480,7 @@ final class ScreenModel: ObservableObject {
         line += " | over100ms@ms gap=\(v.gap.spikeText(since: origin)) jitter=\(v.jitter.spikeText(since: origin)) rtt=\(c.rtt.spikeText(since: origin)) recv>handoff=\(handoff.spikeText(since: origin))"
         let cur = cursor.counts
         line += " | cursor img=\(cur.images) move=\(cur.moves)"
-        line += " | audio chunks=\(audio.chunks) queued=\(audio.queuedMillis)ms drops=\(audio.drops)"
+        line += " | \(audio.statsText) chunks=\(audio.chunks)"
         line += " | rtt=\(c.rtt.text)"
         line += " | sent down=\(sent.down) move=\(sent.move) up=\(sent.up) frame=\(sent.touchFrame) cancel=\(sent.touchCancel) notSent=\(sent.notSent) mouse=\(sent.mouse) key=\(sent.key) needKey=\(sent.needKey) acks=\(acks.value)"
         line += " | target=\(bitrateMbit)Mbit/s edgeInset=\(Int(edgeInset))pt"

@@ -49,63 +49,6 @@ struct KeyframeGate {
     }
 }
 
-/// The sound queue: about 60 ms goes to the player, the rest waits here, and more than about 200 ms in all drops the oldest.
-struct AudioBacklog {
-    static let targetMillis = 60
-    static let maxMillis = 200
-
-    struct Chunk: Equatable {
-        let frames: Int
-        let data: Data
-    }
-
-    let rate: Int
-    let bytesPerFrame: Int
-    private var waiting: [Chunk] = []
-    private(set) var scheduledFrames = 0
-
-    init(rate: Int, channels: Int) {
-        self.rate = max(rate, 1)
-        bytesPerFrame = max(channels, 1) * 2
-    }
-
-    var waitingFrames: Int { waiting.reduce(0) { $0 + $1.frames } }
-    var targetFrames: Int { rate * Self.targetMillis / 1000 }
-    var maxFrames: Int { rate * Self.maxMillis / 1000 }
-
-    /// Returns how many old chunks it dropped. A tail of less than one frame is cut off.
-    @discardableResult
-    mutating func push(_ data: Data) -> Int {
-        let frames = data.count / bytesPerFrame
-        guard frames > 0 else { return 0 }
-        waiting.append(Chunk(frames: frames, data: data.prefix(frames * bytesPerFrame)))
-        var dropped = 0
-        while scheduledFrames + waitingFrames > maxFrames, !waiting.isEmpty {
-            waiting.removeFirst()
-            dropped += 1
-        }
-        return dropped
-    }
-
-    /// The next chunk to give the player, while it holds less than the target.
-    mutating func next() -> Chunk? {
-        guard scheduledFrames < targetFrames, !waiting.isEmpty else { return nil }
-        let c = waiting.removeFirst()
-        scheduledFrames += c.frames
-        return c
-    }
-
-    /// The player finished a chunk.
-    mutating func played(_ frames: Int) {
-        scheduledFrames = max(0, scheduledFrames - frames)
-    }
-
-    mutating func reset() {
-        waiting.removeAll()
-        scheduledFrames = 0
-    }
-}
-
 /// What to do with an arriving frame when the decoder has `pending` frames in front of it.
 /// A delta frame cannot be skipped alone: the chain would break. So behind means: drop the queue and wait for a key frame.
 enum DecodeBacklog {
