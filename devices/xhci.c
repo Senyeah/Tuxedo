@@ -565,9 +565,12 @@ static void run_ep0(HvXhci *x, int slot) {
                 if (n) wr(x, buf, reply, n);
             } else {
                 n = want; /* SET_REPORT and friends: take the data and ignore it */
+                uint8_t data[2] = {0, 0};
+                if (want >= 2) {
+                    if (trb[3] & 0x40) memcpy(data, trb, 2); /* IDT: Linux puts a small OUT payload in the TRB itself */
+                    else rd(x, buf, data, 2);
+                }
                 if (x->slots[slot].dev == 3 && want >= 2) {
-                    uint8_t data[2];
-                    rd(x, buf, data, 2);
                     if (data[0] == 2) { /* feature 2: the resolution multipliers */
                         pthread_mutex_lock(&x->mu);
                         x->rm_mult[0] = data[1] & 1;
@@ -576,8 +579,6 @@ static void run_ep0(HvXhci *x, int slot) {
                     }
                 }
                 if (x->slots[slot].dev == 1 && want >= 2) {
-                    uint8_t data[2];
-                    rd(x, buf, data, 2); /* the data lives in guest memory, at the TRB's pointer */
                     if (data[0] == 0x02 && (data[1] & 1)) {
                         x->tp_mt = 1; /* the guest switched the pad to multitouch */
                         fprintf(stderr, "tuxvm: xhci: trackpad: multitouch on\n");

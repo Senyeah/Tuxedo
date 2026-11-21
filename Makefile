@@ -215,6 +215,12 @@ test-linux-touch: $(B)/tuxvm
 	uv run tools/linux/touch-check.py $(TOUCH_ARGS)
 .PHONY: test-linux-touch
 
+# S2: the remote screen's USB touchscreen (port 3) and mouse (port 4) plug in, work, and survive 20 unplug and plug cycles.
+# REMOTE_INPUT_ARGS="--image FILE --linux-dir DIR --save LOG --cycles N".
+test-linux-remote-input: $(B)/tuxvm
+	uv run tools/linux/remote-input-check.py $(REMOTE_INPUT_ARGS)
+.PHONY: test-linux-remote-input
+
 # A8: the desktop image booted twice, with and without --gpu-accel: renderer string, virgl frame time (median <= 4 ms, p99 <= 16.7 ms), glmark2 against the same run software score, no virtio_gpu error.
 # Builds tuxvm with GFX=1 in its own directory so the objects of a plain build are not mixed in. Skipped when GFX_DIR is missing.
 # ACCEL_ARGS="--full" runs the whole default glmark2 benchmark instead of the short scene set.

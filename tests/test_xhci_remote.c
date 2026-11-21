@@ -143,6 +143,8 @@ static int address(Dev *d, int port) {
     return command(11u << 10 | (uint32_t)d->slot << 24, d->in, NULL);
 }
 
+static int use_idt = 1;
+
 /* One control transfer on ep0. Returns the length read, 0 for an OUT, -1 if it stalled. */
 static int control(Dev *d, uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint16_t len, const uint8_t *out, uint8_t *in) {
     int from = nev, in_dir = type & 0x80;
@@ -153,7 +155,12 @@ static int control(Dev *d, uint8_t type, uint8_t req, uint16_t value, uint16_t i
     if (len) {
         if (out) hv_phys_write(&m, d->buf, out, len);
         else memset(hv_phys_ptr(&m, d->buf, len), 0xa5, len);
-        put_trb(at + 16, d->buf, len, 3u << 10 | (in_dir ? 1u << 16 | 1u << 2 | 1u << 5 : 0)); /* ISP and IOC: the event says how much came */
+        if (out && len <= 8 && use_idt) { /* as Linux does for a small OUT payload: the data is in the TRB */
+            uint64_t imm = 0;
+            memcpy(&imm, out, len);
+            put_trb(at + 16, imm, len, 3u << 10 | 1u << 6);
+        } else
+            put_trb(at + 16, d->buf, len, 3u << 10 | (in_dir ? 1u << 16 | 1u << 2 | 1u << 5 : 0)); /* ISP and IOC: the event says how much came */
         n++;
     }
     put_trb(at + 16u * (uint32_t)n, 0, 0, 4u << 10 | 1u << 5 | (len && in_dir ? 0 : 1u << 16));
@@ -481,8 +488,13 @@ static void test_touch_and_mouse(void) {
     check("  and no wheel", mr[6], 0);
 
     /* The guest sets the multipliers (SET_REPORT feature 2: wheel and pan on): units are 1/120. */
-    uint8_t on[2] = {2, 0x05};
-    check("SET_REPORT feature 2", (uint64_t)(int64_t)control(&ms, 0x21, 9, 3 << 8 | 2, 0, 2, on, NULL), 0);
+    uint8_t on[2] = {2, 0x05}, off[2] = {2, 0x00};
+    use_idt = 0;
+    check("SET_REPORT feature 2 (data by pointer): all off", (uint64_t)(int64_t)control(&ms, 0x21, 9, 3 << 8 | 2, 0, 2, off, NULL), 0);
+    check("  GET_REPORT reads 0", (uint64_t)(int64_t)control(&ms, 0xa1, 1, 3 << 8 | 2, 0, 2, NULL, rep), 2);
+    check("  value", rep[0] << 8 | rep[1], 0x0200);
+    use_idt = 1;
+    check("SET_REPORT feature 2 (immediate data, as Linux sends it)", (uint64_t)(int64_t)control(&ms, 0x21, 9, 3 << 8 | 2, 0, 2, on, NULL), 0);
     check("GET_REPORT feature 2: multipliers on", (uint64_t)(int64_t)control(&ms, 0xa1, 1, 3 << 8 | 2, 0, 2, NULL, rep), 2);
     check("  value", rep[0] << 8 | rep[1], 0x0205);
     uint64_t h0 = post_in(&ms, 8), h1 = post_in(&ms, 8), h2 = post_in(&ms, 8), h3 = post_in(&ms, 8);
