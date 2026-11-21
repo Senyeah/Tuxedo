@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+
+@main
+struct LinkCodecTests {
+    static func check(_ condition: Bool, _ message: String) {
+        guard condition else { fatalError(message) }
+    }
+
+    static let samples: [LinkMessage] = [
+        .hello(version: 1, width: 2732, height: 2048, scale: 2, hevc: true),
+        .hello(version: 65535, width: 0, height: UInt32.max, scale: 1.5, hevc: false),
+        .touch(slot: 3, phase: 1, x: 32767, y: 0),
+        .touchFrame, .touchCancel,
+        .mouse(dx: -32768, dy: 32767, buttons: 0b11111, wheel: -120, pan: 240),
+        .key(usage: 0x2C, down: true), .key(usage: 0xE7, down: false),
+        .needKeyframe,
+        .videoFormat(width: 1920, height: 1080, parameterSets: [Data([1, 2, 3]), Data([4]), Data(repeating: 9, count: 300)]),
+        .videoFormat(width: 1, height: 1, parameterSets: []),
+        .videoFrame(ptsNanos: UInt64.max - 5, keyframe: true, data: Data(repeating: 7, count: 5000)),
+        .videoFrame(ptsNanos: 0, keyframe: false, data: Data()),
+        .audioFormat(rate: 48000, channels: 2),
+        .audio(Data([0, 1, 0xFF, 0x80])), .audio(Data()),
+        .state(.running), .state(.paused), .state(.hidden), .state(.stopped),
+        .ping(0xDEADBEEF),
+    ]
+
+    static func decodeAll(_ d: Data) throws -> [LinkMessage] {
+        var dec = LinkDecoder()
+        return try dec.feed(d)
+    }
+
+    static func throwsError(_ d: Data, _ expected: LinkCodecError? = nil) -> Bool {
+        do { _ = try decodeAll(d); return false } catch {
+            if let expected { return (error as? LinkCodecError) == expected }
+            return true
+        }
+    }
+
+    static func raw(_ type: UInt8, _ payload: [UInt8]) -> Data {
+        var d = Data([type]); d.put(UInt32(payload.count)); d.append(contentsOf: payload)
+        return d
+    }
+
+    static func main() throws {
+        // Round trip and the layout of one message.
+        for m in samples { check(try decodeAll(LinkCodec.encode(m)) == [m], "round trip \(m)") }
+        check(LinkCodec.encode(.touch(slot: 3, phase: 1, x: 0x0102, y: 0x0304)) == Data([2, 0, 0, 0, 6, 3, 1, 1, 2, 3, 4]), "touch layout")
+        check(LinkCodec.encode(.ping(1)) == Data([32, 0, 0, 0, 4, 0, 0, 0, 1]), "ping layout")
+
+        // Split at every byte, and byte by byte.
+        let all = samples.reduce(Data()) { $0 + LinkCodec.encode($1) }
+        for cut in 0...all.count {
+            var dec = LinkDecoder()
+            let out = try dec.feed(all.prefix(cut)) + dec.feed(all.suffix(from: cut))
+            check(out == samples, "split at \(cut)")
+        }
+        var dec = LinkDecoder()
+        var got: [LinkMessage] = []
+        for b in all { got += try dec.feed(Data([b])) }
+        check(got == samples, "byte by byte")
+
+        // Joined input, and a slice with a non-zero start index.
+        check(try decodeAll(all) == samples, "coalesced")
+        let sliced = (Data([9, 9, 9]) + all).dropFirst(3)
+        check(try decodeAll(sliced) == samples, "slice")
+
+        // Bad input throws.
+        check(throwsError(raw(0, []), .unknownType(0)), "unknown 0")
+        check(throwsError(raw(99, [1]), .unknownType(99)), "unknown 99")
+        check(throwsError(Data([2, 0xFF, 0xFF, 0xFF, 0xFF]), .payloadTooLarge(Int(UInt32.max))), "huge length")
+        check(throwsError(Data([19]) + Data([0x00, 0x80, 0x00, 0x01]), .payloadTooLarge(LinkCodec.maxPayload + 1)), "cap + 1")
+        check(!throwsError(Data([19, 0x00, 0x80, 0x00, 0x00])), "cap itself waits for data") // 8 MB is allowed
+        check(throwsError(raw(2, [1, 2, 3]), .badPayloadSize(type: 2)), "short touch")
+        check(throwsError(raw(2, [1, 2, 3, 4, 5, 6, 7]), .badPayloadSize(type: 2)), "long touch")
+        check(throwsError(raw(3, [1]), .badPayloadSize(type: 3)), "touchFrame with payload")
+        check(throwsError(raw(1, Array(repeating: 0, count: 14))), "short hello")
+        check(throwsError(raw(20, [9]), .badValue(type: 20)), "bad state")
+        check(throwsError(raw(32, [0, 0, 0])), "short ping")
+        check(throwsError(raw(16, [0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 9, 1]), .badPayloadSize(type: 16)), "parameter set longer than payload")
+        check(throwsError(raw(16, [0, 0, 0, 1, 0, 0, 0, 1, 200]), .badValue(type: 16)), "too many parameter sets")
+        check(throwsError(raw(16, [0, 0, 0, 1, 0, 0, 0, 1, 0, 5]), .badPayloadSize(type: 16)), "trailing bytes")
+        check(throwsError(raw(17, [0, 0, 0, 0])), "short video frame")
+
+        // A decoder stays failed, and bad bytes after good messages still deliver none from the failed feed.
+        var bad = LinkDecoder()
+        do { _ = try bad.feed(raw(99, [])); check(false, "should throw") } catch {}
+        check((try? bad.feed(LinkCodec.encode(.touchFrame))) == nil, "failed decoder stays failed")
+
+        // Hostile input: random bytes never crash.
+        var g = SystemRandomNumberGenerator()
+        for _ in 0..<20000 {
+            let n = Int.random(in: 0...64, using: &g)
+            var d = Data((0..<n).map { _ in UInt8.random(in: 0...255, using: &g) })
+            if n > 0, Bool.random(using: &g) { d[0] = UInt8.random(in: 1...20, using: &g) }
+            _ = try? decodeAll(d)
+        }
+
+        frameQueue()
+        print("link codec tests passed")
+    }
+
+    static func frame(_ pts: UInt64, key: Bool) -> LinkMessage { .videoFrame(ptsNanos: pts, keyframe: key, data: Data([1])) }
+
+    static func frameQueue() {
+        var q = FrameQueue()
+        check(q.isEmpty && !q.needsKeyframe && q.pop() == nil, "empty")
+
+        // Order of other messages is kept.
+        q.push(.state(.running)); q.push(.ping(1)); q.push(.audio(Data([1]))); q.push(.touchFrame)
+        check(q.pop() == .state(.running) && q.pop() == .ping(1) && q.pop() == .audio(Data([1])) && q.pop() == .touchFrame, "order")
+        check(!q.needsKeyframe, "no drop, no flag")
+
+        // One frame waits at most.
+        q.push(frame(1, key: false))
+        check(!q.needsKeyframe, "one frame is no drop")
+        q.push(frame(2, key: false))
+        check(q.count == 1 && q.needsKeyframe, "second frame replaces first")
+        check(q.pop() == frame(2, key: false), "the new frame stays")
+        check(q.takeNeedsKeyframe() && !q.needsKeyframe && !q.takeNeedsKeyframe(), "take clears")
+
+        // A waiting key frame replaced by a delta frame leaves the flag set.
+        q.push(frame(3, key: true)); q.push(frame(4, key: false))
+        check(q.needsKeyframe && q.pop() == frame(4, key: false), "key replaced by delta")
+
+        // A key frame that replaces a frame fixes the chain.
+        _ = q.takeNeedsKeyframe()
+        q.push(frame(5, key: false)); q.push(frame(6, key: true))
+        check(!q.needsKeyframe && q.pop() == frame(6, key: true), "key replaces delta")
+
+        // The flag survives more pushes until the encoder takes it.
+        q.push(frame(7, key: false)); q.push(frame(8, key: false)); q.push(frame(9, key: true)); q.push(frame(10, key: true))
+        _ = q.pop()
+        check(!q.needsKeyframe, "last drop was key to key") // chain is intact
+        q.push(frame(11, key: false)); q.push(frame(12, key: false)); q.push(.ping(2))
+        check(q.needsKeyframe, "flag set")
+
+        // Other messages around the frame keep their order, and the frame keeps its place after the older ones.
+        _ = q.takeNeedsKeyframe(); _ = q.pop(); _ = q.pop()
+        q.push(.state(.paused)); q.push(frame(13, key: true)); q.push(.ping(3)); q.push(frame(14, key: false)); q.push(.ping(4))
+        check(q.pop() == .state(.paused) && q.pop() == .ping(3) && q.pop() == frame(14, key: false) && q.pop() == .ping(4) && q.pop() == nil,
+              "mixed order")
+        check(q.needsKeyframe, "mixed drop flagged")
+
+        // Many frames: still one waits.
+        var many = FrameQueue()
+        for i in 0..<1000 { many.push(frame(UInt64(i), key: i == 0)) }
+        check(many.count == 1 && many.needsKeyframe, "burst")
+    }
+}

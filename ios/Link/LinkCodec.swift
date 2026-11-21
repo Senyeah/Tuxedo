@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+
+enum LinkCodecError: Error, Equatable {
+    case unknownType(UInt8)
+    case badPayloadSize(type: UInt8)
+    case payloadTooLarge(Int)
+    case badValue(type: UInt8)
+    case failed // an earlier error ended this decoder
+}
+
+/// Wire format: 1-byte type, 4-byte big-endian payload length, payload. All integers are big-endian.
+enum LinkCodec {
+    static let maxPayload = 8 * 1024 * 1024
+    static let headerSize = 5
+    static let maxParameterSets = 16
+
+    enum Kind {
+        static let hello: UInt8 = 1, touch: UInt8 = 2, touchFrame: UInt8 = 3, touchCancel: UInt8 = 4
+        static let mouse: UInt8 = 5, key: UInt8 = 6, needKeyframe: UInt8 = 7
+        static let videoFormat: UInt8 = 16, videoFrame: UInt8 = 17, audioFormat: UInt8 = 18, audio: UInt8 = 19
+        static let state: UInt8 = 20, ping: UInt8 = 32
+    }
+
+    static func isKnown(_ type: UInt8) -> Bool {
+        switch type {
+        case Kind.hello, Kind.touch, Kind.touchFrame, Kind.touchCancel, Kind.mouse, Kind.key, Kind.needKeyframe,
+             Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.ping: return true
+        default: return false
+        }
+    }
+
+    static func encode(_ m: LinkMessage) -> Data {
+        var p = Data()
+        let type: UInt8
+        switch m {
+        case let .hello(version, width, height, scale, hevc):
+            type = Kind.hello
+            p.put(version); p.put(width); p.put(height); p.put(scale.bitPattern); p.put(UInt8(hevc ? 1 : 0))
+        case let .touch(slot, phase, x, y):
+            type = Kind.touch
+            p.put(slot); p.put(phase); p.put(x); p.put(y)
+        case .touchFrame: type = Kind.touchFrame
+        case .touchCancel: type = Kind.touchCancel
+        case let .mouse(dx, dy, buttons, wheel, pan):
+            type = Kind.mouse
+            p.put(UInt16(bitPattern: dx)); p.put(UInt16(bitPattern: dy)); p.put(buttons)
+            p.put(UInt16(bitPattern: wheel)); p.put(UInt16(bitPattern: pan))
+        case let .key(usage, down):
+            type = Kind.key
+            p.put(usage); p.put(UInt8(down ? 1 : 0))
+        case .needKeyframe: type = Kind.needKeyframe
+        case let .videoFormat(width, height, sets):
+            type = Kind.videoFormat
+            p.put(width); p.put(height); p.put(UInt8(min(sets.count, 255)))
+            for s in sets.prefix(255) { p.put(UInt32(s.count)); p.append(s) }
+        case let .videoFrame(pts, keyframe, data):
+            type = Kind.videoFrame
+            p.put(pts); p.put(UInt8(keyframe ? 1 : 0)); p.append(data)
+        case let .audioFormat(rate, channels):
+            type = Kind.audioFormat
+            p.put(rate); p.put(channels)
+        case let .audio(data):
+            type = Kind.audio
+            p.append(data)
+        case let .state(s):
+            type = Kind.state
+            p.put(s.rawValue)
+        case let .ping(n):
+            type = Kind.ping
+            p.put(n)
+        }
+        var out = Data(capacity: headerSize + p.count)
+        out.put(type); out.put(UInt32(p.count)); out.append(p)
+        return out
+    }
+
+    static func decode(type: UInt8, payload: Data) throws -> LinkMessage {
+        var r = LinkReader(payload)
+        func size(_ n: Int) throws {
+            if payload.count != n { throw LinkCodecError.badPayloadSize(type: type) }
+        }
+        switch type {
+        case Kind.hello:
+            try size(15)
+            return .hello(version: r.u16(), width: r.u32(), height: r.u32(), scale: Float(bitPattern: r.u32()), hevc: r.u8() != 0)
+        case Kind.touch:
+            try size(6)
+            return .touch(slot: r.u8(), phase: r.u8(), x: r.u16(), y: r.u16())
+        case Kind.touchFrame: try size(0); return .touchFrame
+        case Kind.touchCancel: try size(0); return .touchCancel
+        case Kind.mouse:
+            try size(9)
+            return .mouse(dx: Int16(bitPattern: r.u16()), dy: Int16(bitPattern: r.u16()), buttons: r.u8(),
+                          wheel: Int16(bitPattern: r.u16()), pan: Int16(bitPattern: r.u16()))
+        case Kind.key:
+            try size(2)
+            return .key(usage: r.u8(), down: r.u8() != 0)
+        case Kind.needKeyframe: try size(0); return .needKeyframe
+        case Kind.videoFormat:
+            guard payload.count >= 9 else { throw LinkCodecError.badPayloadSize(type: type) }
+            let w = r.u32(), h = r.u32(), count = Int(r.u8())
+            guard count <= maxParameterSets else { throw LinkCodecError.badValue(type: type) }
+            var sets: [Data] = []
+            for _ in 0..<count {
+                guard r.remaining >= 4 else { throw LinkCodecError.badPayloadSize(type: type) }
+                let n = Int(r.u32())
+                guard n <= r.remaining else { throw LinkCodecError.badPayloadSize(type: type) }
+                sets.append(r.bytes(n))
+            }
+            guard r.remaining == 0 else { throw LinkCodecError.badPayloadSize(type: type) }
+            return .videoFormat(width: w, height: h, parameterSets: sets)
+        case Kind.videoFrame:
+            guard payload.count >= 9 else { throw LinkCodecError.badPayloadSize(type: type) }
+            let pts = r.u64(), key = r.u8() != 0
+            return .videoFrame(ptsNanos: pts, keyframe: key, data: r.bytes(r.remaining))
+        case Kind.audioFormat:
+            try size(5)
+            return .audioFormat(rate: r.u32(), channels: r.u8())
+        case Kind.audio: return .audio(payload)
+        case Kind.state:
+            try size(1)
+            guard let s = LinkState(rawValue: r.u8()) else { throw LinkCodecError.badValue(type: type) }
+            return .state(s)
+        case Kind.ping:
+            try size(4)
+            return .ping(r.u32())
+        default: throw LinkCodecError.unknownType(type)
+        }
+    }
+}
+
+/// Feed it bytes as they arrive. Partial and joined input both work. After an error it stays failed.
+struct LinkDecoder {
+    private var buffer = Data()
+    private var failed = false
+
+    mutating func feed(_ bytes: Data) throws -> [LinkMessage] {
+        if failed { throw LinkCodecError.failed }
+        buffer.append(bytes)
+        var out: [LinkMessage] = []
+        do {
+            while buffer.count >= LinkCodec.headerSize {
+                let s = buffer.startIndex
+                let type = buffer[s]
+                guard LinkCodec.isKnown(type) else { throw LinkCodecError.unknownType(type) }
+                var len = 0
+                for i in 1...4 { len = len << 8 | Int(buffer[s + i]) }
+                guard len <= LinkCodec.maxPayload else { throw LinkCodecError.payloadTooLarge(len) }
+                guard buffer.count >= LinkCodec.headerSize + len else { break }
+                let payload = Data(buffer[(s + LinkCodec.headerSize)..<(s + LinkCodec.headerSize + len)])
+                out.append(try LinkCodec.decode(type: type, payload: payload))
+                buffer = Data(buffer[(s + LinkCodec.headerSize + len)...])
+            }
+        } catch {
+            failed = true
+            buffer = Data()
+            throw error
+        }
+        return out
+    }
+}
+
+extension Data {
+    mutating func put<T: FixedWidthInteger>(_ v: T) {
+        var be = v.bigEndian
+        Swift.withUnsafeBytes(of: &be) { append(contentsOf: $0) }
+    }
+}
+
+// Callers check the size first.
+struct LinkReader {
+    let data: Data
+    var pos: Int
+    init(_ d: Data) { data = d; pos = d.startIndex }
+    var remaining: Int { data.endIndex - pos }
+    mutating func u8() -> UInt8 { defer { pos += 1 }; return data[pos] }
+    mutating func u16() -> UInt16 { UInt16(u8()) << 8 | UInt16(u8()) }
+    mutating func u32() -> UInt32 { UInt32(u16()) << 16 | UInt32(u16()) }
+    mutating func u64() -> UInt64 { UInt64(u32()) << 32 | UInt64(u32()) }
+    mutating func bytes(_ n: Int) -> Data { defer { pos += n }; return Data(data[pos..<(pos + n)]) }
+}

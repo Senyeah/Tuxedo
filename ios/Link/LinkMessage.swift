@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+
+enum LinkState: UInt8 {
+    case running, paused, hidden, stopped
+}
+
+/// One message of the screen link. The wire format is in LinkCodec.
+enum LinkMessage: Equatable {
+    static let protocolVersion: UInt16 = 1
+
+    // iPad to phone
+    case hello(version: UInt16, width: UInt32, height: UInt32, scale: Float, hevc: Bool)
+    /// phase 0 down, 1 move, 2 up. x and y are 0...32767 of the picture.
+    case touch(slot: UInt8, phase: UInt8, x: UInt16, y: UInt16)
+    case touchFrame
+    case touchCancel
+    /// buttons: bit 0 left, 1 right, 2 middle, 3 back, 4 forward. wheel and pan in 1/120 steps.
+    case mouse(dx: Int16, dy: Int16, buttons: UInt8, wheel: Int16, pan: Int16)
+    case key(usage: UInt8, down: Bool)
+    case needKeyframe
+
+    // Phone to iPad
+    /// parameterSets: HEVC VPS, SPS, PPS in this order.
+    case videoFormat(width: UInt32, height: UInt32, parameterSets: [Data])
+    /// data: NAL units, each with a 4-byte length prefix.
+    case videoFrame(ptsNanos: UInt64, keyframe: Bool, data: Data)
+    case audioFormat(rate: UInt32, channels: UInt8)
+    /// Signed 16-bit little-endian PCM.
+    case audio(Data)
+    case state(LinkState)
+
+    // Both
+    case ping(UInt32)
+
+    var isVideoFrame: Bool {
+        if case .videoFrame = self { return true }
+        return false
+    }
+}
