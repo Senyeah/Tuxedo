@@ -182,7 +182,7 @@ struct ScreenLinkLoopbackTests {
 
     @MainActor static func pairing() -> (ScreenPeers, InMemoryLinkKeyStore) {
         let phoneStore = InMemoryLinkKeyStore(), screenStore = InMemoryLinkKeyStore()
-        let peers = ScreenPeers(store: phoneStore, deviceName: "Test iPhone", advertise: false)
+        let peers = ScreenPeers(store: phoneStore, deviceName: "Test iPhone", advertise: false, wifi: LinkWiFiMonitor(fixed: true))
         let screenID = screenStore.localDeviceID()
 
         func run(accept: Bool) -> PairingVerdict {
@@ -306,7 +306,7 @@ struct ScreenLinkLoopbackTests {
         var firstPort: NWEndpoint.Port!
         let engine = FakeEngine()
         let display = DisplayRouter()
-        let link = ScreenLink(peers: peers, engine: engine, advertise: false)
+        let link = ScreenLink(peers: peers, engine: engine, advertise: false, wifi: LinkWiFiMonitor(fixed: true))
         let phoneLayer = CAMetalLayer(), monitorLayer = CAMetalLayer()
         display.connect(UUID(), layer: phoneLayer, role: .device)
         link.attach(display: display)

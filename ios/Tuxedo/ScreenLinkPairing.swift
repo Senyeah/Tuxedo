@@ -197,10 +197,13 @@ final class ScreenPeers: ObservableObject {
     private(set) var pairingPort: NWEndpoint.Port?
     private var listeners: [LinkNet: LinkListener] = [:]
     private var discovery = LinkDiscoveryPolicy()
-    private var fallbackTask: Task<Void, Never>?
     private var session: PhonePairingSession?
+    private let wifi: LinkWiFiMonitor
+    private var wifiObserver: Int?
+    private var defaultsObserver: NSObjectProtocol?
 
-    init(store: LinkKeyStoring, deviceName: String, advertise: Bool = true) {
+    init(store: LinkKeyStoring, deviceName: String, advertise: Bool = true, wifi: LinkWiFiMonitor = .shared) {
+        self.wifi = wifi
         self.store = store
         self.deviceName = deviceName
         self.advertise = advertise
@@ -228,21 +231,39 @@ final class ScreenPeers: ObservableObject {
     func startPairing() {
         cancelPairing()
         discovery = LinkDiscoveryPolicy()
-        discovery.begin(now: LinkConnection.clock())
-        guard let first = discovery.listeners(now: LinkConnection.clock(), linkUp: false).sorted(by: { $0.rawValue < $1.rawValue }).first,
-              startPairListener(first) else {
+        discovery.begin(hasInfraWiFi: wifi.current?.has)
+        guard startPairListener(.infra) else {
             pairing = .failed("The iPhone could not start listening. Check that Local Network access is on.")
+            discovery.end()
             return
         }
         pairing = .waiting
-        // Peer-to-peer (AWDL) only when nothing paired on infrastructure Wi-Fi within the delay.
-        if let at = discovery.fallbackAt {
-            fallbackTask = Task { [weak self] in
-                let wait = at - LinkConnection.clock()
-                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000) }
-                guard !Task.isCancelled, let self, self.pairing == .waiting, self.session == nil else { return }
-                _ = self.startPairListener(.p2p)
+        // Peer-to-peer (AWDL) only with no infrastructure Wi-Fi, or the Direct link switch. It follows changes while we wait.
+        reconcilePairListeners()
+        wifiObserver = wifi.observe { [weak self] r in
+            MainActor.assumeIsolated {
+                LinkLog.log("net pairing infraWiFi=\(r.has) (\(r.text))")
+                self?.discovery.wifi(r.has)
+                self?.reconcilePairListeners()
             }
+        }
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.discovery.mode != LinkP2PMode.current else { return }
+                self.discovery.setMode(LinkP2PMode.current)
+                self.reconcilePairListeners()
+            }
+        }
+    }
+
+    private func reconcilePairListeners() {
+        guard pairing == .waiting, session == nil else { return }
+        let nets = discovery.listeners(linkUp: false)
+        if nets.contains(.p2p) {
+            if listeners[.p2p] == nil, startPairListener(.p2p) { LinkLog.log("net p2p pairing listener started: \(discovery.p2pReason)") }
+        } else if let l = listeners[.p2p] {
+            l.stop()
+            listeners[.p2p] = nil
         }
     }
 
@@ -272,8 +293,10 @@ final class ScreenPeers: ObservableObject {
     }
 
     private func stopPairListeners() {
-        fallbackTask?.cancel()
-        fallbackTask = nil
+        if let wifiObserver { wifi.remove(wifiObserver) }
+        wifiObserver = nil
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+        defaultsObserver = nil
         for l in listeners.values { l.stop() }
         listeners = [:]
         discovery.end()

@@ -149,7 +149,7 @@ final class ScreenLink: ObservableObject {
     private var policy = ScreenLinkPolicy()
     private var display: DisplayRouter?
     private let targetID = UUID()
-    /// Per paired iPad: an infra listener at once, a peer-to-peer one after `LinkDiscoveryPolicy.fallbackDelay`.
+    /// Per paired iPad: an infra listener, and a peer-to-peer one only while `LinkDiscoveryPolicy` allows it.
     private struct Listening {
         var infra: LinkListener?
         var p2p: LinkListener?
@@ -158,8 +158,10 @@ final class ScreenLink: ObservableObject {
     }
     private var listeners: [String: Listening] = [:]
     private var discovery = LinkDiscoveryPolicy()
-    private var fallbackTask: Task<Void, Never>?
     private var netWatch = AWDLWatch()
+    private let wifi: LinkWiFiMonitor
+    private var wifiObserver: Int?
+    private var defaultsObserver: NSObjectProtocol?
     /// The port of each peer's listener. For tests, which dial it.
     private(set) var ports: [String: NWEndpoint.Port] = [:]
     private var knownPeers: [LinkPeer] = []
@@ -189,8 +191,9 @@ final class ScreenLink: ObservableObject {
         var gateLogged = false
     }
 
-    init(peers: ScreenPeers, engine: ScreenLinkEngine, advertise: Bool = true,
+    init(peers: ScreenPeers, engine: ScreenLinkEngine, advertise: Bool = true, wifi: LinkWiFiMonitor = .shared,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.wifi = wifi
         self.peers = peers
         self.engine = engine
         self.advertise = advertise
@@ -204,7 +207,11 @@ final class ScreenLink: ObservableObject {
         guard self.display == nil else { return }
         self.display = display
         display.remoteSink = self
-        LinkNetRegistry.shared.onChange = { c in LinkLog.log("net p2pObjects=\(c.text) all=\(c.totalText)", async: true) }
+        LinkNetRegistry.shared.onChange = { c in LinkLog.log("net p2pObjects=\(c.text) all=\(c.totalText) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)", async: true) }
+        wifiObserver = wifi.observe { [weak self] r in MainActor.assumeIsolated { self?.wifiChanged(r) } }
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.modeMaybeChanged() }
+        }
         display.$guestHidden
             .sink { [weak self] hidden in MainActor.assumeIsolated { self?.guestHidden(hidden) } }
             .store(in: &cancellables)
@@ -260,6 +267,10 @@ final class ScreenLink: ObservableObject {
         statsTask = nil
         display?.remoteSink = nil
         LinkNetRegistry.shared.onChange = nil
+        if let wifiObserver { wifi.remove(wifiObserver) }
+        wifiObserver = nil
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+        defaultsObserver = nil
         display = nil
     }
 
@@ -416,21 +427,33 @@ final class ScreenLink: ObservableObject {
         for (_, l) in listeners { l.all.forEach { $0.stop() } }
         listeners = [:]
         ports = [:]
-        fallbackTask?.cancel()
-        fallbackTask = nil
         discovery.end()
     }
 
-    /// Infra listeners for each paired iPad with its current key start at once. Peer-to-peer ones start after the delay,
-    /// and only while no link is up. New and changed keys restart; gone ones stop.
+    private func wifiChanged(_ r: LinkWiFiMonitor.Reading) {
+        LinkLog.log("net infraWiFi=\(r.has) (\(r.text))")
+        discovery.wifi(r.has)
+        if policy.listening { reconcileListeners() }
+    }
+
+    /// The Direct link switch writes UserDefaults. Apply a new mode at once.
+    private func modeMaybeChanged() {
+        let m = LinkP2PMode.current
+        guard m != discovery.mode else { return }
+        LinkLog.log("net link.p2p=\(m.rawValue)")
+        discovery.setMode(m)
+        if policy.listening { reconcileListeners() }
+    }
+
+    /// Infra listeners for each paired iPad with its current key start at once. Peer-to-peer ones run only while the policy
+    /// allows (no infrastructure Wi-Fi, or the Direct link switch) and no link is up. New and changed keys restart; gone ones stop.
     private func reconcileListeners() {
-        if discovery.startedAt == nil {
+        if !discovery.started {
             discovery = LinkDiscoveryPolicy()
-            discovery.begin(now: LinkConnection.clock())
-            LinkLog.log("listen p2pMode=\(discovery.mode.rawValue) p2p fallback in \(discovery.mode == .auto ? "\(Int(discovery.delay)) s" : "never (mode)")")
-            scheduleFallback()
+            discovery.begin(hasInfraWiFi: wifi.current?.has)
+            LinkLog.log("listen p2pMode=\(discovery.mode.rawValue) infraWiFi=\(wifi.current.map { "\($0.has)" } ?? "unknown")")
         }
-        let nets = discovery.listeners(now: LinkConnection.clock(), linkUp: active != nil)
+        let nets = discovery.listeners(linkUp: active != nil)
         let wanted = Dictionary(uniqueKeysWithValues: knownPeers.compactMap { p in peers.key(for: p.id).map { (p.id, ($0, p)) } })
         for (id, l) in listeners where wanted[id]?.0 != l.key {
             LinkLog.log("listener stopped for=\(id.prefix(8)) (key changed or iPad forgotten)")
@@ -442,6 +465,11 @@ final class ScreenLink: ObservableObject {
             var set = listeners[id] ?? Listening(key: key)
             if nets.contains(.infra), set.infra == nil { set.infra = startListener(id: id, key: key, peer: peer, net: .infra) }
             if nets.contains(.p2p), set.p2p == nil { set.p2p = startListener(id: id, key: key, peer: peer, net: .p2p) }
+            if !nets.isEmpty, !nets.contains(.p2p), let l = set.p2p {
+                LinkLog.log("p2p listener stopped for=\(id.prefix(8)): infrastructure Wi-Fi back or switch off")
+                l.stop()
+                set.p2p = nil
+            }
             if !set.all.isEmpty { listeners[id] = set }
         }
         logNet("listeners reconciled")
@@ -464,25 +492,12 @@ final class ScreenLink: ObservableObject {
         }
         do {
             try l.start(advertise: advertise)
+            if net == .p2p { LinkLog.log("net p2p listener started: \(discovery.p2pReason)") }
             return l
         } catch {
             NSLog("screen link listener: %@", "\(error)")
             LinkLog.log("listener start threw for=\(id.prefix(8)) net=\(net.rawValue) error=\(error)")
             return nil
-        }
-    }
-
-    /// The p2p listeners start here when the delay has passed with no link.
-    private func scheduleFallback() {
-        fallbackTask?.cancel()
-        fallbackTask = nil
-        guard let at = discovery.fallbackAt else { return }
-        fallbackTask = Task { [weak self] in
-            let wait = at - LinkConnection.clock()
-            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000) }
-            guard !Task.isCancelled, let self, self.policy.listening, self.active == nil else { return }
-            LinkLog.log("no link yet: peer-to-peer listeners start")
-            self.reconcileListeners()
         }
     }
 
@@ -503,7 +518,7 @@ final class ScreenLink: ObservableObject {
     /// One `[net]`-style line: AWDL state and the peer-to-peer objects held.
     private func logNet(_ why: String) {
         let s = netWatch.sample()
-        LinkLog.log("net \(why): \(s.text) addressed=\(s.addressed) p2pObjects=\(LinkNetRegistry.shared.counts.text) all=\(LinkNetRegistry.shared.counts.totalText)")
+        LinkLog.log("net \(why): \(s.text) addressed=\(s.addressed) p2pObjects=\(LinkNetRegistry.shared.counts.text) all=\(LinkNetRegistry.shared.counts.totalText) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)")
         if let c = s.change { LinkLog.log("net \(c)") }
     }
 
@@ -708,7 +723,7 @@ final class ScreenLink: ObservableObject {
             line += " | engine plug=\(r.plug) touch=\(r.touch) frame=\(r.touchFrame) cancel=\(r.touchCancel) mouse=\(r.mouse) refused=\(r.refused)"
         }
         let net = netWatch.sample()
-        line += " | \(net.text) p2pObjects=\(LinkNetRegistry.shared.counts.text)"
+        line += " | \(net.text) p2pObjects=\(LinkNetRegistry.shared.counts.text) p2pEverUsed=\(LinkNetRegistry.shared.p2pEverUsed)"
         if let change = net.change { LinkLog.log("net \(change)") }
         LinkLog.log(line, async: true)
     }
