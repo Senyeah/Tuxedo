@@ -34,6 +34,9 @@ struct HvScreenEncoder {
     int64_t last_pts;
     int ll, hw;
     int want_ll, want_hw; /* each goes to 0 after the encoder refuses it */
+    _Atomic int chroma_want; /* 0: 4:2:0 Main, 1: 4:2:2 Main42210 */
+    int chroma, chroma_refused, chroma_no_ll, sim_refuse, first_encode; /* chroma: the session's mode; refused: until the next request */
+    _Atomic int chroma_used, sess_ok, cb_fail, sps_mismatch; /* used: -1 before a session, then what the stream really is */
     _Atomic int inflight, format_sent;
     _Atomic uint64_t encoded, dropped;
 };
@@ -47,11 +50,66 @@ static void unref(HvScreenEncoder *e) {
     free(e);
 }
 
+
+/* Reads the SPS RBSP bit by bit without the emulation-prevention bytes. */
+typedef struct {
+    uint8_t b[256];
+    size_t n, at;
+} Bits;
+static uint32_t bits_get(Bits *r, int n) {
+    uint32_t v = 0;
+    while (n--) {
+        size_t byte = r->at >> 3;
+        v = v << 1 | (byte < r->n ? (r->b[byte] >> (7 - (r->at & 7)) & 1u) : 0);
+        r->at++;
+    }
+    return v;
+}
+static uint32_t bits_ue(Bits *r) {
+    int z = 0;
+    while (z < 32 && !bits_get(r, 1) && r->at < r->n * 8) z++;
+    return z ? ((1u << z) - 1 + bits_get(r, z)) : 0;
+}
+
+int hv_screen_sps_info(const uint8_t *sps, size_t len, int *profile_idc, int *chroma_format_idc, int *bit_depth) {
+    if (!sps || len < 16) return 0;
+    Bits r = {0};
+    for (size_t i = 2; i < len && r.n < sizeof r.b; i++) { /* skip the 2-byte NAL header */
+        if (i >= 4 && sps[i] == 3 && !sps[i - 1] && !sps[i - 2]) continue;
+        r.b[r.n++] = sps[i];
+    }
+    bits_get(&r, 4);
+    uint32_t sub = bits_get(&r, 3);
+    bits_get(&r, 1);
+    bits_get(&r, 3);
+    int prof = (int)bits_get(&r, 5);
+    r.at += 32 + 4 + 43 + 1 + 8; /* compatibility flags, constraint flags, level */
+    uint32_t pp = 0, lp = 0;
+    for (uint32_t i = 0; i < sub; i++) pp |= bits_get(&r, 1) << i, lp |= bits_get(&r, 1) << i;
+    if (sub) r.at += (8 - sub) * 2;
+    for (uint32_t i = 0; i < sub; i++) r.at += (pp >> i & 1 ? 88 : 0) + (lp >> i & 1 ? 8 : 0);
+    bits_ue(&r);
+    uint32_t cf = bits_ue(&r);
+    if (cf == 3) bits_get(&r, 1);
+    bits_ue(&r), bits_ue(&r);
+    if (bits_get(&r, 1)) bits_ue(&r), bits_ue(&r), bits_ue(&r), bits_ue(&r);
+    uint32_t bd = bits_ue(&r) + 8;
+    if (r.at > r.n * 8 || cf > 3 || bd > 16) return 0;
+    if (profile_idc) *profile_idc = prof;
+    if (chroma_format_idc) *chroma_format_idc = (int)cf;
+    if (bit_depth) *bit_depth = (int)bd;
+    return 1;
+}
+
 static void output(void *ref, void *frame_ref, OSStatus st, VTEncodeInfoFlags flags, CMSampleBufferRef sb) {
     HvScreenEncoder *e = ref;
     (void)frame_ref, (void)flags;
     atomic_fetch_sub(&e->inflight, 1);
-    if (st != noErr || !sb || !CMSampleBufferDataIsReady(sb)) return;
+    if (st != noErr || !sb || !CMSampleBufferDataIsReady(sb)) {
+        if (!atomic_load(&e->sess_ok)) atomic_store(&e->cb_fail, 1); /* the first output of a session failed */
+        return;
+    }
+    atomic_store(&e->sess_ok, 1);
     pthread_mutex_lock(&e->cb_mu);
     if (e->cb_dead) {
         pthread_mutex_unlock(&e->cb_mu);
@@ -68,6 +126,18 @@ static void output(void *ref, void *frame_ref, OSStatus st, VTEncodeInfoFlags fl
         OSStatus ps = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fd, 0, &sets[0], &lens[0], &n, &nal);
         if (ps == noErr && n >= 1 && n <= 4) {
             for (size_t i = 1; i < n; i++) CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fd, i, &sets[i], &lens[i], NULL, NULL);
+            for (size_t i = 0; i < n; i++) {
+                int prof = 0, cf = 1, bd = 8;
+                if (((sets[i][0] >> 1) & 0x3f) != 33 || !hv_screen_sps_info(sets[i], lens[i], &prof, &cf, &bd)) continue; /* SPS only */
+                if (atomic_load(&e->chroma_used) == 1 && cf != 2) { /* 4:2:2 asked for, 4:2:0 made: held back, run() decides */
+                    fprintf(stderr, "tuxvm: screen encoder: 4:2:2 asked for, the encoder made chroma_format_idc %d\n", cf);
+                    atomic_store(&e->sps_mismatch, 1);
+                    pthread_mutex_unlock(&e->cb_mu);
+                    return;
+                }
+                atomic_store(&e->chroma_used, cf == 2 ? 1 : 0);
+                fprintf(stderr, "tuxvm: screen encoder: stream is HEVC profile %d, chroma_format_idc %d (%s), %d bit\n", prof, cf, cf == 2 ? "4:2:2" : cf == 1 ? "4:2:0" : "other", bd);
+            }
             CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(fd);
             e->out.format(e->opaque, (uint32_t)d.width, (uint32_t)d.height, sets, lens, (int)n);
         }
@@ -117,18 +187,50 @@ static void apply_bitrate(HvScreenEncoder *e) {
     }
 }
 
+static CFStringRef profile_for(int chroma) {
+    if (chroma) {
+        if (@available(macOS 12.3, iOS 15.4, *)) return kVTProfileLevel_HEVC_Main42210_AutoLevel;
+    }
+    return kVTProfileLevel_HEVC_Main_AutoLevel;
+}
+
+static void refuse_422(HvScreenEncoder *e, const char *why, int st) {
+    fprintf(stderr, "tuxvm: screen encoder: 4:2:2 refused (%s, %d), using 4:2:0\n", why, st);
+    e->chroma_refused = 1;
+}
+
 static OSStatus make_session(HvScreenEncoder *e, uint32_t w, uint32_t h) {
     for (;;) {
+        int chroma = atomic_load(&e->chroma_want) && !e->chroma_refused;
+        int ll_on = e->want_ll && !(chroma && e->chroma_no_ll); /* some encoders ignore the 4:2:2 profile in low-latency mode */
         CFMutableDictionaryRef spec = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         if (e->want_hw) { /* before iOS 17.4 the encoder is hardware anyway */
             if (@available(macOS 10.9, iOS 17.4, *)) CFDictionarySetValue(spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
         }
-        if (e->want_ll) CFDictionarySetValue(spec, kVTVideoEncoderSpecification_EnableLowLatencyRateControl, kCFBooleanTrue);
+        if (ll_on) CFDictionarySetValue(spec, kVTVideoEncoderSpecification_EnableLowLatencyRateControl, kCFBooleanTrue);
         VTCompressionSessionRef s = NULL;
         OSStatus st = VTCompressionSessionCreate(NULL, (int32_t)w, (int32_t)h, kCMVideoCodecType_HEVC, spec, NULL, NULL, output, e, &s);
         CFRelease(spec);
+        if (chroma && e->sim_refuse == 1) {
+            if (s) VTCompressionSessionInvalidate(s), CFRelease(s);
+            s = NULL, st = -12900;
+        }
+        if (st == noErr && s && chroma) { /* 4:2:2 or nothing: a refusal here goes back to 4:2:0 with the same other settings */
+            OSStatus ps = e->sim_refuse == 2 ? -12900 : VTSessionSetProperty(s, kVTCompressionPropertyKey_ProfileLevel, profile_for(1));
+            if (ps != noErr) {
+                VTCompressionSessionInvalidate(s), CFRelease(s);
+                refuse_422(e, "profile not set", (int)ps);
+                continue;
+            }
+        }
+        if (st != noErr && chroma) { /* 4:2:2 may be what fails: try 4:2:0 before dropping low-latency or hardware */
+            refuse_422(e, "session not made", (int)st);
+            continue;
+        }
         if (st == noErr && s) {
-            e->sess = s, e->w = w, e->h = h, e->ll = e->want_ll;
+            e->sess = s, e->w = w, e->h = h, e->ll = ll_on, e->chroma = chroma, e->first_encode = 1;
+            atomic_store(&e->sess_ok, 0), atomic_store(&e->cb_fail, 0), atomic_store(&e->sps_mismatch, 0);
+            atomic_store(&e->chroma_used, chroma);
             CFBooleanRef using = NULL;
             OSStatus hs = -1;
             if (@available(macOS 10.9, iOS 17.4, *)) hs = VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &using);
@@ -136,7 +238,7 @@ static OSStatus make_session(HvScreenEncoder *e, uint32_t w, uint32_t h) {
             if (using) CFRelease(using);
             VTSessionSetProperty(s, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
             VTSessionSetProperty(s, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-            VTSessionSetProperty(s, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel);
+            if (!chroma) VTSessionSetProperty(s, kVTCompressionPropertyKey_ProfileLevel, profile_for(0));
             set_num(s, kVTCompressionPropertyKey_MaxKeyFrameInterval, 1000000000);
             set_num(s, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 1000000000);
             if (e->max_fps) set_num(s, kVTCompressionPropertyKey_ExpectedFrameRate, e->max_fps);
@@ -145,6 +247,13 @@ static OSStatus make_session(HvScreenEncoder *e, uint32_t w, uint32_t h) {
             VTSessionSetProperty(s, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
             apply_bitrate(e);
             VTCompressionSessionPrepareToEncodeFrames(s);
+            CFStringRef pl = NULL;
+            OSStatus rs = VTSessionCopyProperty(s, kVTCompressionPropertyKey_ProfileLevel, NULL, &pl);
+            char pn[64] = "unknown";
+            if (rs == noErr && pl) CFStringGetCString(pl, pn, sizeof pn, kCFStringEncodingUTF8);
+            if (pl) CFRelease(pl);
+            fprintf(stderr, "tuxvm: screen encoder: session %ux%u chroma wish=%d in use=%d profile=%s hardware=%d lowLatency=%d\n", w, h,
+                    atomic_load(&e->chroma_want), chroma, pn, e->hw, e->ll);
             return noErr;
         }
         if (e->want_ll) { /* the encoder refuses low-latency rate control for HEVC: plain real time */
@@ -189,7 +298,20 @@ static void run(HvScreenEncoder *e) {
         return;
     }
     uint32_t w = (uint32_t)IOSurfaceGetWidth(surf), h = (uint32_t)IOSurfaceGetHeight(surf);
-    if (e->sess && (w != e->w || h != e->h)) end_session(e);
+    if (e->sess && e->chroma && atomic_load(&e->cb_fail)) refuse_422(e, "first output failed", 0);
+    if (e->sess && e->chroma && atomic_load(&e->sps_mismatch)) {
+        if (e->ll && !e->chroma_no_ll) { /* low-latency took the profile but not the chroma: 4:2:2 in plain real time */
+            fprintf(stderr, "tuxvm: screen encoder: no 4:2:2 in low-latency mode, trying plain real time\n");
+            e->chroma_no_ll = 1;
+            atomic_store(&e->sps_mismatch, 0);
+            end_session(e);
+            atomic_store(&e->key_next, 1);
+        } else {
+            refuse_422(e, "encoder made 4:2:0", 0);
+        }
+    }
+    int want_c = atomic_load(&e->chroma_want) && !e->chroma_refused;
+    if (e->sess && (w != e->w || h != e->h || want_c != e->chroma)) end_session(e);
     if (!e->sess) {
         atomic_store(&e->format_sent, 0);
         if (make_session(e, w, h) != noErr) {
@@ -216,11 +338,14 @@ static void run(HvScreenEncoder *e) {
     }
     atomic_fetch_add(&e->inflight, 1);
     OSStatus st = VTCompressionSessionEncodeFrame(e->sess, pb, CMTimeMake(pts, 1000000000), kCMTimeInvalid, props, NULL, NULL);
+    if (e->chroma && e->first_encode && e->sim_refuse == 3) st = -12900;
+    e->first_encode = 0;
     if (props) CFRelease(props);
     CFRelease(pb);
     e->last_submit_ns = now;
     if (st != noErr) { /* a dead session (iOS may end one in the background): a fresh one, with a key frame */
         atomic_fetch_sub(&e->inflight, 1);
+        if (e->chroma && !atomic_load(&e->sess_ok)) refuse_422(e, "first encode failed", (int)st);
         end_session(e);
         atomic_store(&e->key_next, 1);
         drop(e, surf);
@@ -240,6 +365,7 @@ HvScreenEncoder *hv_screen_encoder_create(const HvScreenEncoderOutput *out, void
     atomic_store(&e->refs, 1);
     e->want_ll = e->want_hw = 1;
     e->ll = e->hw = -1;
+    atomic_store(&e->chroma_used, -1);
     pthread_mutex_init(&e->mu, NULL);
     pthread_mutex_init(&e->cb_mu, NULL);
     e->q = dispatch_queue_create("tuxvm.screen-encoder", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
@@ -278,6 +404,30 @@ void hv_screen_encoder_set_bitrate(HvScreenEncoder *e, uint32_t bitrate_bps) {
         if (!atomic_load(&e->gone)) apply_bitrate(e);
         unref(e);
     });
+}
+
+void hv_screen_encoder_set_chroma(HvScreenEncoder *e, int mode) {
+    if (!e) return;
+    mode = mode ? 1 : 0;
+    atomic_store(&e->chroma_want, mode);
+    atomic_fetch_add(&e->refs, 1);
+    dispatch_async(e->q, ^{
+        if (mode) e->chroma_refused = 0, e->chroma_no_ll = 0; /* a new request tries again */
+        if (!atomic_load(&e->gone) && e->sess && e->chroma != mode) { /* the next frame makes the new session and a key frame */
+            end_session(e);
+            atomic_store(&e->key_next, 1);
+        }
+        unref(e);
+    });
+}
+
+void hv_screen_encoder_force_chroma_refusal(HvScreenEncoder *e, int how) {
+    if (!e) return;
+    dispatch_sync(e->q, ^{ e->sim_refuse = how; });
+}
+
+int hv_screen_encoder_chroma(HvScreenEncoder *e) {
+    return e ? atomic_load(&e->chroma_used) : -1;
 }
 
 void hv_screen_encoder_destroy(HvScreenEncoder *e) {

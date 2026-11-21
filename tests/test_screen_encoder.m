@@ -355,6 +355,109 @@ static void test_rate_limit(void) {
     CFRelease(s);
 }
 
+
+/* ---- 4:2:2 ---- */
+static uint64_t next_ns = BASE_NS + 1000ull * FRAME_NS;
+/* Feeds n frames, one at a time, and waits for each to come out. A frame the encoder drops after a refusal is sent again. */
+static int feed(Log *l, HvScreenEncoder *e, IOSurfaceRef s, int n) {
+    for (int k = 0; k < n; k++) {
+        int ok = 0;
+        for (int try = 0; try < 6 && !ok; try++) {
+            pthread_mutex_lock(&l->mu);
+            int want = l->frames + 1;
+            pthread_mutex_unlock(&l->mu);
+            fill(s, k);
+            hv_screen_encoder_encode(e, s, next_ns);
+            next_ns += FRAME_NS;
+            ok = wait_frames(l, want, 2);
+        }
+        if (!ok) return 0;
+    }
+    return 1;
+}
+/* The SPS of the n-th format message: profile, chroma_format_idc, bit depth. */
+static int sps_of(Log *l, int nth, int *prof, int *cf, int *bd) {
+    int seen = 0;
+    for (int i = 0; i < l->n; i++) {
+        if (l->ev[i].kind != 0 || seen++ != nth) continue;
+        for (NSData *d in l->ev[i].sets) {
+            const uint8_t *b = d.bytes;
+            if (d.length > 2 && ((b[0] >> 1) & 0x3f) == 33) return hv_screen_sps_info(b, d.length, prof, cf, bd);
+        }
+    }
+    return 0;
+}
+/* Index of the n-th format message in the log, -1 if none. */
+static int format_index(Log *l, int nth) {
+    int seen = 0;
+    for (int i = 0; i < l->n; i++)
+        if (l->ev[i].kind == 0 && seen++ == nth) return i;
+    return -1;
+}
+
+static void test_chroma_switch(void) {
+    Log *l = new_log();
+    HvScreenEncoder *e = hv_screen_encoder_create(&OUT, l, BITRATE, 0);
+    IOSurfaceRef s = make_surface(W1, H1);
+    check("4:2:0 frames come out", feed(l, e, s, 5), 1);
+    check("the mode is 4:2:0 at the start", (uint64_t)hv_screen_encoder_chroma(e), 0);
+    hv_screen_encoder_set_chroma(e, 1);
+    check("4:2:2 or fallback frames come out", feed(l, e, s, 5), 1);
+    int in_use = hv_screen_encoder_chroma(e);
+    pthread_mutex_lock(&l->mu);
+    check("a second format message after the mode change", l->formats, 2);
+    int fi = format_index(l, 1);
+    check("the new parameter sets come before a key frame", fi >= 0 && fi + 1 < l->n && l->ev[fi + 1].kind == 1 && l->ev[fi + 1].key, 1);
+    int p0 = 0, c0 = 0, b0 = 0, p1 = 0, c1 = 0, b1 = 0;
+    check("the 4:2:0 SPS parses", sps_of(l, 0, &p0, &c0, &b0), 1);
+    check("the second SPS parses", sps_of(l, 1, &p1, &c1, &b1), 1);
+    check("4:2:0 start: Main, chroma_format_idc 1, 8 bit", p0 == 1 && c0 == 1 && b0 == 8, 1);
+    if (in_use == 1) {
+        printf("  4:2:2 case: ACCEPTED by this Mac's encoder (SPS profile %d, chroma_format_idc %d, %d bit; Main was profile %d, %d, %d bit)\n", p1, c1, b1, p0, c0, b0);
+        check("the 4:2:2 SPS differs from Main", c1 == 2 && p1 != p0 && b1 > 8, 1);
+    } else {
+        printf("  4:2:2 case: FELL BACK to 4:2:0 on this Mac (SPS profile %d, chroma_format_idc %d, %d bit)\n", p1, c1, b1);
+        check("in use is 4:2:0 after the refusal", (uint64_t)in_use, 0);
+        check("the stream is still Main 4:2:0", p1 == 1 && c1 == 1 && b1 == 8, 1);
+    }
+    pthread_mutex_unlock(&l->mu);
+    hv_screen_encoder_set_chroma(e, 0);
+    check("frames come out after the switch back", feed(l, e, s, 3), 1);
+    pthread_mutex_lock(&l->mu);
+    check("a third format message after the switch back", l->formats, in_use == 1 ? 3 : 2);
+    int p2 = 0, c2 = 0, b2 = 0, last = in_use == 1 ? 2 : 1;
+    check("the last SPS parses", sps_of(l, last, &p2, &c2, &b2), 1);
+    check("back to Main 4:2:0", p2 == 1 && c2 == 1 && b2 == 8, 1);
+    check("the mode is 4:2:0 again", (uint64_t)hv_screen_encoder_chroma(e), 0);
+    pthread_mutex_unlock(&l->mu);
+    hv_screen_encoder_destroy(e);
+    CFRelease(s);
+}
+
+/* The three ways 4:2:2 can fail (made to fail here): each leaves a working 4:2:0 stream with a new format and a key frame. */
+static void test_chroma_fallback(int how, const char *name) {
+    Log *l = new_log();
+    HvScreenEncoder *e = hv_screen_encoder_create(&OUT, l, BITRATE, 0);
+    IOSurfaceRef s = make_surface(W1, H1);
+    check("4:2:0 frames come out", feed(l, e, s, 3), 1);
+    hv_screen_encoder_force_chroma_refusal(e, how);
+    hv_screen_encoder_set_chroma(e, 1);
+    check("frames come out after the refusal", feed(l, e, s, 5), 1);
+    pthread_mutex_lock(&l->mu);
+    int p = 0, c = 0, b = 0;
+    check("the stream SPS parses", sps_of(l, l->formats - 1, &p, &c, &b), 1);
+    printf("  4:2:2 refused (%s): in use %d, SPS profile %d, chroma_format_idc %d, %d bit, %d format messages\n", name, hv_screen_encoder_chroma(e), p, c, b, l->formats);
+    check("in use is 4:2:0", (uint64_t)hv_screen_encoder_chroma(e), 0);
+    check("the stream is Main 4:2:0", p == 1 && c == 1 && b == 8, 1);
+    check("a new format message came with the change", l->formats >= 2, 1);
+    int fi = format_index(l, l->formats - 1);
+    check("a key frame follows the last format message", fi >= 0 && fi + 1 < l->n && l->ev[fi + 1].kind == 1 && l->ev[fi + 1].key, 1);
+    pthread_mutex_unlock(&l->mu);
+    hv_screen_encoder_force_chroma_refusal(e, 0);
+    hv_screen_encoder_destroy(e);
+    CFRelease(s);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     alarm(240);
@@ -374,6 +477,10 @@ int main(void) {
         }
         test_stream();
         test_rate_limit();
+        test_chroma_switch();
+        test_chroma_fallback(1, "session not made");
+        test_chroma_fallback(2, "profile not set");
+        test_chroma_fallback(3, "first encode failed");
     }
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
