@@ -4,6 +4,7 @@ import Network
 
 /// One pairing run with a phone over plain TCP. It uses NWConnection directly: LinkConnection only carries LinkMessage.
 /// The phone sends the key exchange, then one verdict frame after its owner decides (see PairingVerdictFrame).
+/// Right after the code, this side sends its device ID and name (PairingIdentityFrame). The phone waits for it.
 /// Callbacks run on the main queue.
 final class PairingSession {
     var onCode: ((_ code: String, _ key: Data) -> Void)?
@@ -18,7 +19,10 @@ final class PairingSession {
     private var verdictSeen = false
     private var ended = false
 
-    init(endpoint: NWEndpoint) {
+    private let identityFrame: Data
+
+    init(endpoint: NWEndpoint, deviceID: String, name: String) {
+        identityFrame = PairingIdentityFrame.frame(deviceID: deviceID, name: name)
         connection = NWConnection(to: endpoint, using: LinkParameters.make(psk: nil, identity: nil))
     }
 
@@ -71,6 +75,7 @@ final class PairingSession {
             if let e = step.error { fail("pairing error: \(e)"); return }
             if let code = step.code, let key = step.key, !haveCode {
                 haveCode = true
+                send([identityFrame])
                 DispatchQueue.main.async { self.onCode?(code, key) }
             }
         }

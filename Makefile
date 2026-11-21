@@ -595,7 +595,7 @@ test-link-pairing: $(B)/test_link_pairing
 test-link-transport: $(B)/test_link_transport
 	$<
 # Tuxedo Screen (iPad app): picture and touch mapping, mouse coalescing, key state, scroll, sound queue, pairing frames.
-SCREEN_SRC = ios/TuxScreen/ScreenLogic.swift ios/TuxScreen/MouseLogic.swift ios/Shared/TouchMapping.swift ios/Link/LinkMessage.swift
+SCREEN_SRC = ios/TuxScreen/ScreenLogic.swift ios/TuxScreen/MouseLogic.swift ios/Shared/TouchMapping.swift ios/Link/LinkMessage.swift ios/Link/LinkPairingFrames.swift
 
 $(B)/test_screen_logic: $(SCREEN_SRC) tests/test_screen_logic.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@

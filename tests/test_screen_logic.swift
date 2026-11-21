@@ -205,6 +205,32 @@ struct ScreenLogicTests {
         check(n.feed(Data([9, 1, 9])).machine == Data([9, 1, 9]), "unknown kind goes on")
         var half = PairingStream()
         check(half.feed(Data([1])) == PairingStream.Output() && half.feed(Data([32])).machine.isEmpty, "a part of a frame waits")
+
+        // Frame 5: the screen's device ID and name, UTF-8, "<id>\n<name>", 255 bytes at most.
+        let f = PairingIdentityFrame.frame(deviceID: "ID-1", name: "Kitchen iPad")
+        check(f == Data([5, 17]) + Data("ID-1\nKitchen iPad".utf8), "identity frame bytes")
+        check(PairingIdentityFrame.parse(f.dropFirst(2)) == PairingIdentity(deviceID: "ID-1", name: "Kitchen iPad"), "identity parse")
+        let long = PairingIdentityFrame.frame(deviceID: String(repeating: "A", count: 36), name: String(repeating: "\u{1F600}", count: 100))
+        check(long.count - 2 <= 255 && Int(long[1]) == long.count - 2, "long name is cut to 255 bytes")
+        check(PairingIdentityFrame.parse(long.dropFirst(2))?.name.allSatisfy { $0 == "\u{1F600}" } == true, "cut at a character boundary")
+        check(PairingIdentityFrame.parse(Data("no newline".utf8)) == nil && PairingIdentityFrame.parse(Data("\nname".utf8)) == nil, "bad identity payloads")
+        check(PairingIdentityFrame.parse(Data("ID\n".utf8)) == PairingIdentity(deviceID: "ID", name: ""), "empty name is allowed")
+        check(PairingIdentityFrame.parse(Data("ID\nline\nbreak".utf8))?.name == "line\nbreak", "split at the first newline")
+
+        // Phone side: key frames to the machine, frame 5 apart, any split.
+        var ps = PairingPhoneStream()
+        var pm = Data()
+        var pid: PairingIdentity?
+        for byte in (commit + reveal + f) {
+            let o = ps.feed(Data([byte]))
+            pm += o.machine
+            if let i = o.identity { pid = i }
+        }
+        check(pm == commit + reveal && pid?.deviceID == "ID-1" && pid?.name == "Kitchen iPad", "phone stream splits the frames")
+        check(ps.feed(f).malformed, "a second identity frame is malformed")
+        var pb = PairingPhoneStream()
+        check(pb.feed(Data([5, 3]) + Data("abc".utf8)).malformed, "identity without newline is malformed")
+        check(pb.feed(commit) == PairingPhoneStream.Output(), "nothing after malformed")
     }
 
     static func keyframes() {

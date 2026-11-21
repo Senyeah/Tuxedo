@@ -14,61 +14,6 @@ enum ScreenMetrics {
     }
 }
 
-/// Pairing has its own framing: 1-byte kind, 1-byte length, payload (see PairingMachine).
-/// Kinds 1 and 2 are the key exchange. This app adds two frames that the phone sends after its owner decides:
-/// kind 3, length 0: the owner accepted the code. Kind 4, length 0: the owner rejected it.
-/// Bytes on the wire: `03 00` accepted, `04 00` rejected.
-enum PairingVerdict: Equatable {
-    case accepted, rejected
-}
-
-enum PairingVerdictFrame {
-    static let acceptedKind: UInt8 = 3
-    static let rejectedKind: UInt8 = 4
-
-    static func frame(_ v: PairingVerdict) -> Data {
-        Data([v == .accepted ? acceptedKind : rejectedKind, 0])
-    }
-}
-
-/// Splits the pairing bytes: key-exchange frames go on to PairingMachine, the verdict frame is read here.
-/// PairingMachine ends after the key exchange and would reject the verdict, so it never sees it.
-struct PairingStream {
-    struct Output: Equatable {
-        /// Whole key-exchange frames, in order.
-        var machine = Data()
-        var verdict: PairingVerdict?
-        /// A verdict frame with a payload. The stream ignores all bytes after it.
-        var malformed = false
-    }
-
-    private var buffer = Data()
-    private var finished = false
-
-    mutating func feed(_ bytes: Data) -> Output {
-        var out = Output()
-        if finished { return out }
-        buffer.append(bytes)
-        while buffer.count >= 2 {
-            let s = buffer.startIndex
-            let kind = buffer[s], len = Int(buffer[s + 1])
-            guard buffer.count >= 2 + len else { break }
-            let frame = Data(buffer[s..<(s + 2 + len)])
-            buffer = Data(buffer[(s + 2 + len)...])
-            switch kind {
-            case PairingVerdictFrame.acceptedKind, PairingVerdictFrame.rejectedKind:
-                finished = true
-                buffer = Data()
-                if len != 0 { out.malformed = true } else { out.verdict = kind == PairingVerdictFrame.acceptedKind ? .accepted : .rejected }
-                return out
-            default:
-                out.machine.append(frame)
-            }
-        }
-        return out
-    }
-}
-
 /// Decides what to do with each video frame. A decoder needs a key frame after a format and after any loss.
 struct KeyframeGate {
     enum Action: Equatable {

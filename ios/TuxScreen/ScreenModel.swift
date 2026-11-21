@@ -127,7 +127,9 @@ final class ScreenModel: ObservableObject {
 
     private func tryConnect() {
         guard active, autoConnect, screen == .waiting, connection == nil else { return }
-        guard let phone = lastResults.first(where: { $0.mode == .link && store.key(peerID: $0.deviceID) != nil }),
+        // Each paired iPad has its own phone listener, marked with `for`. An old phone without it is not matched.
+        let me = store.localDeviceID()
+        guard let phone = lastResults.first(where: { $0.mode == .link && $0.forScreenID == me && store.key(peerID: $0.deviceID) != nil }),
               let key = store.key(peerID: phone.deviceID) else { return }
         generation += 1
         let gen = generation
@@ -306,7 +308,7 @@ final class ScreenModel: ObservableObject {
         cancelPairing()
         pairingPhone = phone
         pairingStage = .connecting(phone: phone.name)
-        let session = PairingSession(endpoint: phone.endpoint)
+        let session = PairingSession(endpoint: phone.endpoint, deviceID: store.localDeviceID(), name: UIDevice.current.name)
         session.onCode = { [weak self, weak session] code, key in
             guard let self, self.pairing === session else { return }
             self.pairingKey = key
