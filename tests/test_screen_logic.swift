@@ -24,6 +24,7 @@ struct ScreenLogicTests {
         keyframes()
         decodeBacklog()
         pictureChoices()
+        cursor()
         print("screen logic: ok")
     }
 
@@ -308,5 +309,24 @@ struct ScreenLogicTests {
         check(WindowFit.fillsScreen(window: CGSize(width: 1133, height: 744), screen: CGSize(width: 1133, height: 744))
               && WindowFit.fillsScreen(window: CGSize(width: 1132.5, height: 744), screen: CGSize(width: 1133, height: 744))
               && !WindowFit.fillsScreen(window: CGSize(width: 1000, height: 744), screen: CGSize(width: 1133, height: 744)), "window fit")
+    }
+
+    static func cursor() {
+        let scan = CGSize(width: 1000, height: 500)
+        let half = CGRect(x: 0, y: 0, width: 500, height: 250)
+        check(CursorMapping.frame(x: 100, y: 50, width: 24, height: 24, scanout: scan, picture: half, screenScale: 1) == CGRect(x: 50, y: 25, width: 12, height: 12), "origin and size scale with the picture")
+        check(CursorMapping.frame(x: 0, y: 0, width: 10, height: 10, scanout: scan, picture: CGRect(x: 10, y: 20, width: 1000, height: 500), screenScale: 2) == CGRect(x: 10, y: 20, width: 10, height: 10), "picture offset, 1:1")
+        check(CursorMapping.frame(x: -4, y: -8, width: 8, height: 8, scanout: scan, picture: CGRect(x: 10, y: 20, width: 500, height: 250), screenScale: 2) == CGRect(x: 8, y: 16, width: 4, height: 4), "a cursor off the top left maps outside the picture")
+        check(CursorMapping.frame(x: 1, y: 0, width: 4, height: 4, scanout: scan, picture: CGRect(x: 10, y: 20, width: 500, height: 250), screenScale: 2)?.minX == 10.5, "snapped to a device pixel, not a point")
+        check(CursorMapping.frame(x: 1, y: 0, width: 4, height: 4, scanout: scan, picture: CGRect(x: 10, y: 20, width: 500, height: 250), screenScale: 1)?.minX == 11, "snapped to a point at scale 1")
+        check(CursorMapping.frame(x: 5, y: 5, width: 4, height: 4, scanout: .zero, picture: half, screenScale: 2) == nil, "no scanout size")
+        check(CursorMapping.frame(x: 5, y: 5, width: 4, height: 4, scanout: scan, picture: .zero, screenScale: 2) == nil, "no picture")
+        check(CursorMapping.frame(x: 5, y: 5, width: 0, height: 4, scanout: scan, picture: half, screenScale: 2) == nil, "no image")
+        let f = CGRect(x: 0, y: 0, width: 12, height: 12)
+        check(CursorMapping.usesNearest(frame: f, imageWidth: 24, screenScale: 2), "one image pixel per device pixel: nearest")
+        check(!CursorMapping.usesNearest(frame: f, imageWidth: 24, screenScale: 1), "shrunk: linear")
+        check(CursorMapping.usesNearest(frame: CGRect(x: 0, y: 0, width: 48, height: 48), imageWidth: 24, screenScale: 1), "twice as big: nearest")
+        check(!CursorMapping.usesNearest(frame: CGRect(x: 0, y: 0, width: 36, height: 36), imageWidth: 24, screenScale: 1), "1.5 times: linear")
+        check(!CursorMapping.usesNearest(frame: f, imageWidth: 0, screenScale: 2), "no image")
     }
 }

@@ -182,3 +182,24 @@ enum TouchCorner {
         return nx * nx + ny * ny <= radius * radius
     }
 }
+
+/// Where the guest's cursor image sits in the view. The picture rect is the video's aspect fit in the view.
+enum CursorMapping {
+    /// The image's frame in points. Its top left maps like a scanout point and its size scales like the picture.
+    /// The corner is snapped to device pixels, so a small image stays sharp. nil when there is nothing to map to.
+    static func frame(x: Int32, y: Int32, width: Int, height: Int, scanout: CGSize, picture: CGRect, screenScale: CGFloat) -> CGRect? {
+        guard scanout.width > 0, scanout.height > 0, picture.width > 0, picture.height > 0, width > 0, height > 0 else { return nil }
+        let kx = picture.width / scanout.width, ky = picture.height / scanout.height
+        let s = max(screenScale, 1)
+        func snap(_ v: CGFloat) -> CGFloat { (v * s).rounded() / s }
+        return CGRect(x: snap(picture.minX + CGFloat(x) * kx), y: snap(picture.minY + CGFloat(y) * ky),
+                      width: CGFloat(width) * kx, height: CGFloat(height) * ky)
+    }
+
+    /// Nearest filtering when one image pixel covers a whole number of device pixels, else linear.
+    static func usesNearest(frame: CGRect, imageWidth: Int, screenScale: CGFloat) -> Bool {
+        guard imageWidth > 0 else { return false }
+        let per = frame.width / CGFloat(imageWidth) * max(screenScale, 1)
+        return per >= 1 && abs(per - per.rounded()) < 0.02
+    }
+}

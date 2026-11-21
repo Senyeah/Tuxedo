@@ -12,6 +12,7 @@ struct PictureRepresentable: UIViewRepresentable {
 
     func updateUIView(_ view: PictureUIView, context: Context) {
         view.videoSize = model.videoSize
+        view.refreshCursor()
         view.checkHitTest(why: "phone state \(model.phoneState), disconnect shown \(model.showsDisconnect)")
     }
 
@@ -44,6 +45,7 @@ final class PictureUIView: UIView {
         super.init(frame: .zero)
         backgroundColor = .black
         layer.addSublayer(model.video.layer)
+        layer.addSublayer(model.cursor.layer)
         addSubview(surface)
         surface.onReveal = { [weak model] in model?.revealDisconnect() }
         surface.onTrace = { [weak model] t in MainActor.assumeIsolated { model?.touchTrace(t) } }
@@ -72,12 +74,19 @@ final class PictureUIView: UIView {
         CATransaction.commit()
         surface.frame = bounds
         surface.picture = videoRect
+        refreshCursor()
         if lastFrame != surface.frame || lastPicture != surface.picture {
             lastFrame = surface.frame
             lastPicture = surface.picture
             ScreenLog.log("view", "layout surface=\(ScreenModel.text(surface.frame)) picture=\(ScreenModel.text(surface.picture)) video=\(videoSize.width)x\(videoSize.height) window=\(window != nil)")
             checkHitTest(why: "layout")
         }
+    }
+
+    /// The cursor layer follows the picture, and shows only while the picture runs.
+    func refreshCursor() {
+        let active = model.screen == .picture && model.phoneState == .running && videoSize.width > 0
+        model.cursor.setPicture(active: active, scanout: videoSize, picture: videoRect, screenScale: window?.screen.scale ?? traitCollection.displayScale)
     }
 
     /// Logs which view wins a hit test at the centre of the picture. It must be the touch surface. Logged when the answer changes.

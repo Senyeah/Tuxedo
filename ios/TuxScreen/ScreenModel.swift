@@ -36,6 +36,7 @@ final class ScreenModel: ObservableObject {
     let edgeInset = PictureInset.load()
 
     let video = VideoOutput()
+    let cursor = CursorOverlay()
     let audio = AudioOutput()
     private(set) var input: InputHub!
 
@@ -252,6 +253,7 @@ final class ScreenModel: ObservableObject {
               let key = store.key(peerID: phone.deviceID) else { return }
         generation += 1
         let gen = generation
+        cursor.begin(gen)
         ScreenLog.log("connect", "attempt phone=\(phone.name) id=\(phone.deviceID.prefix(8)) gen=\(gen) net=\(phone.net.rawValue) peerToPeer=\(choice.p2p) foundOn=\(phone.interfaceNames)")
         let c = LinkBrowser.connect(to: phone, psk: key, identity: store.localDeviceID(), peerToPeer: choice.p2p)
         connection = c
@@ -269,7 +271,8 @@ final class ScreenModel: ObservableObject {
         c.onState = { [weak self] s in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectionState(s, gen) } }
         }
-        c.onMessage = { [weak self] m in
+        c.onMessage = { [weak self, cursor] m in
+            if cursor.receive(m, generation: gen) { return } // straight to the cursor layer, not behind the video frames
             let arrived = LinkConnection.clock()
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(m, gen, arrived: arrived) } }
         }
@@ -305,6 +308,7 @@ final class ScreenModel: ObservableObject {
 
     private func dropConnection() {
         generation += 1
+        cursor.end()
         if connection != nil { ScreenLog.log("connect", "drop connection") }
         stopStats()
         connection?.close()
@@ -452,6 +456,8 @@ final class ScreenModel: ObservableObject {
         if video.usesDecoder { line += " decode[\(d.decode.histogramText)]" }
         line += " rtt[\(c.rtt.histogramText)]"
         line += " | over100ms@ms gap=\(v.gap.spikeText(since: origin)) jitter=\(v.jitter.spikeText(since: origin)) rtt=\(c.rtt.spikeText(since: origin)) recv>handoff=\(handoff.spikeText(since: origin))"
+        let cur = cursor.counts
+        line += " | cursor img=\(cur.images) move=\(cur.moves)"
         line += " | audio chunks=\(audio.chunks) queued=\(audio.queuedMillis)ms drops=\(audio.drops)"
         line += " | rtt=\(c.rtt.text)"
         line += " | sent down=\(sent.down) move=\(sent.move) up=\(sent.up) frame=\(sent.touchFrame) cancel=\(sent.touchCancel) notSent=\(sent.notSent) mouse=\(sent.mouse) key=\(sent.key) needKey=\(sent.needKey) acks=\(acks.value)"
