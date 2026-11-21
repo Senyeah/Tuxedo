@@ -12,6 +12,8 @@ struct ScreenLinkMedia {
     var frame: (_ data: Data, _ keyframe: Bool, _ ptsNanos: UInt64) -> Void
     var audioFormat: (_ rate: UInt32, _ channels: UInt8) -> Void
     var audio: (Data) -> Void
+    var cursorImage: (_ serial: UInt32, _ width: UInt16, _ height: UInt16, _ hotX: UInt16, _ hotY: UInt16, _ bgra: Data) -> Void
+    var cursorMove: (_ x: Int32, _ y: Int32, _ visible: Bool, _ serial: UInt32) -> Void
     /// Asked before each frame: true means the encoder must make a key frame.
     var wantsKeyframe: () -> Bool
     /// A video frame waits for the network. Cheap, any thread.
@@ -43,6 +45,8 @@ struct ScreenLinkMediaStats {
     var skippedLink: UInt64 = 0
     var skippedWindow: UInt64 = 0
     var skippedEncoder: UInt64 = 0
+    var cursorImages: UInt64 = 0
+    var cursorMoves: UInt64 = 0
 }
 
 /// Remote calls that reached the engine, and calls the bridge refused because the machine did not run.
@@ -388,6 +392,8 @@ final class ScreenLink: ObservableObject {
             frame: { data, key, pts in conn.send(.videoFrame(ptsNanos: pts, keyframe: key, data: data)) },
             audioFormat: { rate, channels in conn.send(.audioFormat(rate: rate, channels: channels)) },
             audio: { conn.send(.audio($0)) },
+            cursorImage: { serial, w, h, hx, hy, px in conn.send(.cursorImage(serial: serial, width: w, height: h, hotX: hx, hotY: hy, bgra: px)) },
+            cursorMove: { x, y, visible, serial in conn.send(.cursorMove(x: x, y: y, visible: visible, serial: serial)) },
             wantsKeyframe: { conn.takeNeedsKeyframe() },
             videoBusy: { conn.isVideoBusy },
             setOnFree: { conn.setOnVideoFree($0) })
@@ -679,6 +685,7 @@ final class ScreenLink: ObservableObject {
         var line = String(format: "stats %.1fs", dt)
         if let m = engine.mediaStats() {
             line += " | sink=\(m.sinkFrames) submitted=\(m.submitted) skipped=\(m.skipped) (link=\(m.skippedLink) window=\(m.skippedWindow) encoder=\(m.skippedEncoder)) replaced=\(m.replaced) stale=\(m.hasStale ? 1 : 0)"
+            line += " | cursor img=\(m.cursorImages) move=\(m.cursorMoves)"
             line += " | enc out=\(m.encoderOut) key=\(m.keyFrames) drop=\(m.encoderDropped) stalls=\(m.encoderStalls)"
             line += " | sent frames=\(c.videoFrames) qdrop=\(c.queueDrops) qkey=\(c.queueKeyRequests)"
             line += String(format: " video=%.2fMbit/s largest=%dKB audio=%dB", mbit, max(m.largestFrame, c.largestVideo) / 1024, Int(c.audioBytes))

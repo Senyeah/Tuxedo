@@ -26,11 +26,25 @@ final class TuxScreenEngine: ScreenLinkEngine {
         var sinkToOutput = DelayStats()
     }
 
+    /// The guest's cursor as the sink last gave it, and what went to the link. Under `Media.cursor`.
+    private struct Cursor {
+        var x: Int32 = 0, y: Int32 = 0
+        var visible = false
+        var serial: UInt32 = 0
+        var width: UInt16 = 0, height: UInt16 = 0, hotX: UInt16 = 0, hotY: UInt16 = 0
+        var image: Data?
+        var sentSerial: UInt32?
+        var hideSent = false
+        var images: UInt64 = 0
+        var moves: UInt64 = 0
+    }
+
     /// What the C callbacks see. Held by an Unmanaged reference from the encoder and both sinks.
     private final class Media {
         let output: ScreenLinkMedia
         let flow = OSAllocatedUnfairLock(initialState: Flow())
         let sending = OSAllocatedUnfairLock(initialState: false)
+        let cursor = OSAllocatedUnfairLock(initialState: Cursor())
         // Touched only on the sound thread.
         var audioRate: UInt32 = 0
         var audioChannels: UInt32 = 0
@@ -43,6 +57,27 @@ final class TuxScreenEngine: ScreenLinkEngine {
         static func release(_ held: Held?) {
             guard let held else { return }
             IOSurfaceDecrementUseCount(held.surface)
+        }
+
+        /// Sends the cursor from the cache: the image if the link has not got this one, then the position. Under `cursor`.
+        /// While not sending, one move with visible false goes out and nothing more.
+        func emit(_ c: inout Cursor, sending: Bool) {
+            guard sending else {
+                if !c.hideSent, c.sentSerial != nil {
+                    c.hideSent = true
+                    c.moves += 1
+                    output.cursorMove(c.x, c.y, false, c.serial)
+                }
+                return
+            }
+            c.hideSent = false
+            if let img = c.image, c.sentSerial != c.serial {
+                c.sentSerial = c.serial
+                c.images += 1
+                output.cursorImage(c.serial, c.width, c.height, c.hotX, c.hotY, img)
+            }
+            c.moves += 1
+            output.cursorMove(c.x, c.y, c.visible && c.sentSerial == c.serial, c.serial)
         }
 
         /// Gives a frame to the encoder, with the key frame the link asked for. Under the lock.
@@ -160,6 +195,30 @@ final class TuxScreenEngine: ScreenLinkEngine {
             }
             m.output.audio(Data(bytes: frames, count: Int(count) * Int(channels) * 2))
         }, ref)
+        // Engine threads call this: no actor hop, no waiting. The sink replays the current cursor with its image at once.
+        tux_vm_set_cursor_sink({ opaque, cursor, image in
+            guard let opaque, let cursor else { return }
+            let m = Unmanaged<Media>.fromOpaque(opaque).takeUnretainedValue()
+            let c = cursor.pointee
+            m.cursor.withLock { s in
+                let sending = m.sending.withLock { $0 } // read under the cursor lock: setSending orders against it
+                s.x = c.x
+                s.y = c.y
+                s.visible = c.visible != 0
+                if let image {
+                    let side = LinkMessage.maxCursorSide
+                    if c.width >= 1, c.height >= 1, Int(c.width) <= side, Int(c.height) <= side {
+                        s.image = Data(bytes: image, count: Int(c.width) * Int(c.height) * 4)
+                        s.width = UInt16(c.width); s.height = UInt16(c.height)
+                        s.hotX = UInt16(truncatingIfNeeded: c.hot_x); s.hotY = UInt16(truncatingIfNeeded: c.hot_y)
+                    } else {
+                        s.image = nil // too large for the link: the cursor stays hidden on the iPad
+                    }
+                    s.serial = UInt32(truncatingIfNeeded: c.serial)
+                }
+                m.emit(&s, sending: sending)
+            }
+        }, ref)
         tux_vm_set_display_sink({ opaque, surface, _, _, time in
             guard let opaque, let surface else { return }
             let m = Unmanaged<Media>.fromOpaque(opaque).takeUnretainedValue()
@@ -200,6 +259,7 @@ final class TuxScreenEngine: ScreenLinkEngine {
         }
         Media.release(stale)
         // Each set call returns only after no call into the old sink is running. Then the encoder may go.
+        tux_vm_set_cursor_sink(nil, nil)
         tux_vm_set_display_sink(nil, nil)
         tux_vm_set_audio_sink(nil, nil)
         if let encoder { hv_screen_encoder_destroy(encoder) }
@@ -209,6 +269,7 @@ final class TuxScreenEngine: ScreenLinkEngine {
     func setSending(_ on: Bool) {
         guard let state = media?.state else { return }
         state.sending.withLock { $0 = on }
+        state.cursor.withLock { state.emit(&$0, sending: on) }
         if !on {
             var stale: Held?
             state.flow.withLock { stale = $0.flow.clearStale() }
@@ -263,6 +324,7 @@ final class TuxScreenEngine: ScreenLinkEngine {
             if state.hardware < 0 { state.hardware = hv_screen_encoder_hardware(e) }
             if state.lowLatency < 0 { state.lowLatency = hv_screen_encoder_low_latency(e) }
         }
+        state.cursor.withLock { s.cursorImages = $0.images; s.cursorMoves = $0.moves }
         s.hardware = Int(state.hardware)
         s.lowLatency = Int(state.lowLatency)
         return s
