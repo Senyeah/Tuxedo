@@ -14,6 +14,9 @@ rtscancel and rmouse lines in HV_INPUT_FILE. In the guest it checks:
   REL_WHEEL_HI_RES and REL_HWHEEL_HI_RES);
 - touches, moves and lifts, relative motion, all five buttons, the wheel and the pan read back as sent,
   with the hi-res events adding up and the whole-notch events following from them;
+- a contact held with no host call for 2 s stays down (one tracking ID, no release, a report about every 16 ms
+  for hid-multitouch's 100 ms release timer) and lifts when the host lifts it; a drag with a 200 ms host gap
+  every 500 ms stays one touch from start to end;
 - 20 cycles of unplug and plug, each waiting for the nodes to go and to come back, then 10 quick cycles
   without waiting; afterwards both devices still work and dmesg has no xhci error.
 """
@@ -79,7 +82,8 @@ def nodes(p, want=2, limit=30):
 
 
 def capture(p, infile, node, lines, secs=5):
-    """The node's events while lines are fed: a list of frames, each a list of (type, code, value)."""
+    """The node's events while lines are fed: a list of frames, each a list of (type, code, value). A frame with
+    nothing but MSC_TIMESTAMP (the touchscreen repeating a held contact) is left out."""
     sh(p, f"sudo sh -c 'python3 /tmp/remote-probe.py read {node} {secs} > /tmp/ev.txt 2>&1 &'; sleep 1")
     feed(infile, lines)
     time.sleep(secs)
@@ -87,7 +91,28 @@ def capture(p, infile, node, lines, secs=5):
     frames, cur = [], []
     for l in out.splitlines():
         if l == "SYN":
-            frames.append(cur)
+            if cur:
+                frames.append(cur)
+            cur = []
+        elif re.fullmatch(r"\d+ \d+ -?\d+", l.strip()):
+            t, c, v = map(int, l.split())
+            if t != 4:  # MSC_TIMESTAMP
+                cur.append((t, c, v))
+    return frames
+
+
+def capture_timed(p, infile, node, lines, secs):
+    """Like capture, with every frame (also one with no event but MSC_TIMESTAMP): a list of (ms, events), ms from the first frame."""
+    sh(p, f"sudo sh -c 'python3 /tmp/remote-probe.py read {node} {secs} t > /tmp/ev.txt 2>&1 &'; sleep 1")
+    feed(infile, lines)
+    time.sleep(secs)
+    out, _ = sh(p, "cat /tmp/ev.txt", 30)
+    frames, cur, t0 = [], [], None
+    for l in out.splitlines():
+        m = re.fullmatch(r"SYN (\d+)", l.strip())
+        if m:
+            t0 = int(m.group(1)) if t0 is None else t0
+            frames.append((int(m.group(1)) - t0, cur))
             cur = []
         elif re.fullmatch(r"\d+ \d+ -?\d+", l.strip()):
             t, c, v = map(int, l.split())
@@ -133,6 +158,81 @@ def touch_check(p, infile, dev, label):
     fr = capture(p, infile, node, ["msleep 300", "rts 2 0 100 100", "rts 3 0 200 200", "rtsframe", "msleep 100", "rtscancel"], 4)
     ev = flat(fr)
     results([(f"{label} touch: cancel lifts both", sum(1 for t, c, v in ev if t == EV_ABS and c == ABS_TRACK and v < 0) == 2)])
+
+
+def track_events(fr):
+    """(ms, tracking ID) for every ABS_MT_TRACKING_ID event (-1 is a release), and (ms, value) for BTN_TOUCH."""
+    ids = [(t, v) for t, ev in fr for ty, c, v in ev if ty == EV_ABS and c == ABS_TRACK]
+    touch = [(t, v) for t, ev in fr for ty, c, v in ev if ty == EV_KEY and c == BTN_TOUCH]
+    return ids, touch
+
+
+def frame_gaps(fr, t_from, t_to):
+    ts = [t for t, _ in fr if t_from <= t <= t_to]
+    return [b - a for a, b in zip(ts, ts[1:])]
+
+
+def hold_check(p, infile, dev, label, hold_ms=2000):
+    """hid-multitouch releases every contact 100 ms after a report if no other comes (MT_QUIRK_STICKY_FINGERS)."""
+    fr = capture_timed(p, infile, dev["node"], ["msleep 300", "rts 0 0 12000 9000", "rtsframe", f"msleep {hold_ms}",
+                                                "rts 0 2 0 0", "rtsframe"], 6)
+    ids, touch = track_events(fr)
+    downs, ups = [x for x in ids if x[1] >= 0], [x for x in ids if x[1] < 0]
+    print(f"{label} hold: tracking ID events (ms, id) {ids}; BTN_TOUCH {touch}; {len(fr)} frames")
+    held = ups[0][0] - downs[0][0] if downs and ups else -1
+    gaps = frame_gaps(fr, downs[0][0], ups[0][0]) if downs and ups else [0]
+    print(f"{label} hold: released {held} ms after the down; {len(gaps)} gaps between frames, largest {max(gaps)} ms")
+    results([
+        (f"{label} hold: one tracking ID, one release ({len(downs)}, {len(ups)})", len(downs) == 1 and len(ups) == 1),
+        (f"{label} hold: released by the host's lift, {held} ms after the down (not about 100)", hold_ms - 100 <= held <= hold_ms + 400),
+        (f"{label} hold: BTN_TOUCH 1 then 0 ({[v for _, v in touch]})", [v for _, v in touch] == [1, 0]),
+        (f"{label} hold: a report at least every 60 ms while held (largest gap {max(gaps)} ms)", max(gaps) <= 60),
+        (f"{label} hold: {len(gaps)} reports while held (at least {hold_ms // 25})", len(gaps) >= hold_ms // 25),
+    ])
+
+
+def resume_check(p, infile, dev, label):
+    """A move after 500 ms of host silence goes on with the same touch, not a new one."""
+    fr = capture_timed(p, infile, dev["node"], ["msleep 300", "rts 0 0 12500 9300", "rtsframe", "msleep 500",
+                                                "rts 0 1 13500 9500", "rtsframe", "msleep 100", "rts 0 2 0 0", "rtsframe"], 5)
+    ids, touch = track_events(fr)
+    xs = [v for _, ev in fr for ty, c, v in ev if ty == EV_ABS and c == ABS_X]
+    print(f"{label} resume: tracking ID events (ms, id) {ids}; BTN_TOUCH {touch}; X {xs}")
+    results([
+        (f"{label} resume: the move after 500 ms goes on with the same touch ({len([x for x in ids if x[1] >= 0])} downs, "
+         f"{len([x for x in ids if x[1] < 0])} releases)", [v < 0 for _, v in ids] == [False, True]),
+        (f"{label} resume: X 12500 then 13500 ({xs})", xs == [12500, 13500]),
+    ])
+
+
+def drag_lines(cycles=6, moves=19, step=16, gap=200):
+    """A drag at about 60 Hz with the host silent for gap ms at the end of each cycle (about 500 ms)."""
+    x = 4000
+    lines = ["msleep 300", f"rts 0 0 {x} 16000", "rtsframe"]
+    for _ in range(cycles):
+        for _ in range(moves):
+            x += 100
+            lines += [f"rts 0 1 {x} 16000", "rtsframe", f"msleep {step}"]
+        lines += [f"msleep {gap}"]
+    return lines + [f"rts 0 2 0 0", "rtsframe"]
+
+
+def drag_check(p, infile, dev, label):
+    fr = capture_timed(p, infile, dev["node"], drag_lines(), 8)
+    ids, touch = track_events(fr)
+    downs, ups = [x for x in ids if x[1] >= 0], [x for x in ids if x[1] < 0]
+    xs = [(t, v) for t, ev in fr for ty, c, v in ev if ty == EV_ABS and c == ABS_X]
+    print(f"{label} drag: tracking ID events (ms, id) {ids}; BTN_TOUCH {touch}; {len(fr)} frames, {len(xs)} X events")
+    span = ups[-1][0] - downs[0][0] if downs and ups else -1
+    gaps = frame_gaps(fr, downs[0][0], ups[-1][0]) if downs and ups else [0]
+    print(f"{label} drag: first down to last release {span} ms; largest gap between frames {max(gaps)} ms")
+    results([
+        (f"{label} drag: one touch from start to end ({len(downs)} downs, {len(ups)} releases)", len(downs) == 1 and len(ups) == 1),
+        (f"{label} drag: the release comes after the last move", bool(ups and xs and ups[-1][0] >= xs[-1][0])),
+        (f"{label} drag: the drag lasted {span} ms (3000 to 4000)", 3000 <= span <= 4000),
+        (f"{label} drag: X only grows ({len(xs)} events)", len(xs) >= 100 and all(b[1] > a[1] for a, b in zip(xs, xs[1:]))),
+        (f"{label} drag: a report at least every 60 ms through the 200 ms host gaps (largest {max(gaps)} ms)", max(gaps) <= 60),
+    ])
 
 
 def mouse_check(p, infile, dev, label):
@@ -257,6 +357,9 @@ def run(p, args, infile, err):
     devs = nodes(p)
     check_caps(devs)
     touch_check(p, infile, devs[NAMES[0]], "first")
+    hold_check(p, infile, devs[NAMES[0]], "first")
+    resume_check(p, infile, devs[NAMES[0]], "first")
+    drag_check(p, infile, devs[NAMES[0]], "first")
     mouse_check(p, infile, devs[NAMES[1]], "first")
 
     for i in range(args.cycles):

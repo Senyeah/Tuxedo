@@ -15,6 +15,8 @@ and a replug; plug before the desktop starts) it checks:
   remote taps at 10% and 90% of each axis, and the virtio touchscreen still lands at the same pixels;
 - remote mouse motion clamps to each screen corner, a click lands there, and the wheel reaches
   libinput as hi-res steps and wl_pointer as axis events in both directions.
+- a remote touch drag with a 200 ms host gap every 500 ms (hid-multitouch lets go of a contact after 100 ms without a
+  report) reaches the probe as one touch: one down, motion only to the right, one up, no cancel.
 Modes: 1920x1080 at scale 1, then 2264x1488 (the iPad's size) at scale 2 (set A) or 1 (set B).
 """
 import argparse
@@ -42,6 +44,42 @@ sh, feed, at, ENV, MAXV = tc.sh, tc.feed, tc.at, tc.ENV, tc.MAXV
 def rtap(fx, fy, hold=30, slot=0):
     x, y = at(fx), at(fy)
     return [f"rts {slot} 0 {x} {y}", "rtsframe", f"msleep {hold}", f"rts {slot} 2 {x} {y}", "rtsframe"]
+
+
+def drag_lines(cycles=6, moves=19, step=16, gap=200):
+    """A drag at about 60 Hz from 20% to 80% of the width, the host silent for gap ms at the end of each cycle."""
+    n, y = cycles * moves, at(0.5)
+    xs = [at(0.2) + (at(0.8) - at(0.2)) * i // n for i in range(n + 1)]
+    lines = ["msleep 300", f"rts 0 0 {xs[0]} {y}", "rtsframe", f"msleep {step}"]
+    for c in range(cycles):
+        for i in range(1, moves + 1):
+            lines += [f"rts 0 1 {xs[c * moves + i]} {y}", "rtsframe", f"msleep {step}"]
+        lines.append(f"msleep {gap}")
+    return lines + ["rts 0 2 0 0", "rtsframe"]
+
+
+def drag(p, infile, label, ev):
+    before = len(tc.probe_lines(p))
+    feed(infile, drag_lines())
+    time.sleep(3.6)  # the host lines take about 3.4 s; then wait until the probe is quiet
+    end, n, quiet = time.monotonic() + 15, -1, 0
+    while time.monotonic() < end and quiet < 2:
+        time.sleep(0.6)
+        new = tc.probe_lines(p)[before:]
+        quiet = quiet + 1 if len(new) == n else 0
+        n = len(new)
+    ev.append(f"{label} remote drag:\n" + "\n".join(new))
+    downs = [l for l in new if l.startswith("down ")]
+    ups = [l for l in new if l.startswith("up ")]
+    cancels = [l for l in new if l == "cancel"]
+    xs = [float(l.split()[2]) for l in new if l.startswith("motion ")]
+    print(f"     {label}: remote drag gave {len(downs)} down, {len(xs)} motion, {len(ups)} up, {len(cancels)} cancel")
+    if len(downs) != 1 or len(ups) != 1 or cancels:
+        raise Fail(f"{label}: the drag was not one touch ({len(downs)} downs, {len(ups)} ups, {len(cancels)} cancels); the probe printed:\n"
+                   + "\n".join(new[:40]))
+    if len(xs) < 60 or any(b < a for a, b in zip(xs, xs[1:])):
+        raise Fail(f"{label}: the drag's motion is not a steady move to the right ({len(xs)} events): {xs[:20]}")
+    print(f"ok   {label}: a remote drag with 200 ms host gaps is one touch ({len(xs)} motion events)")
 
 
 def node_of(p, name):
@@ -180,6 +218,8 @@ def run_set(p, infile, label, ev, modes, early, replug):
             print(f"ok   {label}: desktop at {size[0]}x{size[1]} logical after mode {mode} {scale}")
         tag = f"{label}, {mode} scale {scale}"
         positions(p, infile, size, tag, rtap, ev, "remote touchscreen")
+        if not i:
+            drag(p, infile, tag, ev)
         positions(p, infile, size, tag, lambda fx, fy: tc.tap(0, fx, fy, 30), ev, "virtio touchscreen")
         mouse(p, infile, size, tag, ev)
     if replug:  # a plug after the mode change

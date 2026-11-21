@@ -3,6 +3,7 @@
 # Remote screen check, run in the guest as root:
 #   remote-probe.py find           one JSON line for each "Tuxedo Remote ..." evdev node
 #   remote-probe.py read NODE SEC  the node's events for SEC seconds, one "type code value" line each, "SYN" ends a frame
+#   remote-probe.py read NODE SEC t  the same, and "SYN MS" gives the frame's time in ms (guest monotonic clock)
 import fcntl, glob, json, os, select, struct, sys, time
 
 def ioc(nr, size): return (2 << 30) | (size << 16) | (ord("E") << 8) | nr
@@ -34,8 +35,9 @@ def find():
                           "key": bits(fd, 0x21, 0x300), "abs": axes}))
         os.close(fd)
 
-def read(node, sec):
+def read(node, sec, stamp=False):
     fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
+    if stamp: fcntl.ioctl(fd, 0x400445a0, struct.pack("i", time.CLOCK_MONOTONIC))  # EVIOCSCLOCKID: the wall clock can step
     end, buf = time.monotonic() + sec, b""
     while time.monotonic() < end:
         if not select.select([fd], [], [], 0.1)[0]:
@@ -43,9 +45,10 @@ def read(node, sec):
         try: buf += os.read(fd, 4096)
         except BlockingIOError: continue
         while len(buf) >= 24:
-            _, _, t, c, v = struct.unpack("<qqHHi", buf[:24]); buf = buf[24:]
-            print("SYN" if (t, c) == (0, 0) else f"{t} {c} {v}")
+            sec_, usec, t, c, v = struct.unpack("<qqHHi", buf[:24]); buf = buf[24:]
+            if (t, c) == (0, 0): print(f"SYN {sec_ * 1000 + usec // 1000}" if stamp else "SYN")
+            else: print(f"{t} {c} {v}")
     sys.stdout.flush()
 
 if sys.argv[1] == "find": find()
-else: read(sys.argv[2], float(sys.argv[3]))
+else: read(sys.argv[2], float(sys.argv[3]), len(sys.argv) > 4)
