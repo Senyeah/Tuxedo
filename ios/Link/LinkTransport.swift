@@ -10,13 +10,20 @@ struct LinkPSK: Equatable {
 }
 
 /// Peer-to-peer (AWDL) use. UserDefaults `link.p2p`: auto (default), on, off.
-/// auto: infrastructure first, peer-to-peer only after a delay with nothing found (see LinkDiscoveryPolicy).
-/// on: always peer-to-peer. off: never.
+/// auto: peer-to-peer only when this device has no infrastructure Wi-Fi (see LinkDiscoveryPolicy).
+/// on: infrastructure and peer-to-peer, always. off: never. The "Direct link" switch writes on or auto.
 enum LinkP2PMode: String {
     case auto, on, off
 
+    static let defaultsKey = "link.p2p"
+
     static var current: LinkP2PMode {
-        UserDefaults.standard.string(forKey: "link.p2p").flatMap(LinkP2PMode.init(rawValue:)) ?? .auto
+        UserDefaults.standard.string(forKey: defaultsKey).flatMap(LinkP2PMode.init(rawValue:)) ?? .auto
+    }
+
+    static var directLink: Bool {
+        get { current == .on }
+        set { UserDefaults.standard.set(newValue ? "on" : "auto", forKey: defaultsKey) }
     }
 }
 
