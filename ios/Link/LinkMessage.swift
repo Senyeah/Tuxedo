@@ -30,8 +30,15 @@ enum LinkMessage: Equatable {
     case audio(Data)
     case state(LinkState)
 
+    // iPad to phone
+    /// The iPad handled the video frame with this pts (it enqueued or dropped it). Covers every earlier frame too.
+    case videoAck(ptsNanos: UInt64)
+
     // Both
+    /// The top bit marks a reply (`pingReplyBit`). A ping without it is echoed with the bit set. The low 31 bits are the counter.
     case ping(UInt32)
+
+    static let pingReplyBit: UInt32 = 0x8000_0000
 
     var isVideoFrame: Bool {
         if case .videoFrame = self { return true }

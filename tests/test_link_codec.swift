@@ -22,6 +22,7 @@ struct LinkCodecTests {
         .audioFormat(rate: 48000, channels: 2),
         .audio(Data([0, 1, 0xFF, 0x80])), .audio(Data()),
         .state(.running), .state(.paused), .state(.hidden), .state(.stopped),
+        .videoAck(ptsNanos: 0), .videoAck(ptsNanos: UInt64.max - 1),
         .ping(0xDEADBEEF),
     ]
 
@@ -47,6 +48,8 @@ struct LinkCodecTests {
         for m in samples { check(try decodeAll(LinkCodec.encode(m)) == [m], "round trip \(m)") }
         check(LinkCodec.encode(.touch(slot: 3, phase: 1, x: 0x0102, y: 0x0304)) == Data([2, 0, 0, 0, 6, 3, 1, 1, 2, 3, 4]), "touch layout")
         check(LinkCodec.encode(.ping(1)) == Data([32, 0, 0, 0, 4, 0, 0, 0, 1]), "ping layout")
+        check(LinkCodec.encode(.videoAck(ptsNanos: 0x0102)) == Data([21, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 1, 2]), "videoAck layout")
+        check(throwsError(raw(21, [0, 0, 0])), "short videoAck")
 
         // Split at every byte, and byte by byte.
         let all = samples.reduce(Data()) { $0 + LinkCodec.encode($1) }
@@ -155,5 +158,15 @@ struct LinkCodecTests {
         check(many.isEmpty && many.needsKeyframe, "burst: delta frames after the first drop are all discarded")
         many.push(frame(1000, key: true))
         check(many.count == 1 && !many.needsKeyframe, "burst ends with a key frame")
+
+        // Drops are counted, and the waiting frame is known. A discarded delta asks for a key frame again.
+        var d = FrameQueue()
+        check(d.droppedVideo == 0 && d.waitingVideoPts == nil, "nothing waits")
+        d.push(frame(1, key: true))
+        check(d.waitingVideoPts == 1 && d.droppedVideo == 0, "one waits")
+        d.push(frame(2, key: false))
+        check(d.waitingVideoPts == nil && d.droppedVideo == 2 && d.takeNeedsKeyframe(), "the old frame is dropped, and the delta that broke the chain with it")
+        d.push(frame(3, key: false))
+        check(d.waitingVideoPts == nil && d.droppedVideo == 3 && d.needsKeyframe, "a delta after the break is discarded and asks for a key frame again")
     }
 }

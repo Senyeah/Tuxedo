@@ -78,11 +78,19 @@ struct LinkTransportTests {
             check(strip(atServer.with { $0 }).prefix(messages.count - 1) == strip(messages)[...], "server got them in order")
             check(strip(atClient.with { $0 }).prefix(messages.count - 1) == strip(messages)[...], "client got them in order")
             check(atServer.with { $0.contains(.ping(77)) } && atClient.with { $0.contains(.ping(77)) }, "ping arrived")
+            // A ping without the reply bit is echoed with it set, to the sender.
+            let echo = LinkMessage.ping(77 | LinkMessage.pingReplyBit)
+            check(wait(5) { atServer.with { $0.contains(echo) } && atClient.with { $0.contains(echo) } }, "ping 77 was echoed with the reply bit")
+            // The timers' pings give a round trip on both ends.
+            check(wait(6) { client.statsSnapshot().rtt.count > 0 && server.with { $0!.statsSnapshot().rtt.count > 0 } }, "both ends measure a round trip")
+            let rtt = client.statsSnapshot().rtt
+            check(rtt.max > 0 && rtt.max < 1, "loopback round trip is under a second: \(rtt.text)")
 
             // A burst of delta frames: after the first drop the rest are discarded, a key frame is asked for, and the key frame arrives.
             let before = atClient.with { $0.filter { $0.isVideoFrame }.count }
             for i in 0..<200 { server.with { $0!.send(.videoFrame(ptsNanos: UInt64(i), keyframe: false, data: Data(repeating: 1, count: 50_000))) } }
-            check(server.with { $0!.takeNeedsKeyframe() }, "a drop asks for a key frame")
+            check(wait(5) { server.with { $0!.takeNeedsKeyframe() } }, "a drop asks for a key frame")
+            check(server.with { $0!.statsSnapshot().queueDrops } > 0, "the drops are counted")
             server.with { $0!.send(.videoFrame(ptsNanos: 999, keyframe: true, data: Data(repeating: 2, count: 50_000))) }
             check(wait(10) { atClient.with { $0.contains { if case .videoFrame(999, true, _) = $0 { return true }; return false } } }, "key frame arrived")
             let frames = atClient.with { $0.filter { $0.isVideoFrame }.count } - before - 1

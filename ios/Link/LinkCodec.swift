@@ -19,13 +19,13 @@ enum LinkCodec {
         static let hello: UInt8 = 1, touch: UInt8 = 2, touchFrame: UInt8 = 3, touchCancel: UInt8 = 4
         static let mouse: UInt8 = 5, key: UInt8 = 6, needKeyframe: UInt8 = 7
         static let videoFormat: UInt8 = 16, videoFrame: UInt8 = 17, audioFormat: UInt8 = 18, audio: UInt8 = 19
-        static let state: UInt8 = 20, ping: UInt8 = 32
+        static let state: UInt8 = 20, videoAck: UInt8 = 21, ping: UInt8 = 32
     }
 
     static func isKnown(_ type: UInt8) -> Bool {
         switch type {
         case Kind.hello, Kind.touch, Kind.touchFrame, Kind.touchCancel, Kind.mouse, Kind.key, Kind.needKeyframe,
-             Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.ping: return true
+             Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.videoAck, Kind.ping: return true
         default: return false
         }
     }
@@ -66,6 +66,9 @@ enum LinkCodec {
         case let .state(s):
             type = Kind.state
             p.put(s.rawValue)
+        case let .videoAck(pts):
+            type = Kind.videoAck
+            p.put(pts)
         case let .ping(n):
             type = Kind.ping
             p.put(n)
@@ -122,6 +125,9 @@ enum LinkCodec {
             try size(1)
             guard let s = LinkState(rawValue: r.u8()) else { throw LinkCodecError.badValue(type: type) }
             return .state(s)
+        case Kind.videoAck:
+            try size(8)
+            return .videoAck(ptsNanos: r.u64())
         case Kind.ping:
             try size(4)
             return .ping(r.u32())
