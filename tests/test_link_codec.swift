@@ -111,40 +111,49 @@ struct LinkCodecTests {
         check(q.pop() == .state(.running) && q.pop() == .ping(1) && q.pop() == .audio(Data([1])) && q.pop() == .touchFrame, "order")
         check(!q.needsKeyframe, "no drop, no flag")
 
-        // One frame waits at most.
+        // One frame waits at most. A drop breaks the chain: the replacing delta frame is discarded too.
         q.push(frame(1, key: false))
         check(!q.needsKeyframe, "one frame is no drop")
         q.push(frame(2, key: false))
-        check(q.count == 1 && q.needsKeyframe, "second frame replaces first")
-        check(q.pop() == frame(2, key: false), "the new frame stays")
+        check(q.isEmpty && q.needsKeyframe, "delta replaces delta: both gone, key frame needed")
         check(q.takeNeedsKeyframe() && !q.needsKeyframe && !q.takeNeedsKeyframe(), "take clears")
 
-        // A waiting key frame replaced by a delta frame leaves the flag set.
-        q.push(frame(3, key: true)); q.push(frame(4, key: false))
-        check(q.needsKeyframe && q.pop() == frame(4, key: false), "key replaced by delta")
+        // Delta frames stay discarded after the flag is taken, until a key frame is pushed.
+        q.push(frame(3, key: false)); q.push(frame(4, key: false))
+        check(q.isEmpty, "deltas discarded while the chain is broken")
+        q.push(frame(5, key: true))
+        check(q.count == 1 && !q.needsKeyframe, "key frame is queued and clears the flag")
+        q.push(frame(6, key: false))
+        check(q.needsKeyframe && q.isEmpty, "a delta that replaces a waiting key frame breaks the chain again")
+        q.push(frame(7, key: true))
+        check(q.pop() == frame(7, key: true) && !q.needsKeyframe, "key frame restores the chain")
+
+        // Once the key frame went out, the next delta frame is sent.
+        q.push(frame(8, key: false))
+        check(q.pop() == frame(8, key: false) && !q.needsKeyframe, "delta after a good key frame")
 
         // A key frame that replaces a frame fixes the chain.
+        q.push(frame(9, key: false)); q.push(frame(10, key: true))
+        check(!q.needsKeyframe && q.pop() == frame(10, key: true), "key replaces delta")
+
+        // A key frame that replaces a key frame keeps the chain.
+        q.push(frame(11, key: true)); q.push(frame(12, key: true))
+        check(!q.needsKeyframe && q.pop() == frame(12, key: true), "key replaces key")
+
+        // The flag survives until the encoder takes it. Other messages keep their order around discarded frames.
+        q.push(frame(13, key: false)); q.push(frame(14, key: false)); q.push(.ping(2)); q.push(frame(15, key: false)); q.push(.ping(3))
+        check(q.pop() == .ping(2) && q.pop() == .ping(3) && q.pop() == nil && q.needsKeyframe, "pings pass, deltas are gone")
         _ = q.takeNeedsKeyframe()
-        q.push(frame(5, key: false)); q.push(frame(6, key: true))
-        check(!q.needsKeyframe && q.pop() == frame(6, key: true), "key replaces delta")
-
-        // The flag survives more pushes until the encoder takes it.
-        q.push(frame(7, key: false)); q.push(frame(8, key: false)); q.push(frame(9, key: true)); q.push(frame(10, key: true))
-        _ = q.pop()
-        check(!q.needsKeyframe, "last drop was key to key") // chain is intact
-        q.push(frame(11, key: false)); q.push(frame(12, key: false)); q.push(.ping(2))
-        check(q.needsKeyframe, "flag set")
-
-        // Other messages around the frame keep their order, and the frame keeps its place after the older ones.
-        _ = q.takeNeedsKeyframe(); _ = q.pop(); _ = q.pop()
-        q.push(.state(.paused)); q.push(frame(13, key: true)); q.push(.ping(3)); q.push(frame(14, key: false)); q.push(.ping(4))
-        check(q.pop() == .state(.paused) && q.pop() == .ping(3) && q.pop() == frame(14, key: false) && q.pop() == .ping(4) && q.pop() == nil,
+        q.push(.state(.paused)); q.push(frame(16, key: true)); q.push(.ping(4)); q.push(frame(17, key: true)); q.push(.ping(5))
+        check(q.pop() == .state(.paused) && q.pop() == .ping(4) && q.pop() == frame(17, key: true) && q.pop() == .ping(5) && q.pop() == nil,
               "mixed order")
-        check(q.needsKeyframe, "mixed drop flagged")
+        check(!q.needsKeyframe, "key to key is no drop")
 
         // Many frames: still one waits.
         var many = FrameQueue()
         for i in 0..<1000 { many.push(frame(UInt64(i), key: i == 0)) }
-        check(many.count == 1 && many.needsKeyframe, "burst")
+        check(many.isEmpty && many.needsKeyframe, "burst: delta frames after the first drop are all discarded")
+        many.push(frame(1000, key: true))
+        check(many.count == 1 && !many.needsKeyframe, "burst ends with a key frame")
     }
 }

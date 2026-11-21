@@ -3,20 +3,33 @@ import Foundation
 import Network
 import Security
 
+/// One pre-shared key and the identity that selects it.
+struct LinkPSK: Equatable {
+    let identity: String
+    let key: Data
+}
+
 enum LinkParameters {
     static let serviceType = "_tuxedo-screen._tcp"
 
     /// psk nil: plain TCP, for pairing only. With a psk: TLS 1.2 with that pre-shared key.
     static func make(psk: Data?, identity: String?) -> NWParameters {
+        make(psks: psk.map { [LinkPSK(identity: identity ?? "tuxedo", key: $0)] } ?? [])
+    }
+
+    /// Empty: plain TCP. Else TLS 1.2 with each key added. A listener accepts any of them.
+    static func make(psks: [LinkPSK]) -> NWParameters {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         let params: NWParameters
-        if let psk {
+        if !psks.isEmpty {
             let tls = NWProtocolTLS.Options()
             let sec = tls.securityProtocolOptions
-            let key = psk.withUnsafeBytes { DispatchData(bytes: $0) }
-            let id = Data((identity ?? "tuxedo").utf8).withUnsafeBytes { DispatchData(bytes: $0) }
-            sec_protocol_options_add_pre_shared_key(sec, key as __DispatchData, id as __DispatchData)
+            for p in psks {
+                let key = p.key.withUnsafeBytes { DispatchData(bytes: $0) }
+                let id = Data(p.identity.utf8).withUnsafeBytes { DispatchData(bytes: $0) }
+                sec_protocol_options_add_pre_shared_key(sec, key as __DispatchData, id as __DispatchData)
+            }
             sec_protocol_options_append_tls_ciphersuite(sec, tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
             sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
             sec_protocol_options_set_max_tls_protocol_version(sec, .TLSv12)
@@ -40,6 +53,8 @@ struct LinkEndpoint: Equatable {
     let deviceID: String
     let name: String
     let mode: LinkMode
+    /// TXT `for`: the screen a link listener serves. Nil in pairing mode.
+    let forScreenID: String?
     let endpoint: NWEndpoint
 }
 
@@ -193,14 +208,17 @@ final class LinkListener {
     private let mode: LinkMode
     private let psk: Data?
     private let identity: String?
+    /// The screen this listener serves, advertised as TXT `for`. Nil in pairing mode.
+    let forScreenID: String?
     private var listener: NWListener?
 
-    init(deviceID: String, name: String, mode: LinkMode, psk: Data?, identity: String?) {
+    init(deviceID: String, name: String, mode: LinkMode, psk: Data?, identity: String?, forScreenID: String? = nil) {
         self.deviceID = deviceID
         self.name = name
         self.mode = mode
         self.psk = psk
         self.identity = identity
+        self.forScreenID = forScreenID
     }
 
     /// advertise false and a fixed port are for tests.
@@ -210,6 +228,7 @@ final class LinkListener {
             var txt = NWTXTRecord()
             txt["id"] = deviceID
             txt["mode"] = mode.rawValue
+            if let forScreenID { txt["for"] = forScreenID }
             l.service = NWListener.Service(name: name, type: LinkParameters.serviceType, txtRecord: txt)
         }
         l.newConnectionHandler = { [weak self] c in
@@ -269,6 +288,6 @@ final class LinkBrowser {
     private static func endpoint(_ r: NWBrowser.Result) -> LinkEndpoint? {
         guard case let .service(name, _, _, _) = r.endpoint, case let .bonjour(txt) = r.metadata,
               let id = txt["id"], let m = txt["mode"], let mode = LinkMode(rawValue: m) else { return nil }
-        return LinkEndpoint(deviceID: id, name: name, mode: mode, endpoint: r.endpoint)
+        return LinkEndpoint(deviceID: id, name: name, mode: mode, forScreenID: txt["for"], endpoint: r.endpoint)
     }
 }

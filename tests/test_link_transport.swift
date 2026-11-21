@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 import Network
+import Security
 
 @main
 struct LinkTransportTests {
@@ -78,12 +79,16 @@ struct LinkTransportTests {
             check(strip(atClient.with { $0 }).prefix(messages.count - 1) == strip(messages)[...], "client got them in order")
             check(atServer.with { $0.contains(.ping(77)) } && atClient.with { $0.contains(.ping(77)) }, "ping arrived")
 
-            // A burst of frames: not all need to arrive, the last one must, and a key frame is asked for.
+            // A burst of delta frames: after the first drop the rest are discarded, a key frame is asked for, and the key frame arrives.
+            let before = atClient.with { $0.filter { $0.isVideoFrame }.count }
             for i in 0..<200 { server.with { $0!.send(.videoFrame(ptsNanos: UInt64(i), keyframe: false, data: Data(repeating: 1, count: 50_000))) } }
-            check(wait(10) { atClient.with { $0.contains { if case .videoFrame(199, _, _) = $0 { return true }; return false } } }, "last frame arrived")
-            let frames = atClient.with { $0.filter { $0.isVideoFrame }.count } - 1
-            check(frames <= 200, "frames counted")
-            print("burst: \(frames) of 200 frames delivered, needs key frame: \(server.with { $0!.takeNeedsKeyframe() })")
+            check(server.with { $0!.takeNeedsKeyframe() }, "a drop asks for a key frame")
+            server.with { $0!.send(.videoFrame(ptsNanos: 999, keyframe: true, data: Data(repeating: 2, count: 50_000))) }
+            check(wait(10) { atClient.with { $0.contains { if case .videoFrame(999, true, _) = $0 { return true }; return false } } }, "key frame arrived")
+            let frames = atClient.with { $0.filter { $0.isVideoFrame }.count } - before - 1
+            check(frames < 200, "frames after the first drop are discarded")
+            check(!atClient.with { $0.contains { if case .videoFrame(199, _, _) = $0 { return true }; return false } }, "last delta frame did not arrive")
+            print("burst: \(frames) of 200 delta frames delivered, then the key frame")
 
             // Close from one side is seen on the other.
             let serverClosed = Box(false)
@@ -126,6 +131,61 @@ struct LinkTransportTests {
             check(wait(5) { got.with { $0.contains(.touchFrame) } }, "plain message")
             client.close()
             listener.stop()
+        }
+
+        // Several PSKs on one listener: the handshake picks the right key, but the server cannot name the peer.
+        do {
+            let keyA = Data((0..<32).map { UInt8($0) }), keyB = Data((0..<32).map { UInt8($0 &+ 100) })
+            let l = try! NWListener(using: LinkParameters.make(psks: [LinkPSK(identity: "screen-A", key: keyA), LinkPSK(identity: "screen-B", key: keyB)]), on: .any)
+            let kept = Box<[NWConnection]>([])
+            let seen = Box<[[String]]>([]) // what sec_protocol_metadata reports at each server end
+            let port = Box<NWEndpoint.Port?>(nil)
+            l.newConnectionHandler = { c in
+                kept.with { $0.append(c) }
+                c.stateUpdateHandler = { s in
+                    guard case .ready = s, let m = c.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else { return }
+                    var ids: [String] = []
+                    sec_protocol_metadata_access_pre_shared_keys(m.securityProtocolMetadata) { _, id in
+                        ids.append(String(decoding: Data(id as AnyObject as! DispatchData), as: UTF8.self))
+                    }
+                    seen.with { $0.append(ids) }
+                }
+                c.start(queue: .global())
+            }
+            l.stateUpdateHandler = { s in if case .ready = s { port.with { $0 = l.port } } }
+            l.start(queue: .global())
+            check(wait(5) { port.with { $0 != nil } }, "multi listener ready")
+            let ep = NWEndpoint.hostPort(host: "127.0.0.1", port: port.with { $0! })
+            func dial(_ id: String, _ key: Data) -> (LinkConnection, Box<[LinkConnectionState]>) {
+                let c = LinkConnection(endpoint: ep, parameters: LinkParameters.make(psk: key, identity: id))
+                let st = Box<[LinkConnectionState]>([])
+                c.onState = { s in st.with { $0.append(s) } }
+                c.start()
+                return (c, st)
+            }
+            func isClosed(_ st: Box<[LinkConnectionState]>) -> Bool { st.with { $0.contains { if case .closed = $0 { return true }; return false } } }
+            let (a, sa) = dial("screen-A", keyA)
+            let (b, sb) = dial("screen-B", keyB)
+            check(wait(5) { sa.with { $0.contains(.ready) } && sb.with { $0.contains(.ready) } }, "both peers connect")
+            check(wait(5) { seen.with { $0.count } == 2 }, "both server ends ready")
+            check(seen.with { $0.allSatisfy { Set($0) == ["screen-A", "screen-B"] } }, "server metadata lists every key, not the one used")
+            let (c, sc) = dial("screen-C", keyA)
+            check(wait(10) { isClosed(sc) } && !sc.with { $0.contains(.ready) }, "unknown identity fails")
+            let (d, sd) = dial("screen-A", keyB)
+            check(wait(10) { isClosed(sd) } && !sd.with { $0.contains(.ready) }, "wrong key for an identity fails")
+            for x in [a, b, c, d] { x.close() }
+            l.cancel()
+        }
+
+        // One listener per peer: the listener that accepted names the peer. A key for another listener fails.
+        do {
+            let keyA = Data((0..<32).map { UInt8($0) }), keyB = Data((0..<32).map { UInt8($0 &+ 100) })
+            let (lisA, srvA, cliA, stA) = connect(serverPSK: keyA, clientPSK: keyA, expectReady: true)
+            check(wait(5) { stA.with { $0.contains(.ready) } && srvA.with { $0 != nil } }, "peer A on its own listener")
+            let (lisB, _, cliB, stB) = connect(serverPSK: keyB, clientPSK: keyA, expectReady: false)
+            check(wait(10) { stB.with { $0.contains { if case .closed = $0 { return true }; return false } } }, "A's key on B's listener fails")
+            check(!stB.with { $0.contains(.ready) }, "never ready")
+            cliA.close(); cliB.close(); lisA.stop(); lisB.stop()
         }
 
         // Missed pings close the link: a peer that stays silent.
