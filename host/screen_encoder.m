@@ -120,7 +120,9 @@ static void apply_bitrate(HvScreenEncoder *e) {
 static OSStatus make_session(HvScreenEncoder *e, uint32_t w, uint32_t h) {
     for (;;) {
         CFMutableDictionaryRef spec = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        if (e->want_hw) CFDictionarySetValue(spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
+        if (e->want_hw) { /* before iOS 17.4 the encoder is hardware anyway */
+            if (@available(macOS 10.9, iOS 17.4, *)) CFDictionarySetValue(spec, kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder, kCFBooleanTrue);
+        }
         if (e->want_ll) CFDictionarySetValue(spec, kVTVideoEncoderSpecification_EnableLowLatencyRateControl, kCFBooleanTrue);
         VTCompressionSessionRef s = NULL;
         OSStatus st = VTCompressionSessionCreate(NULL, (int32_t)w, (int32_t)h, kCMVideoCodecType_HEVC, spec, NULL, NULL, output, e, &s);
@@ -128,8 +130,9 @@ static OSStatus make_session(HvScreenEncoder *e, uint32_t w, uint32_t h) {
         if (st == noErr && s) {
             e->sess = s, e->w = w, e->h = h, e->ll = e->want_ll;
             CFBooleanRef using = NULL;
-            OSStatus hs = VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &using);
-            e->hw = hs == noErr && using ? CFBooleanGetValue(using) : e->want_hw; /* no answer: the session was made with hardware required */
+            OSStatus hs = -1;
+            if (@available(macOS 10.9, iOS 17.4, *)) hs = VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &using);
+            e->hw = hs == noErr && using ? CFBooleanGetValue(using) : e->want_hw; /* no answer: asked for hardware, so taken as hardware */
             if (using) CFRelease(using);
             VTSessionSetProperty(s, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
             VTSessionSetProperty(s, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
