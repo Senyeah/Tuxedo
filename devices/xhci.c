@@ -25,7 +25,7 @@ enum {
     TRB_TRANSFER_EVENT = 32, TRB_CMD_COMPLETION = 33, TRB_PORT_STATUS = 34,
 };
 /* Completion codes. */
-enum { CC_SUCCESS = 1, CC_TRB_ERROR = 5, CC_STALL = 6, CC_SLOTS_FULL = 9, CC_SLOT_NOT_ENABLED = 11, CC_SHORT_PACKET = 13, CC_CONTEXT_STATE = 19 };
+enum { CC_SUCCESS = 1, CC_TRB_ERROR = 5, CC_STALL = 6, CC_SLOTS_FULL = 9, CC_SLOT_NOT_ENABLED = 11, CC_TRANSACTION_ERROR = 4, CC_SHORT_PACKET = 13, CC_CONTEXT_STATE = 19 };
 
 /* PORTSC bits. */
 #define PORT_CCS (1u << 0)
@@ -127,6 +127,86 @@ static const uint8_t tp_config_desc[34] = {
 
 static const char *const tp_strings[] = {NULL, "Apple Inc.", "Magic Trackpad 2", "TuxVM"};
 
+/* Port 3: the remote touchscreen. A Windows 8 style digitizer (Touch Screen, 10 contacts):
+   the Win 8 certification blob (feature 0xc5) makes hid-generic hand it to hid-multitouch
+   for any vendor and product. Input report 1: per contact tip, contact ID, X, Y; then scan
+   time and contact count. Feature 2: contact count maximum. Vendor 0x1209 (pid.codes), the
+   test product ID. No manufacturer string, so the guest names it by the product alone. */
+
+#define RT_FINGER \
+    0x09, 0x22, 0xa1, 0x02,                                                     /* finger, logical collection */ \
+    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,     /* tip switch */ \
+    0x75, 0x07, 0x81, 0x03,                                                     /* 7 bits padding */ \
+    0x09, 0x51, 0x75, 0x08, 0x26, 0xff, 0x00, 0x81, 0x02,                       /* contact ID */ \
+    0x05, 0x01, 0x09, 0x30, 0x75, 0x10, 0x26, 0xff, 0x7f, 0x81, 0x02,           /* X, 0..32767 */ \
+    0x09, 0x31, 0x81, 0x02,                                                     /* Y */ \
+    0x05, 0x0d, 0xc0
+
+static const uint8_t rt_report_desc[] = {
+    0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01,                                         /* digitizer, touch screen, application */
+    0x85, 0x01,                                                                 /* report ID 1 */
+    RT_FINGER, RT_FINGER, RT_FINGER, RT_FINGER, RT_FINGER, RT_FINGER, RT_FINGER, RT_FINGER, RT_FINGER, RT_FINGER,
+    0x55, 0x0c, 0x66, 0x01, 0x10, 0x47, 0xff, 0xff, 0x00, 0x00,                 /* 100 us units */
+    0x27, 0xff, 0xff, 0x00, 0x00, 0x75, 0x10, 0x95, 0x01, 0x09, 0x56, 0x81, 0x02, /* scan time */
+    0x45, 0x00, 0x65, 0x00, 0x55, 0x00,
+    0x15, 0x00, 0x25, 0x7f, 0x75, 0x08, 0x09, 0x54, 0x81, 0x02,                 /* contact count */
+    0x85, 0x02, 0x25, 0x0a, 0x09, 0x55, 0xb1, 0x02,                             /* feature 2: contact count maximum */
+    0x06, 0x00, 0xff, 0x09, 0xc5, 0x85, 0x03, 0x26, 0xff, 0x00, 0x96, 0x00, 0x01, 0xb1, 0x02, /* feature 3: Win 8 blob, 256 bytes */
+    0xc0,
+};
+
+static const uint8_t rt_device_desc[18] = {
+    18, 1, 0x00, 0x02, 0, 0, 0, 64,
+    0x09, 0x12, 0x01, 0x00,         /* vendor 0x1209, product 0x0001 */
+    0x00, 0x01, 0, 1, 0, 1,         /* bcdDevice 1.00, product string only, one configuration */
+};
+
+static const uint8_t rt_config_desc[34] = {
+    9, 2, 34, 0, 1, 1, 0, 0xa0, 50,
+    9, 4, 0, 0, 1, 3, 0, 0, 0,                                  /* interface 0: HID, no boot protocol */
+    9, 0x21, 0x11, 0x01, 0, 1, 0x22, sizeof rt_report_desc & 0xff, sizeof rt_report_desc >> 8,
+    7, 5, 0x81, 3, HV_RT_REPORT_LEN, 0, 2,                      /* EP1 IN, interrupt, 64 bytes, every 2 ms */
+};
+
+static const char *const rt_strings[] = {NULL, "Tuxedo Remote Touchscreen", "1", "1"};
+
+/* Port 4: the remote mouse. Report 1: five buttons, X and Y 16 bit relative, wheel and AC
+   Pan 8 bit. Feature 2: a resolution multiplier for each of the two (1 bit of value in 2).
+   Set to 1 they read 120 times finer, which Linux turns into REL_*WHEEL_HI_RES. */
+
+static const uint8_t rm_report_desc[] = {
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,                                         /* mouse, application */
+    0x85, 0x01, 0x09, 0x01, 0xa1, 0x00,                                         /* report ID 1, pointer, physical */
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, /* 5 buttons */
+    0x75, 0x03, 0x95, 0x01, 0x81, 0x03,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, /* X, Y */
+    0xa1, 0x02,                                                                 /* wheel, logical */
+    0x85, 0x02, 0x09, 0x48, 0x15, 0x00, 0x25, 0x01, 0x35, 0x01, 0x45, 0x78, 0x75, 0x02, 0x95, 0x01, 0xb1, 0x02, /* multiplier 1..120 */
+    0x85, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x35, 0x00, 0x45, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0xc0,
+    0xa1, 0x02,                                                                 /* pan, logical */
+    0x85, 0x02, 0x09, 0x48, 0x15, 0x00, 0x25, 0x01, 0x35, 0x01, 0x45, 0x78, 0x75, 0x02, 0x95, 0x01, 0xb1, 0x02,
+    0x35, 0x00, 0x45, 0x00, 0x75, 0x04, 0xb1, 0x03,                             /* pad the feature to a byte */
+    0x85, 0x01, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0xc0,
+    0xc0, 0xc0,
+};
+
+static const uint8_t rm_device_desc[18] = {
+    18, 1, 0x00, 0x02, 0, 0, 0, 64,
+    0x09, 0x12, 0x01, 0x00,
+    0x00, 0x01, 0, 1, 0, 1,
+};
+
+static const uint8_t rm_config_desc[34] = {
+    9, 2, 34, 0, 1, 1, 0, 0xa0, 50,
+    9, 4, 0, 0, 1, 3, 0, 0, 0,
+    9, 0x21, 0x11, 0x01, 0, 1, 0x22, sizeof rm_report_desc & 0xff, sizeof rm_report_desc >> 8,
+    7, 5, 0x81, 3, HV_RM_REPORT_LEN, 0, 2,                      /* EP1 IN, interrupt, 8 bytes, every 2 ms */
+};
+
+static const char *const rm_strings[] = {NULL, "Tuxedo Remote Mouse", "1", "1"};
+
 struct HvXhciDev {
     const char *const *strings;
     const uint8_t *device_desc;
@@ -137,6 +217,8 @@ struct HvXhciDev {
 static const struct HvXhciDev devs[HV_XHCI_DEVICES] = {
     {kbd_strings, kbd_device_desc, kbd_config_desc, kbd_report_desc, sizeof kbd_report_desc},
     {tp_strings, tp_device_desc, tp_config_desc, tp_report_desc, sizeof tp_report_desc},
+    {rt_strings, rt_device_desc, rt_config_desc, rt_report_desc, sizeof rt_report_desc},
+    {rm_strings, rm_device_desc, rm_config_desc, rm_report_desc, sizeof rm_report_desc},
 };
 
 static int xlog(void) {
@@ -256,6 +338,8 @@ static void set_ep_state(HvXhci *x, int slot, int dci, uint32_t state) {
 /* ---- endpoint 0: the devices' control requests ---- */
 
 static int tp_build_report(HvXhci *x, uint8_t *out);
+static void refresh_ready(HvXhci *x, int d);
+static void remote_clear(HvXhci *x, int d);
 
 /* The Magic Trackpad 2's surface, in 0.01 mm (160.0 x 114.9 mm). The guest's driver
    reads it out of the sensor-surface register to scale touches into millimetres. */
@@ -334,7 +418,7 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
     }
     const uint8_t *src = NULL;
     int len = 0;
-    uint8_t tmp[HV_TP_REPORT_LEN + 8];
+    uint8_t tmp[320]; /* holds the 257-byte Win 8 blob */
     if (type == 0x80 && req == 6) { /* GET_DESCRIPTOR (device) */
         uint8_t dt = value >> 8, idx = value & 0xff;
         if (dt == 1) src = d->device_desc, len = 18;
@@ -368,13 +452,30 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
         src = tmp, len = 1;
     } else if (type == 0x00 && req == 9) { /* SET_CONFIGURATION */
         x->slots[slot].configured = value & 0xff;
+        refresh_ready(x, x->slots[slot].dev);
         return 0;
     } else if (type == 0x81 && req == 10) { /* GET_INTERFACE */
         tmp[0] = 0;
         src = tmp, len = 1;
     } else if (type == 0xa1 && req == 1) { /* GET_REPORT: wValue is (type << 8) | report ID */
         if (x->slots[slot].dev == 0) src = x->state, len = 8;
-        else {
+        else if (x->slots[slot].dev >= HV_XHCI_FIRST_REMOTE) {
+            int rtype = value >> 8, rid = value & 0xff, rt = x->slots[slot].dev == 2;
+            memset(tmp, 0, sizeof tmp);
+            tmp[0] = (uint8_t)rid;
+            if (rtype == 3 && rid == 2) { /* feature 2: contact maximum, or the two multipliers */
+                if (rt) tmp[1] = HV_RT_CONTACTS, len = 2;
+                else {
+                    pthread_mutex_lock(&x->mu);
+                    tmp[1] = (uint8_t)(x->rm_mult[0] | x->rm_mult[1] << 2);
+                    pthread_mutex_unlock(&x->mu);
+                    len = 2;
+                }
+            } else if (rtype == 3 && rid == 3 && rt) len = 257; /* the blob: zeros */
+            else if (rtype == 1 && rid == 1) len = rt ? HV_RT_REPORT_LEN : HV_RM_REPORT_LEN; /* input: idle */
+            else return -1;
+            src = tmp;
+        } else {
             int rtype = value >> 8, rid = value & 0xff;
             if (rtype == 3) { /* feature: the sensor-configuration registers */
                 if (rid == 0x01) { /* the header for the register just selected */
@@ -433,7 +534,7 @@ static void run_ep0(HvXhci *x, int slot) {
     HvXhciRing *r = &x->slots[slot].ep[1];
     uint32_t trb[4];
     uint64_t at;
-    uint8_t setup[8], reply[256];
+    uint8_t setup[8], reply[2048]; /* a report descriptor is up to ~1 KB */
     int reply_len = 0, stalled = 0;
     while (ring_peek(x, r, trb, &at)) {
         int type = (trb[3] >> 10) & 0x3f;
@@ -464,6 +565,16 @@ static void run_ep0(HvXhci *x, int slot) {
                 if (n) wr(x, buf, reply, n);
             } else {
                 n = want; /* SET_REPORT and friends: take the data and ignore it */
+                if (x->slots[slot].dev == 3 && want >= 2) {
+                    uint8_t data[2];
+                    rd(x, buf, data, 2);
+                    if (data[0] == 2) { /* feature 2: the resolution multipliers */
+                        pthread_mutex_lock(&x->mu);
+                        x->rm_mult[0] = data[1] & 1;
+                        x->rm_mult[1] = (data[1] >> 2) & 1;
+                        pthread_mutex_unlock(&x->mu);
+                    }
+                }
                 if (x->slots[slot].dev == 1 && want >= 2) {
                     uint8_t data[2];
                     rd(x, buf, data, 2); /* the data lives in guest memory, at the TRB's pointer */
@@ -525,6 +636,20 @@ static void run_ep_in(HvXhci *x, int slot) {
             x->delivered++;
             transfer_event(x, at, n < want ? CC_SHORT_PACKET : CC_SUCCESS, want - n, slot, dci);
         }
+    } else if (s->dev >= HV_XHCI_FIRST_REMOTE) {
+        struct HvRemoteQ *q = &x->rq[s->dev - HV_XHCI_FIRST_REMOTE];
+        while (x->dev_ready[s->dev] && q->head != q->tail && ring_peek(x, r, trb, &at)) {
+            int type = (trb[3] >> 10) & 0x3f;
+            ring_advance(r);
+            if (type != TRB_NORMAL) continue;
+            uint64_t buf = (uint64_t)trb[1] << 32 | trb[0];
+            uint32_t want = trb[2] & 0x1ffff;
+            uint32_t len = q->len[q->head % HV_REMOTE_REPORTS];
+            uint32_t n = want < len ? want : len;
+            wr(x, buf, q->rep[q->head % HV_REMOTE_REPORTS], n);
+            q->head++;
+            transfer_event(x, at, n < want ? CC_SHORT_PACKET : CC_SUCCESS, want - n, slot, dci);
+        }
     } else {
         while (x->tp_rhead != x->tp_rtail && ring_peek(x, r, trb, &at)) {
             int type = (trb[3] >> 10) & 0x3f;
@@ -576,6 +701,7 @@ static int address_device(HvXhci *x, int slot, uint64_t input, int bsr) {
     int port = slot_ctx[6]; /* root hub port number, dword 1 bits 23:16 */
     int dev = port - 1;
     if (dev < 0 || dev >= HV_XHCI_DEVICES) return CC_TRB_ERROR;
+    if (!(x->portsc[dev] & PORT_CCS)) return CC_TRANSACTION_ERROR; /* unplugged since the guest looked */
     x->slots[slot].dev = dev;
     if (dev == 0) x->kbd_idle_ms = 0; /* a new address follows a bus reset */
     uint32_t dw3 = (uint32_t)(bsr ? 1 : 2) << 27 | (uint32_t)(bsr ? 0 : slot); /* default or addressed; address = slot */
@@ -657,9 +783,11 @@ static void run_commands(HvXhci *x) {
         }
         case TRB_DISABLE_SLOT:
             if (slot >= 1 && slot <= HV_XHCI_SLOTS) {
+                int d = x->slots[slot].dev;
                 x->slot_used[slot] = 0;
+                memset(&x->slots[slot], 0, sizeof x->slots[slot]); /* rings and config too: a new device may take the slot */
                 x->slots[slot].dev = -1;
-                memset(x->slots[slot].ep_running, 0, sizeof x->slots[slot].ep_running);
+                refresh_ready(x, d);
             }
             break;
         case TRB_ADDRESS_DEVICE:
@@ -704,6 +832,7 @@ static void run_commands(HvXhci *x) {
             uint32_t dw3 = (uint32_t)1 << 27; /* default state, address 0 */
             wr(x, out_ctx(x, slot) + 12, &dw3, 4);
             x->slots[slot].configured = 0;
+            refresh_ready(x, x->slots[slot].dev);
             break;
         }
         case TRB_NOOP_CMD:
@@ -720,11 +849,60 @@ static void run_commands(HvXhci *x) {
 /* ---- ports ---- */
 
 /* Port 1 is the full-speed keyboard; port 2 is the high-speed trackpad, as the real
-   Magic Trackpad 2 is. */
-static void port_connect(HvXhci *x) {
+   Magic Trackpad 2 is. Ports 3 and 4 (full speed) are hot-plug. */
+static uint32_t port_up(HvXhci *x, int p) {
+    return PORT_PP | PORT_CCS | PORT_CSC | (uint32_t)(p == 1 ? x->tp_speed : SPEED_FULL) << PORT_SPEED_SHIFT | 7u << PORT_PLS_SHIFT;
+}
+
+/* A port's state after a reset of the controller: the fixed devices, and a hot-plug one
+   if it was asked for. Takes mu. */
+static void port_reset(HvXhci *x) {
+    pthread_mutex_lock(&x->mu);
     for (int p = 0; p < HV_XHCI_PORTS; p++) {
-        x->portsc[p] = PORT_PP | PORT_CCS | PORT_CSC | (uint32_t)(p ? x->tp_speed : SPEED_FULL) << PORT_SPEED_SHIFT | 7u << PORT_PLS_SHIFT;
-        port_event(x, p);
+        x->plug_have[p] = p < HV_XHCI_FIRST_REMOTE || x->plug_want[p];
+        x->plug_seen[p] = x->plug_gen[p];
+        x->portsc[p] = x->plug_have[p] ? port_up(x, p) : PORT_PP;
+    }
+    pthread_mutex_unlock(&x->mu);
+}
+
+static void port_connect(HvXhci *x) {
+    for (int p = 0; p < HV_XHCI_PORTS; p++)
+        if (x->portsc[p] & PORT_CSC) port_event(x, p);
+}
+
+/* The guest's view of device d goes away: its slots forget it, so no doorbell or
+   queued report can reach a transfer the guest still has posted. */
+static void dev_detach(HvXhci *x, int d) {
+    for (int s = 1; s <= HV_XHCI_SLOTS; s++) {
+        if (x->slots[s].dev != d) continue;
+        x->slots[s].dev = -1;
+        x->slots[s].configured = 0;
+        memset(x->slots[s].ep_running, 0, sizeof x->slots[s].ep_running);
+    }
+    refresh_ready(x, d);
+}
+
+static void apply_plugs(HvXhci *x) {
+    uint8_t want[HV_XHCI_PORTS];
+    uint32_t gen[HV_XHCI_PORTS];
+    pthread_mutex_lock(&x->mu);
+    memcpy(want, x->plug_want, sizeof want);
+    memcpy(gen, x->plug_gen, sizeof gen);
+    pthread_mutex_unlock(&x->mu);
+    for (int p = HV_XHCI_FIRST_REMOTE; p < HV_XHCI_PORTS; p++) {
+        if (gen[p] == x->plug_seen[p]) continue;
+        x->plug_seen[p] = gen[p];
+        if (!x->plug_have[p] && !want[p]) continue; /* on and off again before we looked */
+        if (x->plug_have[p]) dev_detach(x, p);     /* off, or off and on again: a new device */
+        x->plug_have[p] = want[p];
+        if (want[p]) {
+            x->portsc[p] = port_up(x, p);
+        } else {
+            /* CCS and PED off, CSC on; the link sits in RxDetect */
+            x->portsc[p] = (x->portsc[p] & (PORT_PP | PORT_CHANGES)) | PORT_CSC | 5u << PORT_PLS_SHIFT;
+        }
+        if (!(x->usbsts & 1)) port_event(x, p); /* a halted controller posts it when it runs */
     }
 }
 
@@ -780,8 +958,11 @@ static void reset(HvXhci *x) {
     x->tp_db = 0;
     x->tp_multi_logs = 0;
     x->tp_f1_len = 0;
-    for (int p = 0; p < HV_XHCI_PORTS; p++)
-        x->portsc[p] = PORT_PP | PORT_CCS | PORT_CSC | (uint32_t)(p ? x->tp_speed : SPEED_FULL) << PORT_SPEED_SHIFT | 7u << PORT_PLS_SHIFT;
+    pthread_mutex_lock(&x->mu);
+    memset(x->dev_ready, 0, sizeof x->dev_ready);
+    remote_clear(x, -1);
+    pthread_mutex_unlock(&x->mu);
+    port_reset(x);
     update_irq(x);
 }
 
@@ -1132,8 +1313,169 @@ void hv_xhci_touch_button(HvXhci *x, int down) {
     hv_machine_wake(x->m);
 }
 
+/* ---- the remote touchscreen and mouse (ports 3 and 4) ---- */
+
+/* Everything a device holds, as if it was just plugged in. Under mu. */
+static void remote_clear(HvXhci *x, int d) {
+    if (d < 0 || d == 2) {
+        memset(x->rt_c, 0, sizeof x->rt_c);
+        x->rt_scan = 0;
+        x->rq[0].head = x->rq[0].tail = 0;
+    }
+    if (d < 0 || d == 3) {
+        x->rm_btn = x->rm_btn_sent = 0;
+        memset(x->rm_mult, 0, sizeof x->rm_mult);
+        memset(x->rm_acc, 0, sizeof x->rm_acc);
+        x->rm_dx = x->rm_dy = 0;
+        x->rq[1].head = x->rq[1].tail = 0;
+    }
+}
+
+/* Input is taken from device d while it is plugged and some slot has it configured.
+   Going from ready to not drops its queue and state, so nothing stale reaches the next device. */
+static void refresh_ready(HvXhci *x, int d) {
+    if (d < HV_XHCI_FIRST_REMOTE || d >= HV_XHCI_DEVICES) return;
+    int ready = 0;
+    for (int s = 1; s <= HV_XHCI_SLOTS; s++)
+        if (x->slots[s].dev == d && x->slots[s].configured) ready = 1;
+    ready = ready && x->plug_have[d];
+    pthread_mutex_lock(&x->mu);
+    if (!ready) remote_clear(x, d);
+    x->dev_ready[d] = ready;
+    pthread_mutex_unlock(&x->mu);
+}
+
+static int rq_full(const struct HvRemoteQ *q) { return q->tail - q->head >= HV_REMOTE_REPORTS; }
+
+static uint8_t *rq_push(struct HvRemoteQ *q, int len) {
+    unsigned at = q->tail % HV_REMOTE_REPORTS;
+    memset(q->rep[at], 0, HV_RT_REPORT_LEN);
+    q->len[at] = (uint8_t)len;
+    q->tail++;
+    return q->rep[at];
+}
+
+/* One report with every contact that is down or has a lift owed. A full queue keeps the
+   state, so the next report still carries the lift. Under mu. */
+static void rt_commit(HvXhci *x) {
+    struct HvRemoteQ *q = &x->rq[0];
+    int n = 0;
+    for (int i = 0; i < HV_RT_CONTACTS; i++) n += x->rt_c[i].active || x->rt_c[i].lift;
+    if (!n || rq_full(q)) return;
+    uint8_t *r = rq_push(q, HV_RT_REPORT_LEN);
+    r[0] = 1;
+    int k = 0;
+    for (int i = 0; i < HV_RT_CONTACTS; i++) {
+        struct HvRtContact *c = &x->rt_c[i];
+        if (!c->active && !c->lift) continue;
+        uint8_t *e = r + 1 + 6 * k++;
+        e[0] = c->active ? 1 : 0;
+        e[1] = (uint8_t)(i + 1); /* never 0: the padding entries read as contact 0, tip up */
+        e[2] = (uint8_t)c->x, e[3] = (uint8_t)(c->x >> 8);
+        e[4] = (uint8_t)c->y, e[5] = (uint8_t)(c->y >> 8);
+        c->seen = c->active;
+        c->lift = 0;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    x->rt_scan = (uint32_t)((uint64_t)ts.tv_sec * 10000 + (uint64_t)ts.tv_nsec / 100000); /* 100 us units, wraps */
+    r[61] = (uint8_t)x->rt_scan, r[62] = (uint8_t)(x->rt_scan >> 8);
+    r[63] = (uint8_t)n;
+}
+
+static int clamp_i(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+void hv_xhci_remote_touch(HvXhci *x, int slot, int phase, int px, int py) {
+    if (!x || slot < 0 || slot >= HV_RT_CONTACTS) return;
+    pthread_mutex_lock(&x->mu);
+    if (x->dev_ready[2]) {
+        struct HvRtContact *c = &x->rt_c[slot];
+        px = clamp_i(px, 0, HV_RT_MAX), py = clamp_i(py, 0, HV_RT_MAX);
+        if (phase == 0 || (phase == 1 && c->active)) {
+            c->active = 1, c->x = px, c->y = py;
+        } else if (phase == 2 && c->active) {
+            c->active = 0;
+            c->lift = c->seen; /* a contact the guest never saw needs no lift */
+        }
+    }
+    pthread_mutex_unlock(&x->mu);
+}
+
+void hv_xhci_remote_touch_frame(HvXhci *x) {
+    if (!x) return;
+    pthread_mutex_lock(&x->mu);
+    if (x->dev_ready[2]) rt_commit(x);
+    pthread_mutex_unlock(&x->mu);
+    hv_machine_wake(x->m);
+}
+
+void hv_xhci_remote_touch_cancel(HvXhci *x) {
+    if (!x) return;
+    pthread_mutex_lock(&x->mu);
+    if (x->dev_ready[2]) {
+        for (int i = 0; i < HV_RT_CONTACTS; i++) {
+            struct HvRtContact *c = &x->rt_c[i];
+            if (c->active) c->lift = c->seen;
+            c->active = 0;
+        }
+        rt_commit(x);
+    }
+    pthread_mutex_unlock(&x->mu);
+    hv_machine_wake(x->m);
+}
+
+/* Send what the mouse owes: motion, button changes, and the wheel and pan units the guest's
+   multiplier allows. The rest stays for the next call. Under mu. */
+static void rm_flush(HvXhci *x) {
+    struct HvRemoteQ *q = &x->rq[1];
+    for (;;) {
+        int unit[2], w[2];
+        for (int a = 0; a < 2; a++) { /* with the multiplier on a unit is 1/120 notch, else a notch */
+            unit[a] = x->rm_mult[a] ? 1 : 120;
+            w[a] = clamp_i(x->rm_acc[a] / unit[a], -127, 127);
+        }
+        if (!x->rm_dx && !x->rm_dy && !w[0] && !w[1] && x->rm_btn == x->rm_btn_sent) return;
+        if (rq_full(q)) return;
+        int dx = clamp_i(x->rm_dx, -HV_RT_MAX, HV_RT_MAX), dy = clamp_i(x->rm_dy, -HV_RT_MAX, HV_RT_MAX);
+        uint8_t *r = rq_push(q, HV_RM_REPORT_LEN);
+        r[0] = 1;
+        r[1] = (uint8_t)(x->rm_btn & 0x1f);
+        r[2] = (uint8_t)dx, r[3] = (uint8_t)(dx >> 8);
+        r[4] = (uint8_t)dy, r[5] = (uint8_t)(dy >> 8);
+        r[6] = (uint8_t)(int8_t)w[0], r[7] = (uint8_t)(int8_t)w[1];
+        x->rm_dx -= dx, x->rm_dy -= dy;
+        for (int a = 0; a < 2; a++) x->rm_acc[a] -= w[a] * unit[a];
+        x->rm_btn_sent = x->rm_btn & 0x1f;
+    }
+}
+
+void hv_xhci_remote_mouse(HvXhci *x, int dx, int dy, unsigned buttons, int wheel120, int pan120) {
+    if (!x) return;
+    pthread_mutex_lock(&x->mu);
+    if (x->dev_ready[3]) {
+        x->rm_dx = clamp_i(x->rm_dx + dx, -(1 << 24), 1 << 24); /* a stalled guest does not overflow it */
+        x->rm_dy = clamp_i(x->rm_dy + dy, -(1 << 24), 1 << 24);
+        x->rm_acc[0] = clamp_i(x->rm_acc[0] + wheel120, -(1 << 24), 1 << 24);
+        x->rm_acc[1] = clamp_i(x->rm_acc[1] + pan120, -(1 << 24), 1 << 24);
+        x->rm_btn = buttons & 0x1f;
+        rm_flush(x);
+    }
+    pthread_mutex_unlock(&x->mu);
+    hv_machine_wake(x->m);
+}
+
+void hv_xhci_plug(HvXhci *x, int port, int on) {
+    if (!x || port < HV_XHCI_FIRST_REMOTE + 1 || port > HV_XHCI_PORTS) return;
+    pthread_mutex_lock(&x->mu);
+    x->plug_want[port - 1] = !!on;
+    x->plug_gen[port - 1]++;
+    pthread_mutex_unlock(&x->mu);
+    hv_machine_wake(x->m);
+}
+
 void hv_xhci_poll(HvXhci *x) {
     if (!x) return;
+    apply_plugs(x);
     for (int slot = 1; slot <= HV_XHCI_SLOTS; slot++)
         if (x->slots[slot].dev >= 0) run_ep_in(x, slot);
 }

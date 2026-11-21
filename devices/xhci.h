@@ -7,14 +7,16 @@
 #include "pcie.h"
 
 /* An xHCI USB host controller (xHCI 1.0, one interrupter, 32-byte contexts,
-   INTx) with two USB HID devices: a boot keyboard on port 1 and a Magic
+   INTx) with four USB HID devices: a boot keyboard on port 1 and a Magic
    Trackpad 2 on port 2: Apple's multitouch pad (hid-magicmouse), so the guest's
-   own gesture engine sees a real trackpad. Changes come from the host UI on
-   any thread (hv_xhci_key, hv_xhci_touch); the CPU thread delivers them
-   (hv_xhci_poll). */
+   own gesture engine sees a real trackpad. Ports 3 and 4 start empty. A remote
+   touchscreen (port 3) and a remote mouse (port 4) plug in with hv_xhci_plug.
+   Changes come from the host UI on any thread (hv_xhci_key, hv_xhci_touch);
+   the CPU thread delivers them (hv_xhci_poll). */
 #define HV_XHCI_SLOTS 8
-#define HV_XHCI_PORTS 2
-#define HV_XHCI_DEVICES 2
+#define HV_XHCI_PORTS 4
+#define HV_XHCI_DEVICES 4
+#define HV_XHCI_FIRST_REMOTE 2 /* devices 2 and 3 are hot-plug */
 #define HV_XHCI_INTRS 4
 #define HV_XHCI_EPS 32 /* device context index 1..31 */
 #define HV_XHCI_REPORTS 256
@@ -26,6 +28,20 @@
 #define HV_TP_FINGERS 10
 #define HV_TP_REPORTS 64
 #define HV_TP_REPORT_LEN (12 + 9 * HV_TP_FINGERS) /* report ID 2: 12-byte prefix, N x 9-byte fingers */
+
+/* The remote touchscreen: 10 contacts, X and Y 0..32767. Report ID 1 is 64 bytes:
+   10 x (tip, contact ID, X, Y) = 60, scan time (2), contact count (1). */
+#define HV_RT_CONTACTS 10
+#define HV_RT_MAX 32767
+#define HV_RT_REPORT_LEN 64
+#define HV_RM_REPORT_LEN 8 /* the remote mouse: ID 1, buttons, X, Y (16 bit), wheel, pan */
+#define HV_REMOTE_REPORTS 128
+
+struct HvRemoteQ {
+    uint8_t rep[HV_REMOTE_REPORTS][HV_RT_REPORT_LEN];
+    uint8_t len[HV_REMOTE_REPORTS];
+    uint32_t head, tail;
+};
 
 typedef struct HvXhciRing {
     uint64_t dequeue; /* guest PA of the next TRB */
@@ -41,6 +57,8 @@ typedef struct HvXhci {
     HvXhciRing cmd;
     int cmd_running;
     uint32_t portsc[HV_XHCI_PORTS];
+    uint8_t plug_have[HV_XHCI_PORTS]; /* CPU thread: what the port shows */
+    uint32_t plug_seen[HV_XHCI_PORTS]; /* CPU thread: the last plug_gen applied */
     /* interrupters and their event rings (the guest wants at least three) */
     struct HvXhciIntr {
         uint32_t iman, imod, erstsz;
@@ -86,6 +104,20 @@ typedef struct HvXhci {
     uint8_t tp_f1[8];   /* feature report 1: the header for the selected sensor register */
     int tp_f1_len;
     int tp_speed;       /* PORTSC speed ID of the trackpad port */
+    /* Hot-plug devices (under mu, except plug_have above). */
+    uint8_t plug_want[HV_XHCI_PORTS];     /* what hv_xhci_plug asked for */
+    uint32_t plug_gen[HV_XHCI_PORTS];     /* counts the requests, so off then on is not lost */
+    int dev_ready[HV_XHCI_DEVICES];       /* plugged and configured: input is taken */
+    struct HvRemoteQ rq[HV_XHCI_DEVICES - HV_XHCI_FIRST_REMOTE];
+    struct HvRtContact {
+        int active, seen, lift; /* down; a down went out; a lift is owed */
+        int x, y;
+    } rt_c[HV_RT_CONTACTS];
+    uint32_t rt_scan;     /* scan time, 100 us units */
+    unsigned rm_btn, rm_btn_sent;
+    int rm_mult[2];       /* guest-set resolution multipliers: wheel, pan (0: whole notches) */
+    int rm_acc[2];        /* wheel and pan not yet sent, in 1/120 notch */
+    int rm_dx, rm_dy;     /* motion not yet sent */
 } HvXhci;
 
 HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus);
@@ -105,7 +137,21 @@ void hv_xhci_touch(HvXhci *x, int id, int phase, int px, int py, uint32_t ts_ms)
 void hv_xhci_touch_frame(HvXhci *x, uint32_t ts_ms);
 /* Any thread: the pad's full press (a click), down or up. */
 void hv_xhci_touch_button(HvXhci *x, int down);
-/* CPU thread: hand waiting reports to the guest. */
+/* Any thread: plug (on) or unplug port 3 (touchscreen) or 4 (mouse). Only records the
+   request; hv_xhci_poll applies it. A request made before the controller starts shows
+   at once when it does. */
+void hv_xhci_plug(HvXhci *x, int port, int on);
+/* Any thread: a contact on the remote touchscreen. slot 0..9; phase 0 down, 1 move, 2 up;
+   px, py 0..HV_RT_MAX. Nothing goes out until _frame. Dropped when it is not plugged and configured. */
+void hv_xhci_remote_touch(HvXhci *x, int slot, int phase, int px, int py);
+/* Any thread: one report with every contact now down (and each lift not yet reported). */
+void hv_xhci_remote_touch_frame(HvXhci *x);
+/* Any thread: lift every contact and report. */
+void hv_xhci_remote_touch_cancel(HvXhci *x);
+/* Any thread: the remote mouse. buttons is the full mask (bit 0 left, 1 right, 2 middle,
+   3 back, 4 forward); wheel120 and pan120 in 1/120 notch, positive up and right. */
+void hv_xhci_remote_mouse(HvXhci *x, int dx, int dy, unsigned buttons, int wheel120, int pan120);
+/* CPU thread: apply plug requests, hand waiting reports to the guest. */
 void hv_xhci_poll(HvXhci *x);
 
 #endif
