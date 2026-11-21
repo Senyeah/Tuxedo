@@ -583,7 +583,7 @@ test-memory-amount: $(B)/test_memory_amount
 	$<
 .PHONY: test-memory-amount
 
-LINK_SRC = ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Link/LinkPairing.swift ios/Link/LinkKeyStore.swift ios/Link/LinkTransport.swift
+LINK_SRC = ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Link/LinkPairing.swift ios/Link/LinkKeyStore.swift ios/Link/LinkTransport.swift ios/Link/LinkDiscovery.swift
 
 $(B)/test_link_codec: ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift tests/test_link_codec.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
@@ -619,7 +619,7 @@ test-screen-link-policy: $(B)/test_screen_link_policy
 .PHONY: test-screen-link-policy
 
 # Which presented frames go to the encoder: the link, the encoder and the iPad's acks decide. Pure.
-$(B)/test_screen_link_flow: ios/Link/LinkTransport.swift ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Tuxedo/ScreenLinkFlow.swift tests/test_screen_link_flow.swift | $(B)
+$(B)/test_screen_link_flow: ios/Link/LinkTransport.swift ios/Link/LinkDiscovery.swift ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Tuxedo/ScreenLinkFlow.swift tests/test_screen_link_flow.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-screen-link-flow: $(B)/test_screen_link_flow
@@ -637,8 +637,14 @@ test-screen-link-loopback: $(B)/test_screen_link_loopback
 	$<
 .PHONY: test-screen-link-loopback
 
-test-link: test-link-codec test-link-pairing test-link-transport
-.PHONY: test-link test-link-codec test-link-pairing test-link-transport
+$(B)/test_link_discovery: $(LINK_SRC) tests/test_link_discovery.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-link-discovery: $(B)/test_link_discovery
+	$<
+
+test-link: test-link-codec test-link-pairing test-link-transport test-link-discovery
+.PHONY: test-link test-link-codec test-link-pairing test-link-transport test-link-discovery
 
 $(B)/test_display_mode_policy: ios/Tuxedo/DisplayModePolicy.swift tests/test_display_mode_policy.swift | $(B)
 	xcrun --sdk macosx swiftc $^ -o $@

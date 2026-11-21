@@ -10,26 +10,13 @@ struct LinkPSK: Equatable {
 }
 
 /// Peer-to-peer (AWDL) use. UserDefaults `link.p2p`: auto (default), on, off.
-/// auto: discovery may use it, a connection uses it only when the phone was not found on infrastructure Wi-Fi.
+/// auto: infrastructure first, peer-to-peer only after a delay with nothing found (see LinkDiscoveryPolicy).
+/// on: always peer-to-peer. off: never.
 enum LinkP2PMode: String {
     case auto, on, off
 
     static var current: LinkP2PMode {
         UserDefaults.standard.string(forKey: "link.p2p").flatMap(LinkP2PMode.init(rawValue:)) ?? .auto
-    }
-
-    /// Browsers and listeners.
-    var discovery: Bool { self != .off }
-
-    /// A link connection, given the interfaces where the phone was found. Empty means unknown.
-    func connection(foundOn names: [String]) -> Bool {
-        switch self {
-        case .on: return true
-        case .off: return false
-        case .auto:
-            guard !names.isEmpty else { return true }
-            return names.allSatisfy { LinkPathInfo.isAWDL($0) }
-        }
     }
 }
 
@@ -37,12 +24,12 @@ enum LinkParameters {
     static let serviceType = "_tuxedo-screen._tcp"
 
     /// psk nil: plain TCP, for pairing only. With a psk: TLS 1.2 with that pre-shared key.
-    static func make(psk: Data?, identity: String?, peerToPeer: Bool = LinkP2PMode.current.discovery) -> NWParameters {
+    static func make(psk: Data?, identity: String?, peerToPeer: Bool = false) -> NWParameters {
         make(psks: psk.map { [LinkPSK(identity: identity ?? "tuxedo", key: $0)] } ?? [], peerToPeer: peerToPeer)
     }
 
     /// Empty: plain TCP. Else TLS 1.2 with each key added. A listener accepts any of them.
-    static func make(psks: [LinkPSK], peerToPeer: Bool = LinkP2PMode.current.discovery) -> NWParameters {
+    static func make(psks: [LinkPSK], peerToPeer: Bool = false) -> NWParameters {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         let params: NWParameters
@@ -83,6 +70,12 @@ struct LinkEndpoint: Equatable {
     let endpoint: NWEndpoint
     /// Names of the interfaces where the browser found it. Empty when unknown.
     var interfaceNames: [String] = []
+    /// TXT `net`: which listener advertised it. An old phone has none: it counts as infra when seen on a non-AWDL interface.
+    var net: LinkNet {
+        if let advertised { return advertised }
+        return interfaceNames.contains { !LinkPathInfo.isAWDL($0) } ? .infra : .p2p
+    }
+    var advertised: LinkNet?
 }
 
 /// Where a connection's path goes, for the log.
@@ -208,6 +201,7 @@ final class LinkConnection {
     /// The frame in flight, and when each video frame was given to `send`. Queue only.
     private var inFlightVideo: UInt64?
     private var videoGivenAt: [UInt64: TimeInterval] = [:]
+    private var registryID: Int?
 
     /// Read from any thread: the counters, the pending video frames and the key frame flag.
     private let lock = NSLock()
@@ -221,6 +215,7 @@ final class LinkConnection {
     init(connection: NWConnection, queue: DispatchQueue = DispatchQueue(label: "tuxedo.link.connection")) {
         self.connection = connection
         self.queue = queue
+        registryID = LinkNetRegistry.shared.track(.connection, p2p: connection.parameters.includePeerToPeer)
     }
 
     convenience init(endpoint: NWEndpoint, parameters: NWParameters) {
@@ -438,6 +433,8 @@ final class LinkConnection {
         connection.stateUpdateHandler = nil
         connection.pathUpdateHandler = nil
         connection.cancel()
+        LinkNetRegistry.shared.release(registryID)
+        registryID = nil
         locked { videoPending = 0 }
         state = .closed(reason)
         onState?(state)
@@ -462,8 +459,12 @@ final class LinkListener {
     /// The screen this listener serves, advertised as TXT `for`. Nil in pairing mode.
     let forScreenID: String?
     private var listener: NWListener?
+    private var registryID: Int?
+    /// This listener and the connections it accepts have peer-to-peer (AWDL).
+    let peerToPeer: Bool
 
-    init(deviceID: String, name: String, mode: LinkMode, psk: Data?, identity: String?, forScreenID: String? = nil) {
+    init(deviceID: String, name: String, mode: LinkMode, psk: Data?, identity: String?, forScreenID: String? = nil, peerToPeer: Bool = false) {
+        self.peerToPeer = peerToPeer
         self.deviceID = deviceID
         self.name = name
         self.mode = mode
@@ -474,11 +475,12 @@ final class LinkListener {
 
     /// advertise false and a fixed port are for tests.
     func start(port: NWEndpoint.Port = .any, advertise: Bool = true) throws {
-        let l = try NWListener(using: LinkParameters.make(psk: psk, identity: identity), on: port)
+        let l = try NWListener(using: LinkParameters.make(psk: psk, identity: identity, peerToPeer: peerToPeer), on: port)
         if advertise {
             var txt = NWTXTRecord()
             txt["id"] = deviceID
             txt["mode"] = mode.rawValue
+            txt["net"] = (peerToPeer ? LinkNet.p2p : LinkNet.infra).rawValue
             if let forScreenID { txt["for"] = forScreenID }
             l.service = NWListener.Service(name: name, type: LinkParameters.serviceType, txtRecord: txt)
         }
@@ -496,12 +498,15 @@ final class LinkListener {
             }
         }
         listener = l
+        registryID = LinkNetRegistry.shared.track(.listener, p2p: peerToPeer)
         l.start(queue: queue)
     }
 
     func stop() {
         listener?.cancel()
         listener = nil
+        LinkNetRegistry.shared.release(registryID)
+        registryID = nil
     }
 }
 
@@ -513,10 +518,16 @@ final class LinkBrowser {
     var onFailed: ((String) -> Void)?
 
     private var browser: NWBrowser?
+    private var registryID: Int?
+    let peerToPeer: Bool
+
+    init(peerToPeer: Bool = false) { self.peerToPeer = peerToPeer }
 
     func start() {
+        guard browser == nil else { return }
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: LinkParameters.serviceType, domain: nil),
-                          using: LinkParameters.make(psk: nil, identity: nil))
+                          using: LinkParameters.make(psk: nil, identity: nil, peerToPeer: peerToPeer))
+        registryID = LinkNetRegistry.shared.track(.browser, p2p: peerToPeer)
         b.browseResultsChangedHandler = { [weak self] results, _ in
             self?.onResults?(results.compactMap(Self.endpoint))
         }
@@ -530,13 +541,13 @@ final class LinkBrowser {
     func stop() {
         browser?.cancel()
         browser = nil
+        LinkNetRegistry.shared.release(registryID)
+        registryID = nil
     }
 
-    /// psk nil connects in pairing mode.
-    /// Peer-to-peer is allowed for the connection only as `LinkP2PMode` says.
-    func connect(to peer: LinkEndpoint, psk: Data?, identity: String?) -> LinkConnection {
-        let p2p = LinkP2PMode.current.connection(foundOn: peer.interfaceNames)
-        return LinkConnection(endpoint: peer.endpoint, parameters: LinkParameters.make(psk: psk, identity: identity, peerToPeer: p2p))
+    /// psk nil connects in pairing mode. The caller decides `peerToPeer` (see LinkDiscoveryPolicy).
+    static func connect(to peer: LinkEndpoint, psk: Data?, identity: String?, peerToPeer: Bool) -> LinkConnection {
+        LinkConnection(endpoint: peer.endpoint, parameters: LinkParameters.make(psk: psk, identity: identity, peerToPeer: peerToPeer))
     }
 
     private static func endpoint(_ r: NWBrowser.Result) -> LinkEndpoint? {
@@ -544,6 +555,7 @@ final class LinkBrowser {
               let id = txt["id"], let m = txt["mode"], let mode = LinkMode(rawValue: m) else { return nil }
         var e = LinkEndpoint(deviceID: id, name: name, mode: mode, forScreenID: txt["for"], endpoint: r.endpoint)
         e.interfaceNames = r.interfaces.map { $0.name }
+        e.advertised = txt["net"].flatMap(LinkNet.init(rawValue:))
         return e
     }
 }

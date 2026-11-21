@@ -76,10 +76,7 @@ struct LinkTransportTests {
         var many = DelayStats()
         for i in 0..<20 { many.add(0.5, at: Double(i)) }
         check(many.spikeTimes.count == DelayStats.maxSpikes && many.buckets[4] == 20, "at most 8 spikes are kept, all are counted")
-        check(LinkP2PMode.auto.connection(foundOn: ["en0"]) == false && LinkP2PMode.auto.connection(foundOn: ["awdl0"]) == true
-              && LinkP2PMode.auto.connection(foundOn: ["awdl0", "en0"]) == false && LinkP2PMode.auto.connection(foundOn: []) == true
-              && LinkP2PMode.on.connection(foundOn: ["en0"]) && !LinkP2PMode.off.connection(foundOn: ["awdl0"])
-              && LinkP2PMode.auto.discovery && !LinkP2PMode.off.discovery, "p2p mode")
+        check(LinkParameters.make(psk: nil, identity: nil).includePeerToPeer == false, "p2p is off unless asked")
         check(LinkParameters.make(psk: nil, identity: nil, peerToPeer: false).includePeerToPeer == false
               && LinkParameters.make(psk: nil, identity: nil, peerToPeer: true).includePeerToPeer
               && LinkParameters.make(psk: nil, identity: nil).serviceClass == .interactiveVideo, "parameters")
