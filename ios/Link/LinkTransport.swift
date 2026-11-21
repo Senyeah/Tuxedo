@@ -530,6 +530,8 @@ final class LinkBrowser {
 
     init(peerToPeer: Bool = false) { self.peerToPeer = peerToPeer }
 
+    var isRunning: Bool { browser != nil }
+
     func start() {
         guard browser == nil else { return }
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: LinkParameters.serviceType, domain: nil),

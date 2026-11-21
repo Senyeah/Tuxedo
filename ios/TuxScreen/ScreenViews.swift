@@ -139,6 +139,7 @@ struct WaitingView: View {
                 Button("Connect") { model.connectNow() }.buttonStyle(DeskButtonStyle()).padding(.top, 8)
             }
             BitratePicker(model: model).padding(16).deskCard().padding(.top, 8)
+            DirectLinkSwitch().padding(16).deskCard()
             if !model.windowFillsScreen {
                 Text(WindowHint.text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
             }
@@ -289,6 +290,23 @@ struct BitratePicker: View {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
+        }
+    }
+}
+
+/// The Direct link switch: writes `link.p2p` on, or auto. For an iPhone that is not on the same Wi-Fi network.
+struct DirectLinkSwitch: View {
+    @AppStorage(LinkP2PMode.defaultsKey) private var mode = LinkP2PMode.auto.rawValue
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: Binding(get: { mode == LinkP2PMode.on.rawValue },
+                                 set: { mode = $0 ? LinkP2PMode.on.rawValue : LinkP2PMode.auto.rawValue })) {
+                Text("Direct link (no Wi-Fi network)").font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.text)
+            }
+            .tint(Desk.accent)
+            Text("Turn on when the iPad and iPhone are not on the same Wi-Fi network. It can make the picture stutter on a Wi-Fi network.")
+                .font(.system(size: 13)).foregroundStyle(Desk.dim)
         }
     }
 }
