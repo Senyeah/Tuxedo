@@ -97,7 +97,8 @@ typedef struct HvVirtioGpu {
         int32_t x, y;
         uint32_t format;
         uint32_t pixels[HV_VGPU_CURSOR * HV_VGPU_CURSOR];
-        uint64_t updates;
+        uint64_t updates;        /* every update or move */
+        uint64_t image_updates;  /* every update (a new image, or the same again) and every reset */
     } cursor;                /* resource 0: no cursor shown */
     uint64_t errors;         /* commands answered with an error */
     /* 3D mode; ops3d == NULL is the plain device. mu guards the tables, cmu the pending list. */
@@ -122,6 +123,7 @@ typedef struct HvVirtioGpu {
     int kick;                                      /* a request finished since the last poll */
     uint64_t sent3d, done3d;
     int drain_ms;                                  /* how long a reset waits for the renderer; 0: 5 s */
+    void (*on_cursor)(void *opaque); /* a cursor update or move arrived; same rules as on_flush. NULL: on_flush is called */
     void (*on_flush)(void *opaque); /* wakes the presenter; called without mu held. Clear it only with the CPUs stopped. */
     void *opaque;
 } HvVirtioGpu;

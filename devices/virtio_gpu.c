@@ -1025,6 +1025,7 @@ static void cursor(HvVirtioGpu *g, const HvVirtqElem *e, int *wake) {
     g->cursor.x = (int32_t)get32(req + 28); /* signed: the cursor can hang off the top or left */
     g->cursor.y = (int32_t)get32(req + 32);
     if (type == CMD_UPDATE_CURSOR) {
+        g->cursor.image_updates++;
         HvVgpuResource *r = hv_virtio_gpu_resource(g, id);
         if (!id) {
             g->cursor.resource = 0;
@@ -1068,7 +1069,9 @@ static void notify(HvVirtio *v, int q) {
     }
     if (any) hv_virtio_interrupt(v);
     void (*wake_fn)(void *) = __atomic_load_n(&g->on_flush, __ATOMIC_ACQUIRE); /* a presenter may attach while the guest runs */
-    if (wake && wake_fn) wake_fn(__atomic_load_n(&g->opaque, __ATOMIC_RELAXED));
+    void (*cursor_fn)(void *) = q == CURSORQ ? __atomic_load_n(&g->on_cursor, __ATOMIC_ACQUIRE) : NULL;
+    if (wake && cursor_fn) cursor_fn(__atomic_load_n(&g->opaque, __ATOMIC_RELAXED));
+    else if (wake && wake_fn) wake_fn(__atomic_load_n(&g->opaque, __ATOMIC_RELAXED));
 }
 
 static void config_write(HvVirtio *v, uint32_t off, uint64_t val, unsigned size) {
@@ -1088,8 +1091,11 @@ static void device_reset(HvVirtio *v) {
     g->scanout_res = 0;
     g->cursor.resource = 0;
     g->cursor.updates++; /* the presenter drops the old cursor too */
+    g->cursor.image_updates++;
     scanout_all_dirty(g);
     pthread_mutex_unlock(&g->mu);
+    void (*cursor_fn)(void *) = __atomic_load_n(&g->on_cursor, __ATOMIC_ACQUIRE);
+    if (cursor_fn) cursor_fn(__atomic_load_n(&g->opaque, __ATOMIC_RELAXED));
     put32(v->config + CFG_EVENTS_READ, 0);
 }
 

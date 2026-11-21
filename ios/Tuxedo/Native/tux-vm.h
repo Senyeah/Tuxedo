@@ -168,6 +168,8 @@ int tux_vm_snapshot(uint8_t *bgra, int width, int height);
 void tux_vm_set_display_layer(void *layer);
 /// Or to a frame sink (IOSurface BGRA frames, see vgpu_sink.h) with no layer. NULL: back to the layer. Any time.
 void tux_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque);
+/* The guest's cursor as messages; the sink frames then have none (see vgpu_sink.h). Kept for the next machine. */
+void tux_vm_set_cursor_sink(HvVgpuCursorSink sink, void *opaque);
 /// How many frames have gone to it.
 uint64_t tux_vm_gpu_frames(void);
 /// The guest sound as s16 PCM to a sink, 10 ms at a time on its own thread; the speaker is silent (audio_mac.h). NULL: back to the speaker. Any time.

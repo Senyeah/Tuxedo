@@ -49,6 +49,7 @@ typedef struct HvDisplayOps {
     void (*set_mode)(void *d, uint32_t width, uint32_t height);
     void (*hide_cursor)(void *d, int hidden);
     void (*set_sink)(void *d, HvVgpuFrameSink sink, void *opaque);
+    void (*set_cursor_sink)(void *d, HvVgpuCursorSink sink, void *opaque);
 } HvDisplayOps;
 
 /* The devices of any board, for the code that does not care which board it is. */
@@ -83,6 +84,8 @@ extern void (*hv_prof_register)(void); /* debugging: each thread that will run g
 void hv_vm_set_display_layer(void *layer);
 /* Or to this sink, as IOSurface frames (see vgpu_metal.h); the layer is then not drawn to. NULL: back to the layer. Any thread. */
 void hv_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque);
+/* The guest's cursor as messages, not pixels in the sink frames (see vgpu_metal.h). Kept for later machines. Any thread. */
+void hv_vm_set_cursor_sink(HvVgpuCursorSink sink, void *opaque);
 uint64_t hv_vm_gpu_frames(void);
 /* Any thread: the screen size the guest is offered. Kept for later machines; a
    running one gets it through its display device. */

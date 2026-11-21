@@ -35,6 +35,11 @@ void hv_vgpu_metal_hide_cursor(HvVgpuMetal *p, int hidden);
    NULL: back to the layer. After this returns the old sink is not called again. The frame has the picture's size
    (a scanout over 3840 x 2160 is scaled down). */
 void hv_vgpu_metal_set_sink(HvVgpuMetal *p, HvVgpuFrameSink sink, void *opaque);
+/* Any thread but inside the sink itself. While set, sink frames have no cursor and a cursor move or image change makes no
+   frame: the sink is called instead (see HvVgpuCursor). Setting it calls it at once with the current cursor and its image.
+   Layer frames still have the cursor. NULL: the cursor is drawn into frames again. After this returns the old sink is
+   not called again. */
+void hv_vgpu_metal_set_cursor_sink(HvVgpuMetal *p, HvVgpuCursorSink sink, void *opaque);
 /* Frames presented to a layer or a sink. */
 uint64_t hv_vgpu_metal_frames(HvVgpuMetal *p);
 /* The scanout as last copied, scaled to width x height, BGRA, without the cursor.

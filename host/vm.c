@@ -44,6 +44,8 @@ static CFTypeRef display_layer;
 static int display_layer_set;
 static HvVgpuFrameSink display_sink; /* under display_lock */
 static void *display_sink_opaque;
+static HvVgpuCursorSink cursor_sink; /* under display_lock */
+static void *cursor_sink_opaque;
 static uint32_t display_w, display_h;
 static int display_mode_set;
 static _Atomic int touch_mode, pointer_hidden; /* pointer_hidden changes under display_lock */
@@ -94,8 +96,9 @@ static int vgpu_pointer(void *d, int *x, int *y) {
 static void vgpu_set_mode(void *d, uint32_t w, uint32_t h) { hv_virtio_gpu_set_mode(((VgpuDisplay *)d)->gpu, w, h); }
 static void vgpu_hide_cursor(void *d, int hidden) { hv_vgpu_metal_hide_cursor(((VgpuDisplay *)d)->presenter, hidden); }
 static void vgpu_set_sink(void *d, HvVgpuFrameSink sink, void *opaque) { hv_vgpu_metal_set_sink(((VgpuDisplay *)d)->presenter, sink, opaque); }
+static void vgpu_set_cursor_sink(void *d, HvVgpuCursorSink sink, void *opaque) { hv_vgpu_metal_set_cursor_sink(((VgpuDisplay *)d)->presenter, sink, opaque); }
 static const HvDisplayOps vgpu_display = {vgpu_set_layer, vgpu_frames, vgpu_snapshot, vgpu_pointer, vgpu_set_mode,
-                                          vgpu_hide_cursor, vgpu_set_sink};
+                                          vgpu_hide_cursor, vgpu_set_sink, vgpu_set_cursor_sink};
 
 static const HvBoardDevs *shown_display(void) { return atomic_load_explicit(&display_devs, memory_order_acquire); }
 
@@ -321,6 +324,14 @@ void hv_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque) {
     os_unfair_lock_unlock(&display_lock);
 }
 
+void hv_vm_set_cursor_sink(HvVgpuCursorSink sink, void *opaque) {
+    os_unfair_lock_lock(&display_lock);
+    cursor_sink = sink, cursor_sink_opaque = opaque;
+    const HvBoardDevs *shown = shown_display();
+    if (shown && shown->display) shown->display->set_cursor_sink(shown->display_opaque, sink, opaque);
+    os_unfair_lock_unlock(&display_lock);
+}
+
 uint64_t hv_vm_gpu_frames(void) {
     const HvBoardDevs *shown = shown_display();
     return shown && shown->display ? shown->display->frames(shown->display_opaque) : 0;
@@ -357,6 +368,7 @@ static void publish_display(void) {
     if (ops && display_layer_set) ops->set_layer(devs.display_opaque, (void *)display_layer);
     if (ops) ops->hide_cursor(devs.display_opaque, atomic_load(&pointer_hidden));
     if (ops && display_sink) ops->set_sink(devs.display_opaque, display_sink, display_sink_opaque);
+    if (ops && cursor_sink) ops->set_cursor_sink(devs.display_opaque, cursor_sink, cursor_sink_opaque);
     atomic_store_explicit(&display_devs, &devs, memory_order_release);
     os_unfair_lock_unlock(&display_lock);
 }

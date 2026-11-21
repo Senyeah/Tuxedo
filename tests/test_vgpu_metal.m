@@ -735,6 +735,133 @@ static void test_sink(void) {
     hv_machine_free(&m);
 }
 
+/* The cursor sink: the cursor as calls, not pixels in the sink frames. */
+typedef struct {
+    pthread_mutex_t mu;
+    unsigned calls, images;
+    HvVgpuCursor last;
+    uint8_t px0[4];
+    pthread_t from;
+    int cleared, violations, had_image;
+} CRec;
+static CRec crec = {.mu = PTHREAD_MUTEX_INITIALIZER};
+static void on_cursor(void *o, const HvVgpuCursor *c, const uint8_t *img) {
+    (void)o;
+    pthread_mutex_lock(&crec.mu);
+    if (crec.cleared) crec.violations++;
+    crec.calls++, crec.last = *c, crec.from = pthread_self(), crec.had_image = img != NULL;
+    if (img) crec.images++, memcpy(crec.px0, img, 4);
+    pthread_mutex_unlock(&crec.mu);
+}
+static HvVgpuCursor crec_last(unsigned *calls, int *had_image) {
+    pthread_mutex_lock(&crec.mu);
+    HvVgpuCursor c = crec.last;
+    if (calls) *calls = crec.calls;
+    if (had_image) *had_image = crec.had_image;
+    pthread_mutex_unlock(&crec.mu);
+    return c;
+}
+static void cursor_image(uint8_t v) {
+    uint8_t *c = ram(FBC);
+    memset(c, 0, 64 * 64 * 4);
+    for (int y = 0; y < 8; y++) memset(c + y * 64 * 4, v, 8 * 4);
+    transfer(4, 0, 0, 64, 64, 64 * 4);
+}
+
+static void test_cursor_sink(void) {
+    if (make_board()) { check("cursor sink: board", 1, 0); return; }
+    gpu_setup();
+    paint1(0);
+    key = 0;
+    create(1, HV_VGPU_B8G8R8X8, W1, H1);
+    attach(1, FB1, W1 * H1 * 4);
+    transfer(1, 0, 0, W1, H1, W1 * 4);
+    scanout(1, W1, H1);
+    create(4, HV_VGPU_B8G8R8A8, 64, 64);
+    attach(4, FBC, 64 * 64 * 4);
+    cursor_image(0xff);
+    cursor(0x300, 20, 10, 4, 2, 3);
+    HvVgpuMetal *p = hv_vgpu_metal_create(b.gpu);
+    check("cursor sink: presenter made", p != NULL, 1);
+    if (!p) return;
+    pthread_mutex_lock(&rec.mu);
+    free(rec.px);
+    rec.px = NULL, rec.n = 0, rec.cleared = 0;
+    pthread_mutex_unlock(&rec.mu);
+    hv_vgpu_metal_set_sink(p, on_frame, NULL);
+    check("frame sink only: the cursor is in the frame", wait_frame(W1, H1, frame_cursor), 1);
+
+    unsigned calls;
+    int had;
+    hv_vgpu_metal_set_cursor_sink(p, on_cursor, NULL);
+    HvVgpuCursor c = crec_last(&calls, &had);
+    check("set delivers the cursor at once", calls, 1);
+    check("set: position and hot spot", c.x == 20 && c.y == 10 && c.hot_x == 2 && c.hot_y == 3, 1);
+    check("set: visible, 64 x 64, serial 1", c.visible == 1 && c.width == 64 && c.height == 64 && c.serial == 1, 1);
+    check("set: with the image", had && crec.px0[0] == 0xff && crec.px0[3] == 0xff, 1);
+    check("with a cursor sink the frame has no cursor", wait_frame(W1, H1, frame_all1), 1);
+    usleep(200000);
+    unsigned f0 = rec_n();
+
+    cursor(0x301, 40, 20, 4, 0, 0);
+    c = crec_last(&calls, &had);
+    check("a move calls the sink at once, on the sending thread", calls == 2 && pthread_equal(crec.from, pthread_self()), 1);
+    check("move: new position, no image, same serial", c.x == 40 && c.y == 20 && c.visible == 1 && !had && c.serial == 1, 1);
+    usleep(300000);
+    check("a move makes no frame", rec_n(), f0);
+    for (int i = 0; i < 20; i++) cursor(0x301, i, i, 4, 0, 0);
+    c = crec_last(&calls, NULL);
+    check("20 moves, 20 calls", calls, 22);
+    check("last move's position", c.x == 19 && c.y == 19, 1);
+    usleep(200000);
+    check("moves make no frame", rec_n(), f0);
+
+    cursor_image(0x80);
+    cursor(0x300, 40, 20, 4, 1, 1);
+    c = crec_last(&calls, &had);
+    check("an image change delivers the image and bumps the serial", had && c.serial == 2 && crec.px0[0] == 0x80 && c.hot_x == 1, 1);
+    usleep(200000);
+    check("an image change makes no frame", rec_n(), f0);
+
+    hv_vgpu_metal_hide_cursor(p, 1);
+    c = crec_last(&calls, &had);
+    check("host hide: not visible, no image, same serial", !c.visible && !had && c.serial == 2, 1);
+    unsigned c1;
+    hv_vgpu_metal_hide_cursor(p, 1);
+    crec_last(&c1, NULL);
+    check("hide again: no call", c1, calls);
+    hv_vgpu_metal_hide_cursor(p, 0);
+    c = crec_last(&calls, &had);
+    check("host show: visible again, no image", c.visible && !had && c.serial == 2 && c.x == 40, 1);
+    cursor(0x300, 0, 0, 0, 0, 0);
+    c = crec_last(&calls, &had);
+    check("guest hides: not visible, no size", !c.visible && c.width == 0 && !had, 1);
+    cursor_image(0xff);
+    cursor(0x300, 20, 10, 4, 2, 3);
+    c = crec_last(&calls, &had);
+    check("guest shows again: new image, serial 3", c.visible && had && c.serial == 3 && crec.px0[0] == 0xff, 1);
+    usleep(200000);
+    check("hide, show and image: no frame", rec_n(), f0);
+
+    hv_vgpu_metal_set_cursor_sink(p, NULL, NULL);
+    pthread_mutex_lock(&crec.mu);
+    crec.cleared = 1;
+    pthread_mutex_unlock(&crec.mu);
+    check("clearing puts the cursor back into frames", wait_frame(W1, H1, frame_cursor), 1);
+    cursor(0x301, 21, 10, 4, 0, 0);
+    hv_vgpu_metal_hide_cursor(p, 1);
+    hv_vgpu_metal_hide_cursor(p, 0);
+    cursor(0x301, 20, 10, 4, 0, 0);
+    usleep(100000);
+    check("no cursor sink call after clear", crec.violations, 0);
+    check("a move makes a frame again", rec_n() > f0, 1);
+
+    hv_vgpu_metal_destroy(p);
+    check("cursor hooks released", b.gpu->on_cursor == NULL && b.gpu->on_flush == NULL, 1);
+    hv_virt_destroy(&b);
+    hv_machine_free(&m);
+}
+
 static HvVgpuMetal *swapping;
 static void *swap_layers(void *arg) {
     (void)arg;
@@ -807,6 +934,7 @@ int main(void) {
     setenv("HV_VGPU_CAPTURE", "1", 1);
     test_pixels();
     test_sink();
+    test_cursor_sink();
     test_lifecycle();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

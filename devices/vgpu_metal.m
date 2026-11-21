@@ -68,6 +68,20 @@ static NSString *const shaders = @"#include <metal_stdlib>\n"
     "fragment float4 cursor_f(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
     "  return t.sample(s, v.uv); }\n";
 
+/* The device's cursor as BGRA premultiplied, rows of stride pixels. Under the device lock. */
+static void cursor_bgra(const HvVirtioGpu *d, uint8_t *out, size_t stride) {
+    uint8_t any_alpha = 0;
+    for (uint32_t y = 0; y < d->cursor.height; y++) {
+        uint8_t *to = out + y * stride * 4;
+        to_bgra(to, (const uint8_t *)(d->cursor.pixels + y * CURSOR), d->cursor.width, d->cursor.format);
+        for (uint32_t x = 0; x < d->cursor.width; x++) any_alpha |= to[x * 4 + 3];
+    }
+    /* Linux makes every dumb buffer XRGB, so an X cursor's alpha is real (QEMU uses it too). All zero: opaque. */
+    if (!any_alpha && !has_alpha(d->cursor.format))
+        for (uint32_t y = 0; y < d->cursor.height; y++)
+            for (uint32_t x = 0; x < d->cursor.width; x++) (out + y * stride * 4)[x * 4 + 3] = 255;
+}
+
 @interface HvVgpuPresenter : NSObject {
 @public
     HvVirtioGpu *g;
@@ -86,6 +100,13 @@ static NSString *const shaders = @"#include <metal_stdlib>\n"
     uint64_t generation;
     HvVgpuFrameSink sink; /* under layer_lock; set: frames go here and the layer is not touched */
     void *sink_opaque;
+    pthread_mutex_t cursor_mu; /* the cursor sink, what it was last told, and every call to it */
+    HvVgpuCursorSink csink;
+    void *csink_opaque;
+    _Atomic int csink_on; /* csink != NULL; sink frames then have no cursor */
+    uint64_t c_updates, c_images, c_serial;
+    int c_visible, c_sent;
+    uint8_t c_img[CURSOR * CURSOR * 4];
     const HvGpu3dScanoutOps *scan_ops; /* A6; under layer_lock */
     void *scan_r;
     /* The work queue only. */
@@ -134,6 +155,8 @@ static NSString *const shaders = @"#include <metal_stdlib>\n"
     uint32_t pool_w, pool_h;
 }
 - (void)kick;
+- (void)cursorEvent;
+- (void)deliverCursor:(BOOL)force;
 @end
 
 static void print_stats(const HvVgpuStats *s) {
@@ -144,6 +167,7 @@ static void print_stats(const HvVgpuStats *s) {
 }
 
 static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; }
+static void on_cursor(void *opaque) { [(__bridge HvVgpuPresenter *)opaque cursorEvent]; }
 
 @implementation HvVgpuPresenter
 
@@ -154,6 +178,7 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
     free(drawn);
     pthread_mutex_destroy(&shadow_mu);
     pthread_mutex_destroy(&drawn_mu);
+    pthread_mutex_destroy(&cursor_mu);
 }
 
 /* Work queue (or dealloc). Surfaces a sink still holds stay alive through its own reference. */
@@ -197,6 +222,46 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
     uint64_t due = atomic_load(&last_ns) + FRAME_NS, now = now_ns();
     if (due > now) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(due - now)), work, ^{ [self present]; });
     else dispatch_async(work, ^{ [self present]; });
+}
+
+/* Any thread, no device lock held. With a cursor sink: tells it what changed, at once. Calls to the sink are serial and
+   never overlap its clearing. */
+- (void)deliverCursor:(BOOL)force {
+    pthread_mutex_lock(&cursor_mu);
+    HvVirtioGpu *d = g;
+    if (csink && d && !atomic_load(&stopping)) {
+        HvVgpuCursor c = {0};
+        BOOL fresh = NO;
+        pthread_mutex_lock(&d->mu);
+        BOOL shown = d->cursor.resource != 0;
+        c.visible = shown && !atomic_load(&cursor_hidden);
+        c.x = d->cursor.x, c.y = d->cursor.y, c.hot_x = d->cursor.hot_x, c.hot_y = d->cursor.hot_y;
+        c.width = shown ? d->cursor.width : 0, c.height = shown ? d->cursor.height : 0;
+        BOOL changed = force || !c_sent || d->cursor.updates != c_updates || c.visible != c_visible;
+        if (shown && (force || d->cursor.image_updates != c_images)) {
+            cursor_bgra(d, c_img, d->cursor.width);
+            fresh = YES;
+        }
+        c_updates = d->cursor.updates, c_images = d->cursor.image_updates;
+        pthread_mutex_unlock(&d->mu);
+        if (fresh) c_serial++;
+        c.serial = c_serial;
+        if (changed || fresh) {
+            c_visible = c.visible, c_sent = 1;
+            csink(csink_opaque, &c, fresh ? c_img : NULL);
+        }
+    }
+    pthread_mutex_unlock(&cursor_mu);
+}
+
+/* A cursor update, move or hide. With both sinks set the cursor needs no frame. */
+- (void)cursorEvent {
+    BOOL via = atomic_load(&csink_on);
+    if (via) [self deliverCursor:NO];
+    os_unfair_lock_lock(&layer_lock);
+    BOOL framed = sink != NULL;
+    os_unfair_lock_unlock(&layer_lock);
+    if (!(via && framed)) [self kick];
 }
 
 /* The changed part of the scanout and the cursor, from the device into the shadow copy. */
@@ -289,18 +354,7 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
         /* The image's top left, as Linux sends crtc_x; the pointer itself is at pos + hot. */
         cursor_x = d->cursor.x, cursor_y = d->cursor.y;
         memset(cursor_px, 0, sizeof cursor_px);
-        if (cursor_shown) {
-            uint8_t any_alpha = 0;
-            for (uint32_t y = 0; y < d->cursor.height; y++) {
-                uint8_t *to = (uint8_t *)(cursor_px + y * CURSOR);
-                to_bgra(to, (const uint8_t *)(d->cursor.pixels + y * CURSOR), d->cursor.width, d->cursor.format);
-                for (uint32_t x = 0; x < d->cursor.width; x++) any_alpha |= to[x * 4 + 3];
-            }
-            /* Linux makes every dumb buffer XRGB, so an X cursor's alpha is real (QEMU uses it too). All zero: opaque. */
-            if (!any_alpha && !has_alpha(d->cursor.format))
-                for (uint32_t y = 0; y < d->cursor.height; y++)
-                    for (uint32_t x = 0; x < d->cursor.width; x++) ((uint8_t *)(cursor_px + y * CURSOR))[x * 4 + 3] = 255;
-        }
+        if (cursor_shown) cursor_bgra(d, (uint8_t *)cursor_px, CURSOR);
         cursor_stale = YES;
     }
     uint64_t t_done = now_ns();
@@ -472,7 +526,7 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
     [e setFragmentTexture:shown atIndex:0];
     [e setFragmentSamplerState:iw == W && ih == H ? nearest : linear atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    if (cursor_shown && !atomic_load(&cursor_hidden)) {
+    if (cursor_shown && !atomic_load(&cursor_hidden) && !(!target && atomic_load(&csink_on))) {
         NSUInteger sx = (NSUInteger)ox, sy = (NSUInteger)oy;
         NSUInteger sw = (NSUInteger)fmin(iw, DW - sx), sh = (NSUInteger)fmin(ih, DH - sy);
         [e setScissorRect:(MTLScissorRect){sx, sy, sw, sh}]; /* not over the edge */
@@ -614,9 +668,11 @@ HvVgpuMetal *hv_vgpu_metal_create(HvVirtioGpu *g) {
         p->layer_lock = OS_UNFAIR_LOCK_INIT;
         pthread_mutex_init(&p->shadow_mu, NULL);
         pthread_mutex_init(&p->drawn_mu, NULL);
+        pthread_mutex_init(&p->cursor_mu, NULL);
         p->capture = getenv("HV_VGPU_CAPTURE") != NULL;
         p->g = g;
         __atomic_store_n(&g->opaque, (__bridge void *)p, __ATOMIC_RELAXED);
+        __atomic_store_n(&g->on_cursor, on_cursor, __ATOMIC_RELEASE);
         __atomic_store_n(&g->on_flush, on_flush, __ATOMIC_RELEASE);
         [p kick]; /* the guest may have set a scanout already */
         return (HvVgpuMetal *)CFBridgingRetain(p);
@@ -630,9 +686,14 @@ void hv_vgpu_metal_destroy(HvVgpuMetal *m) {
         atomic_store(&p->stopping, 1);
         HvVirtioGpu *g = p->g;
         if (__atomic_load_n(&g->opaque, __ATOMIC_ACQUIRE) == (__bridge void *)p) {
+            __atomic_store_n(&g->on_cursor, NULL, __ATOMIC_RELEASE);
             __atomic_store_n(&g->on_flush, NULL, __ATOMIC_RELEASE);
             __atomic_store_n(&g->opaque, NULL, __ATOMIC_RELEASE);
         }
+        pthread_mutex_lock(&p->cursor_mu);
+        p->csink = NULL, p->csink_opaque = NULL;
+        atomic_store(&p->csink_on, 0);
+        pthread_mutex_unlock(&p->cursor_mu);
         os_unfair_lock_lock(&p->layer_lock);
         p->layer = nil;
         p->sink = NULL, p->sink_opaque = NULL;
@@ -692,7 +753,19 @@ void hv_vgpu_metal_set_sink(HvVgpuMetal *m, HvVgpuFrameSink sink, void *opaque) 
 void hv_vgpu_metal_hide_cursor(HvVgpuMetal *m, int hidden) {
     if (!m) return;
     HvVgpuPresenter *p = (__bridge HvVgpuPresenter *)m;
-    if (atomic_exchange(&p->cursor_hidden, !!hidden) != !!hidden) [p kick];
+    if (atomic_exchange(&p->cursor_hidden, !!hidden) != !!hidden) [p cursorEvent];
+}
+
+void hv_vgpu_metal_set_cursor_sink(HvVgpuMetal *m, HvVgpuCursorSink sink, void *opaque) {
+    if (!m) return;
+    HvVgpuPresenter *p = (__bridge HvVgpuPresenter *)m;
+    pthread_mutex_lock(&p->cursor_mu);
+    p->csink = sink, p->csink_opaque = opaque;
+    atomic_store(&p->csink_on, sink != NULL);
+    p->c_sent = 0;
+    pthread_mutex_unlock(&p->cursor_mu);
+    if (sink) [p deliverCursor:YES];
+    [p kick]; /* frames gain or lose the cursor */
 }
 
 void hv_vgpu_metal_stats(HvVgpuMetal *m, HvVgpuStats *out) {
