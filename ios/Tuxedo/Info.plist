@@ -72,7 +72,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Tuxedo asks for Face ID before a machine opens or comes back, and to unlock the passwords a Linux machine keeps in the Keychain.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Tuxedo uses the local network to pair with this iPhone for JIT, to download Linux images from a computer on your network, and to accept connections from your other devices to a Linux machine's port forwards, such as SSH.</string>
+	<string>Tuxedo uses the local network to pair with this iPhone for JIT, to download Linux images from a computer on your network, to accept connections from your other devices to a Linux machine's port forwards, such as SSH, and to send a Linux machine's screen to your iPad and take its touch, mouse and keyboard input.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

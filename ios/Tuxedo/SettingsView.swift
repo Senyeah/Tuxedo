@@ -171,6 +171,7 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Desk.card)
                 .onAppear { screen.refresh() }
+                IPadScreensSection()
                 Section("Appearance") {
                     Picker("Appearance", selection: $appearance) {
                         ForEach(DeskAppearance.allCases) { Text($0.title).tag($0) }

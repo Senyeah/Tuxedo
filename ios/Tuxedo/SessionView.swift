@@ -26,6 +26,7 @@ struct SessionView: View {
     @State private var wizard: AdditionsWizardRequest?
     @State private var pendingWizard: AdditionsWizardRequest? // waits for Details to close: one sheet at a time
     @StateObject private var display = DisplayRouter()
+    @StateObject private var screenLink = ScreenLink(peers: .shared, engine: TuxScreenEngine())
     @State private var error: String?
     @State private var gate: SessionGate // Face ID before a Linux machine runs or comes back
     @State private var gateMessage: String?
@@ -395,6 +396,7 @@ struct SessionView: View {
             additions.stop()
         }
         .modifier(ExternalDisplayModifier(presentation: MachinePresentation(display: display, aspect: layoutAspect)))
+        .modifier(ScreenLinkHooks(link: screenLink, display: display, state: state))
         .task(id: bootAttempt) { await run() }
         .task { await Sharing.followGuestClipboard() }
         .task(id: bootAttempt) { await followGuestKeyboard() }
@@ -571,6 +573,7 @@ struct SessionView: View {
                 padTool("eye.slash", "Hide controls") { hideControls() }
                 padTool("keyboard", "Keyboard") { typing.toggle() }
                 pasteTool(keysMenu: Self.roomForKeysMenu(full.width))
+                if screenLink.tool == .takeBack { padTool(screenLink.toolSymbol, screenLink.toolLabel) { screenLink.toggleTakeBack() } }
                 padTool("info.circle", "Details") { showDetails = true }
                 padTool("power", "Shut down", tint: Desk.bad) { stopTapped() }
             }
@@ -1000,6 +1003,7 @@ struct SessionView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 additionsSection
+                ScreenLinkDetails(link: screenLink)
                 Section("Log") {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(log.suffix(30).enumerated()), id: \.offset) { _, line in
