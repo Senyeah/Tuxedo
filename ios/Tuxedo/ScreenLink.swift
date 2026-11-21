@@ -145,7 +145,17 @@ final class ScreenLink: ObservableObject {
     private var policy = ScreenLinkPolicy()
     private var display: DisplayRouter?
     private let targetID = UUID()
-    private var listeners: [String: (listener: LinkListener, key: Data)] = [:]
+    /// Per paired iPad: an infra listener at once, a peer-to-peer one after `LinkDiscoveryPolicy.fallbackDelay`.
+    private struct Listening {
+        var infra: LinkListener?
+        var p2p: LinkListener?
+        let key: Data
+        var all: [LinkListener] { [infra, p2p].compactMap { $0 } }
+    }
+    private var listeners: [String: Listening] = [:]
+    private var discovery = LinkDiscoveryPolicy()
+    private var fallbackTask: Task<Void, Never>?
+    private var netWatch = AWDLWatch()
     /// The port of each peer's listener. For tests, which dial it.
     private(set) var ports: [String: NWEndpoint.Port] = [:]
     private var knownPeers: [LinkPeer] = []
@@ -190,6 +200,7 @@ final class ScreenLink: ObservableObject {
         guard self.display == nil else { return }
         self.display = display
         display.remoteSink = self
+        LinkNetRegistry.shared.onChange = { c in LinkLog.log("net p2pObjects=\(c.text) all=\(c.totalText)", async: true) }
         display.$guestHidden
             .sink { [weak self] hidden in MainActor.assumeIsolated { self?.guestHidden(hidden) } }
             .store(in: &cancellables)
@@ -244,6 +255,7 @@ final class ScreenLink: ObservableObject {
         statsTask?.cancel()
         statsTask = nil
         display?.remoteSink = nil
+        LinkNetRegistry.shared.onChange = nil
         display = nil
     }
 
@@ -381,7 +393,7 @@ final class ScreenLink: ObservableObject {
             setOnFree: { conn.setOnVideoFree($0) })
     }
 
-    // MARK: listeners: one for each paired iPad, advertised with `for`
+    // MARK: listeners: for each paired iPad, advertised with `for`
 
     private func peersChanged(_ list: [LinkPeer]) {
         knownPeers = list
@@ -395,49 +407,83 @@ final class ScreenLink: ObservableObject {
 
     private func stopListeners() {
         if !listeners.isEmpty { LinkLog.log("listeners stopped (\(listeners.count))") }
-        for (_, l) in listeners { l.listener.stop() }
+        for (_, l) in listeners { l.all.forEach { $0.stop() } }
         listeners = [:]
         ports = [:]
+        fallbackTask?.cancel()
+        fallbackTask = nil
+        discovery.end()
     }
 
-    /// A listener for each paired iPad with its current key. New and changed keys start at once; gone ones stop.
+    /// Infra listeners for each paired iPad with its current key start at once. Peer-to-peer ones start after the delay,
+    /// and only while no link is up. New and changed keys restart; gone ones stop.
     private func reconcileListeners() {
+        if discovery.startedAt == nil {
+            discovery = LinkDiscoveryPolicy()
+            discovery.begin(now: LinkConnection.clock())
+            LinkLog.log("listen p2pMode=\(discovery.mode.rawValue) p2p fallback in \(discovery.mode == .auto ? "\(Int(discovery.delay)) s" : "never (mode)")")
+            scheduleFallback()
+        }
+        let nets = discovery.listeners(now: LinkConnection.clock(), linkUp: active != nil)
         let wanted = Dictionary(uniqueKeysWithValues: knownPeers.compactMap { p in peers.key(for: p.id).map { (p.id, ($0, p)) } })
         for (id, l) in listeners where wanted[id]?.0 != l.key {
             LinkLog.log("listener stopped for=\(id.prefix(8)) (key changed or iPad forgotten)")
-            l.listener.stop()
+            l.all.forEach { $0.stop() }
             listeners[id] = nil
             ports[id] = nil
         }
-        for (id, (key, peer)) in wanted where listeners[id] == nil {
-            let name = String("\(peers.deviceName) for \(peer.name)".prefix(60))
-            let l = LinkListener(deviceID: peers.localDeviceID, name: name, mode: .link, psk: key, identity: id, forScreenID: id)
-            l.onConnection = { [weak self] conn in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.incoming(conn, from: peer) } }
-            }
-            l.onReady = { [weak self] port in
-                LinkLog.log("listener started for=\(id.prefix(8)) name=\(name) port=\(port)")
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.ports[id] = port } }
-            }
-            l.onFailed = { [weak self] why in
-                NSLog("screen link listener: %@", why)
-                LinkLog.log("listener FAILED for=\(id.prefix(8)) error=\(why)")
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.listenerFailed(id) } }
-            }
-            do {
-                try l.start(advertise: advertise)
-                listeners[id] = (l, key)
-            } catch {
-                NSLog("screen link listener: %@", "\(error)")
-                LinkLog.log("listener start threw for=\(id.prefix(8)) error=\(error)")
-            }
+        for (id, (key, peer)) in wanted {
+            var set = listeners[id] ?? Listening(key: key)
+            if nets.contains(.infra), set.infra == nil { set.infra = startListener(id: id, key: key, peer: peer, net: .infra) }
+            if nets.contains(.p2p), set.p2p == nil { set.p2p = startListener(id: id, key: key, peer: peer, net: .p2p) }
+            if !set.all.isEmpty { listeners[id] = set }
+        }
+        logNet("listeners reconciled")
+    }
+
+    private func startListener(id: String, key: Data, peer: LinkPeer, net: LinkNet) -> LinkListener? {
+        let name = String("\(peers.deviceName) for \(peer.name)".prefix(60))
+        let l = LinkListener(deviceID: peers.localDeviceID, name: name, mode: .link, psk: key, identity: id, forScreenID: id, peerToPeer: net == .p2p)
+        l.onConnection = { [weak self] conn in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.incoming(conn, from: peer, net: net) } }
+        }
+        l.onReady = { [weak self] port in
+            LinkLog.log("listener started for=\(id.prefix(8)) net=\(net.rawValue) name=\(name) port=\(port)")
+            DispatchQueue.main.async { MainActor.assumeIsolated { if net == .infra || self?.ports[id] == nil { self?.ports[id] = port } } }
+        }
+        l.onFailed = { [weak self] why in
+            NSLog("screen link listener: %@", why)
+            LinkLog.log("listener FAILED for=\(id.prefix(8)) net=\(net.rawValue) error=\(why)")
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.listenerFailed(id) } }
+        }
+        do {
+            try l.start(advertise: advertise)
+            return l
+        } catch {
+            NSLog("screen link listener: %@", "\(error)")
+            LinkLog.log("listener start threw for=\(id.prefix(8)) net=\(net.rawValue) error=\(error)")
+            return nil
+        }
+    }
+
+    /// The p2p listeners start here when the delay has passed with no link.
+    private func scheduleFallback() {
+        fallbackTask?.cancel()
+        fallbackTask = nil
+        guard let at = discovery.fallbackAt else { return }
+        fallbackTask = Task { [weak self] in
+            let wait = at - LinkConnection.clock()
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000) }
+            guard !Task.isCancelled, let self, self.policy.listening, self.active == nil else { return }
+            LinkLog.log("no link yet: peer-to-peer listeners start")
+            self.reconcileListeners()
         }
     }
 
     private func listenerFailed(_ id: String) {
         guard let l = listeners[id] else { return }
         LinkLog.log("listener restart in 2 s for=\(id.prefix(8))")
-        l.listener.stop()
+        l.all.forEach { $0.stop() }
         listeners[id] = nil
         ports[id] = nil
         // Try again after a pause while the machine runs.
@@ -448,9 +494,16 @@ final class ScreenLink: ObservableObject {
         }
     }
 
+    /// One `[net]`-style line: AWDL state and the peer-to-peer objects held.
+    private func logNet(_ why: String) {
+        let s = netWatch.sample()
+        LinkLog.log("net \(why): \(s.text) addressed=\(s.addressed) p2pObjects=\(LinkNetRegistry.shared.counts.text) all=\(LinkNetRegistry.shared.counts.totalText)")
+        if let c = s.change { LinkLog.log("net \(c)") }
+    }
+
     // MARK: connections
 
-    private func incoming(_ conn: LinkConnection, from peer: LinkPeer) {
+    private func incoming(_ conn: LinkConnection, from peer: LinkPeer, net: LinkNet) {
         if running {
             LinkLog.log("connection REFUSED peer=\(peer.name): the policy was busy")
             conn.close()
@@ -462,7 +515,7 @@ final class ScreenLink: ObservableObject {
             conn.close()
             return
         }
-        LinkLog.log("connection accepted peer=\(peer.name)")
+        LinkLog.log("connection accepted peer=\(peer.name) net=\(net.rawValue)")
         generation += 1
         let gen = generation
         active = Active(connection: conn, peer: peer, generation: gen)
@@ -490,6 +543,7 @@ final class ScreenLink: ObservableObject {
         // One iPad at a time: no listener while linked, and no pairing listener waiting either.
         for c in policy.listenCommands() { execute(c) }
         peers.linkStarted()
+        logNet("link start")
         settle()
     }
 
@@ -646,6 +700,9 @@ final class ScreenLink: ObservableObject {
         if let r = engine.remoteCounts() {
             line += " | engine plug=\(r.plug) touch=\(r.touch) frame=\(r.touchFrame) cancel=\(r.touchCancel) mouse=\(r.mouse) refused=\(r.refused)"
         }
+        let net = netWatch.sample()
+        line += " | \(net.text) p2pObjects=\(LinkNetRegistry.shared.counts.text)"
+        if let change = net.change { LinkLog.log("net \(change)") }
         LinkLog.log(line, async: true)
     }
 }

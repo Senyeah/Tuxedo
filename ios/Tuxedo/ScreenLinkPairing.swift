@@ -92,10 +92,12 @@ final class PhonePairingSession {
     private let save: (Data, String, String) -> Void
     private var flow = PhonePairingFlow()
     private var ended = false
+    private var registryID: Int?
 
     init(connection: NWConnection, save: @escaping (Data, String, String) -> Void) {
         self.connection = connection
         self.save = save
+        registryID = LinkNetRegistry.shared.track(.connection, p2p: connection.parameters.includePeerToPeer)
     }
 
     func start() {
@@ -169,6 +171,7 @@ final class PhonePairingSession {
         ended = true
         connection.stateUpdateHandler = nil
         connection.cancel()
+        LinkNetRegistry.shared.release(registryID)
         DispatchQueue.main.async { self.onEnded?(failure) }
     }
 }
@@ -192,7 +195,9 @@ final class ScreenPeers: ObservableObject {
     /// False in tests: no Bonjour, a port to dial.
     let advertise: Bool
     private(set) var pairingPort: NWEndpoint.Port?
-    private var listener: LinkListener?
+    private var listeners: [LinkNet: LinkListener] = [:]
+    private var discovery = LinkDiscoveryPolicy()
+    private var fallbackTask: Task<Void, Never>?
     private var session: PhonePairingSession?
 
     init(store: LinkKeyStoring, deviceName: String, advertise: Bool = true) {
@@ -222,12 +227,34 @@ final class ScreenPeers: ObservableObject {
 
     func startPairing() {
         cancelPairing()
-        let l = LinkListener(deviceID: localDeviceID, name: deviceName, mode: .pair, psk: nil, identity: nil)
+        discovery = LinkDiscoveryPolicy()
+        discovery.begin(now: LinkConnection.clock())
+        guard let first = discovery.listeners(now: LinkConnection.clock(), linkUp: false).sorted(by: { $0.rawValue < $1.rawValue }).first,
+              startPairListener(first) else {
+            pairing = .failed("The iPhone could not start listening. Check that Local Network access is on.")
+            return
+        }
+        pairing = .waiting
+        // Peer-to-peer (AWDL) only when nothing paired on infrastructure Wi-Fi within the delay.
+        if let at = discovery.fallbackAt {
+            fallbackTask = Task { [weak self] in
+                let wait = at - LinkConnection.clock()
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000) }
+                guard !Task.isCancelled, let self, self.pairing == .waiting, self.session == nil else { return }
+                _ = self.startPairListener(.p2p)
+            }
+        }
+    }
+
+    @discardableResult
+    private func startPairListener(_ net: LinkNet) -> Bool {
+        guard listeners[net] == nil else { return true }
+        let l = LinkListener(deviceID: localDeviceID, name: deviceName, mode: .pair, psk: nil, identity: nil, peerToPeer: net == .p2p)
         l.onRawConnection = { [weak self] c in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.accept(c) } }
         }
         l.onReady = { [weak self] port in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.pairingPort = port } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { if net == .infra || self?.pairingPort == nil { self?.pairingPort = port } } }
         }
         l.onFailed = { [weak self] why in
             NSLog("screen pairing listener: %@", why)
@@ -238,11 +265,19 @@ final class ScreenPeers: ObservableObject {
         do {
             try l.start(advertise: advertise)
         } catch {
-            pairing = .failed("The iPhone could not start listening. Check that Local Network access is on.")
-            return
+            return false
         }
-        listener = l
-        pairing = .waiting
+        listeners[net] = l
+        return true
+    }
+
+    private func stopPairListeners() {
+        fallbackTask?.cancel()
+        fallbackTask = nil
+        for l in listeners.values { l.stop() }
+        listeners = [:]
+        discovery.end()
+        pairingPort = nil
     }
 
     /// A link started. A pairing listener that waits stops, since it keeps AWDL on. A run that shows a code goes on.
@@ -259,9 +294,7 @@ final class ScreenPeers: ObservableObject {
             session?.cancel()
         }
         session = nil
-        listener?.stop()
-        listener = nil
-        pairingPort = nil
+        stopPairListeners()
         pairing = .idle
     }
 
@@ -287,9 +320,7 @@ final class ScreenPeers: ObservableObject {
         s.onEnded = { [weak self, weak s] failure in
             guard let self, self.session === s else { return }
             self.session = nil
-            self.listener?.stop()
-            self.listener = nil
-            self.pairingPort = nil
+            self.stopPairListeners()
             if let failure {
                 NSLog("screen pairing: %@", failure)
                 self.pairing = .failed("Pairing stopped. Check that both devices have Wi-Fi on, then try again.")
@@ -298,15 +329,14 @@ final class ScreenPeers: ObservableObject {
             }
         }
         session = s
+        stopPairListeners() // one run at a time: no listener, so no AWDL, during it
         s.start()
     }
 
     private func fail(_ why: String) {
         session?.cancel()
         session = nil
-        listener?.stop()
-        listener = nil
-        pairingPort = nil
+        stopPairListeners()
         pairing = .failed(why)
     }
 }

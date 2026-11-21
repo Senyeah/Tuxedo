@@ -21,9 +21,12 @@ final class PairingSession {
 
     private let identityFrame: Data
 
-    init(endpoint: NWEndpoint, deviceID: String, name: String) {
+    private var registryID: Int?
+
+    init(endpoint: NWEndpoint, deviceID: String, name: String, peerToPeer: Bool = false) {
         identityFrame = PairingIdentityFrame.frame(deviceID: deviceID, name: name)
-        connection = NWConnection(to: endpoint, using: LinkParameters.make(psk: nil, identity: nil))
+        connection = NWConnection(to: endpoint, using: LinkParameters.make(psk: nil, identity: nil, peerToPeer: peerToPeer))
+        registryID = LinkNetRegistry.shared.track(.connection, p2p: peerToPeer)
     }
 
     func start() {
@@ -37,6 +40,7 @@ final class PairingSession {
             ended = true
             connection.stateUpdateHandler = nil
             connection.cancel()
+            LinkNetRegistry.shared.release(registryID)
         }
     }
 
@@ -101,6 +105,7 @@ final class PairingSession {
         ended = true
         connection.stateUpdateHandler = nil
         connection.cancel()
+        LinkNetRegistry.shared.release(registryID)
     }
 
     private func fail(_ why: String) {
@@ -108,6 +113,7 @@ final class PairingSession {
         ended = true
         connection.stateUpdateHandler = nil
         connection.cancel()
+        LinkNetRegistry.shared.release(registryID)
         DispatchQueue.main.async { self.onFailed?(why) }
     }
 }
