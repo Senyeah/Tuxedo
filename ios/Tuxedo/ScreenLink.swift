@@ -14,6 +14,36 @@ struct ScreenLinkMedia {
     var audio: (Data) -> Void
     /// Asked before each frame: true means the encoder must make a key frame.
     var wantsKeyframe: () -> Bool
+    /// A video frame waits for the network. Cheap, any thread.
+    var videoBusy: () -> Bool
+    /// Called on the connection's queue when the last waiting video frame has left. nil clears it.
+    var setOnFree: ((() -> Void)?) -> Void
+}
+
+/// What the media path counted, for the stats line. The delays cover the time since the last call.
+struct ScreenLinkMediaStats {
+    var sinkFrames: UInt64 = 0
+    var submitted: UInt64 = 0
+    var skipped: UInt64 = 0
+    var replaced: UInt64 = 0
+    var encoderOut: UInt64 = 0
+    var keyFrames: UInt64 = 0
+    var encoderDropped: UInt64 = 0
+    var outBytes: UInt64 = 0
+    var largestFrame = 0
+    var hasStale = false
+    var ackTimeouts: UInt64 = 0
+    var encoderStalls: UInt64 = 0
+    var acksWork = true
+    var hardware = -1
+    var lowLatency = -1
+    var sinkToOutput = DelayStats()
+    var ackDelay = DelayStats()
+}
+
+/// Remote calls that reached the engine, and calls the bridge refused because the machine did not run.
+struct ScreenLinkRemoteCounts {
+    var plug: UInt64 = 0, touch: UInt64 = 0, touchFrame: UInt64 = 0, touchCancel: UInt64 = 0, mouse: UInt64 = 0, refused: UInt64 = 0
 }
 
 /// The engine calls ScreenLink makes. TuxScreenEngine is the real one. All calls come from the main thread.
@@ -32,14 +62,25 @@ protocol ScreenLinkEngine: AnyObject {
     /// Frames and sound pass (true) or are dropped (false).
     func setSending(_ on: Bool)
     func requestKeyframe()
+    /// The iPad handled the video frame with this pts and every one before it.
+    func videoAck(pts: UInt64)
+    func mediaStats() -> ScreenLinkMediaStats?
+    func remoteCounts() -> ScreenLinkRemoteCounts?
+}
+
+extension ScreenLinkEngine {
+    func videoAck(pts: UInt64) {}
+    func mediaStats() -> ScreenLinkMediaStats? { nil }
+    func remoteCounts() -> ScreenLinkRemoteCounts? { nil }
 }
 
 /// The iPad as the screen of the running machine. One per session, owned by SessionView. Main actor.
 /// The decisions are in ScreenLinkPolicy. This class runs its commands against the network, the router and the engine.
 @MainActor
 final class ScreenLink: ObservableObject {
-    static let bitrate: UInt32 = 20_000_000
+    static let bitrate: UInt32 = 12_000_000
     static let maxFPS: UInt32 = 60
+    static let statsInterval: TimeInterval = 2
 
     enum Tool: Equatable {
         /// An iPad has the picture: "Take the picture back".
@@ -76,6 +117,22 @@ final class ScreenLink: ObservableObject {
     private var wake: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
     private var observers: [NSObjectProtocol] = []
+    /// Why the next close happens, for the log.
+    private var cause = "unknown"
+    private var nextKeyframeSource = "resume (un-hide, wake, or the router gave the picture back)"
+    private var rx = Received()
+    private var statsTask: Task<Void, Never>?
+    private var statsAt: TimeInterval = 0
+    private var statsVideoBytes: UInt64 = 0
+    private var statsLoggedEncoder = false
+
+    /// Messages from the iPad, counted for each connection.
+    private struct Received {
+        var touch = 0, touchFrame = 0, touchCancel = 0, mouse = 0, key = 0, ack = 0, needKey = 0
+        /// Input messages the policy dropped.
+        var gated = 0
+        var gateLogged = false
+    }
 
     init(peers: ScreenPeers, engine: ScreenLinkEngine, advertise: Bool = true,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -120,17 +177,31 @@ final class ScreenLink: ObservableObject {
         }
     }
 
-    func machine(running on: Bool) { dispatch { [now] p in p.machine(running: on, now: now()) } }
-    func appActive(_ on: Bool) { dispatch { [now] p in p.appActive(on, now: now()) } }
-    func guestHidden(_ hidden: Bool) { dispatch { [now] p in p.guestHidden(hidden, now: now()) } }
+    func machine(running on: Bool) {
+        LinkLog.log("machine running=\(on)")
+        if !on { cause = "machine stopped" }
+        dispatch { [now] p in p.machine(running: on, now: now()) }
+    }
+    func appActive(_ on: Bool) {
+        LinkLog.log("app active=\(on)")
+        dispatch { [now] p in p.appActive(on, now: now()) }
+    }
+    func guestHidden(_ hidden: Bool) {
+        LinkLog.log("guest hidden=\(hidden)")
+        if !hidden { nextKeyframeSource = "un-hide" }
+        dispatch { [now] p in p.guestHidden(hidden, now: now()) }
+    }
 
     /// The session ends: the link goes as if the machine stopped, and every listener stops.
     func end() {
+        cause = "the session ended"
         machine(running: false)
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers = []
         cancellables.removeAll()
         wake?.cancel()
+        statsTask?.cancel()
+        statsTask = nil
         display?.remoteSink = nil
         display = nil
     }
@@ -138,8 +209,13 @@ final class ScreenLink: ObservableObject {
     /// The toolbar item: take the picture back, or send it to the iPad again.
     func toggleTakeBack() {
         let take = tool == .takeBack
+        LinkLog.log("toolbar: \(take ? "take the picture back" : "send the picture to the iPad")")
+        if take { cause = "picture taken back by the owner" }
         dispatch { [now] p in p.takeBack(take, now: now()) }
     }
+
+    /// The counters of the linked connection. For tests.
+    func activeStats() -> LinkConnectionStats? { active?.connection.statsSnapshot() }
 
     var toolLabel: String { tool == .send ? "Send the picture to the iPad" : "Take the picture back" }
     var toolSymbol: String { tool == .send ? "ipad.and.arrow.forward" : "ipad.landscape" }
@@ -177,6 +253,7 @@ final class ScreenLink: ObservableObject {
             let wait = at - clock()
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000) }
             guard !Task.isCancelled else { return }
+            self?.cause = "timer (the phone was inactive too long)"
             self?.dispatch { p in p.tick(now: clock()) }
         }
     }
@@ -184,32 +261,47 @@ final class ScreenLink: ObservableObject {
     private func execute(_ c: ScreenLinkPolicy.Command) {
         switch c {
         case let .listen(on):
+            LinkLog.log("listen \(on ? "on" : "off") (paired iPads: \(knownPeers.count))")
             if on { reconcileListeners() } else { stopListeners() }
         case let .addTarget(w, h):
+            LinkLog.log("remote target add \(w)x\(h)")
+            nextKeyframeSource = "connect"
             guard let display else { break }
             display.connectRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)))
             // A wired monitor may already be in front of the iPad: the router did not call back.
             if !display.isRemote { pending.append { [now] p in p.routed(false, now: now()) } }
         case let .updateTarget(w, h):
+            LinkLog.log("remote target update \(w)x\(h)")
             display?.updateRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)))
         case .removeTarget:
+            LinkLog.log("remote target remove")
             display?.disconnect(targetID)
         case let .plug(on):
+            LinkLog.log("plug \(on ? "on" : "off") (call made now)")
             engine.plug(on)
         case .startMedia:
+            LinkLog.log("media start bitrate=\(Self.bitrate) maxFPS=\(Self.maxFPS)")
             if let conn = active?.connection {
                 engine.startMedia(bitrate: Self.bitrate, maxFPS: Self.maxFPS, output: Self.media(for: conn))
             }
         case .stopMedia:
+            LinkLog.log("media stop")
             engine.stopMedia()
         case let .sending(on):
+            LinkLog.log("sending \(on ? "on" : "off")")
             engine.setSending(on)
         case .keyframe:
+            LinkLog.log("keyframe requested source=\(nextKeyframeSource)")
+            nextKeyframeSource = "resume (un-hide, wake, or the router gave the picture back)"
             engine.requestKeyframe()
         case let .send(m):
+            if case let .state(st) = m { LinkLog.log("state sent \(st)") }
             active?.connection.send(m)
         case let .closeConnection(flush):
             guard let a = active else { break }
+            LinkLog.log("close peer=\(a.peer.name) flush=\(flush) cause=\(cause)")
+            cause = "unknown"
+            stopStats()
             active = nil
             generation += 1
             a.connection.onMessage = nil
@@ -237,11 +329,16 @@ final class ScreenLink: ObservableObject {
     /// The engine's threads talk to the connection directly: it queues, and drops what the policy of its queue says.
     private static func media(for conn: LinkConnection) -> ScreenLinkMedia {
         ScreenLinkMedia(
-            format: { w, h, sets in conn.send(.videoFormat(width: w, height: h, parameterSets: sets)) },
+            format: { w, h, sets in
+                LinkLog.log("videoFormat sent \(w)x\(h) parameterSets=\(sets.count)")
+                conn.send(.videoFormat(width: w, height: h, parameterSets: sets))
+            },
             frame: { data, key, pts in conn.send(.videoFrame(ptsNanos: pts, keyframe: key, data: data)) },
             audioFormat: { rate, channels in conn.send(.audioFormat(rate: rate, channels: channels)) },
             audio: { conn.send(.audio($0)) },
-            wantsKeyframe: { conn.takeNeedsKeyframe() })
+            wantsKeyframe: { conn.takeNeedsKeyframe() },
+            videoBusy: { conn.isVideoBusy },
+            setOnFree: { conn.setOnVideoFree($0) })
     }
 
     // MARK: listeners: one for each paired iPad, advertised with `for`
@@ -251,11 +348,13 @@ final class ScreenLink: ObservableObject {
         dispatch { p in p.peers(count: list.count) }
         if policy.listening { reconcileListeners() }
         if let a = active, !list.contains(where: { $0.id == a.peer.id }) {
-            dispatch { [now] p in p.closed(now: now()) } // forgotten while linked
+            cause = "the iPad was forgotten while linked"
+            dispatch { [now] p in p.closed(now: now()) }
         }
     }
 
     private func stopListeners() {
+        if !listeners.isEmpty { LinkLog.log("listeners stopped (\(listeners.count))") }
         for (_, l) in listeners { l.listener.stop() }
         listeners = [:]
         ports = [:]
@@ -265,6 +364,7 @@ final class ScreenLink: ObservableObject {
     private func reconcileListeners() {
         let wanted = Dictionary(uniqueKeysWithValues: knownPeers.compactMap { p in peers.key(for: p.id).map { (p.id, ($0, p)) } })
         for (id, l) in listeners where wanted[id]?.0 != l.key {
+            LinkLog.log("listener stopped for=\(id.prefix(8)) (key changed or iPad forgotten)")
             l.listener.stop()
             listeners[id] = nil
             ports[id] = nil
@@ -276,10 +376,12 @@ final class ScreenLink: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.incoming(conn, from: peer) } }
             }
             l.onReady = { [weak self] port in
+                LinkLog.log("listener started for=\(id.prefix(8)) name=\(name) port=\(port)")
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.ports[id] = port } }
             }
             l.onFailed = { [weak self] why in
                 NSLog("screen link listener: %@", why)
+                LinkLog.log("listener FAILED for=\(id.prefix(8)) error=\(why)")
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.listenerFailed(id) } }
             }
             do {
@@ -287,12 +389,14 @@ final class ScreenLink: ObservableObject {
                 listeners[id] = (l, key)
             } catch {
                 NSLog("screen link listener: %@", "\(error)")
+                LinkLog.log("listener start threw for=\(id.prefix(8)) error=\(error)")
             }
         }
     }
 
     private func listenerFailed(_ id: String) {
         guard let l = listeners[id] else { return }
+        LinkLog.log("listener restart in 2 s for=\(id.prefix(8))")
         l.listener.stop()
         listeners[id] = nil
         ports[id] = nil
@@ -307,10 +411,23 @@ final class ScreenLink: ObservableObject {
     // MARK: connections
 
     private func incoming(_ conn: LinkConnection, from peer: LinkPeer) {
-        guard !running, policy.incoming() else { conn.close(); return }
+        if running {
+            LinkLog.log("connection REFUSED peer=\(peer.name): the policy was busy")
+            conn.close()
+            return
+        }
+        let why = policy.refusalReason
+        guard policy.incoming() else {
+            LinkLog.log("connection REFUSED peer=\(peer.name): \(why ?? "policy said no")")
+            conn.close()
+            return
+        }
+        LinkLog.log("connection accepted peer=\(peer.name)")
         generation += 1
         let gen = generation
         active = Active(connection: conn, peer: peer, generation: gen)
+        rx = Received()
+        startStats(conn)
         conn.onState = { [weak self] s in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectionState(s, gen) } }
         }
@@ -323,29 +440,123 @@ final class ScreenLink: ObservableObject {
 
     private func connectionState(_ s: LinkConnectionState, _ gen: Int) {
         guard gen == active?.generation else { return }
-        if case .closed = s { dispatch { [now] p in p.closed(now: now()) } }
+        switch s {
+        case .connecting:
+            break
+        case .ready:
+            LinkLog.log("tls ready peer=\(active?.peer.name ?? "?")")
+        case let .closed(reason):
+            LinkLog.log("connection closed peer=\(active?.peer.name ?? "?") reason=\(reason ?? "closed by this side")")
+            cause = "connection ended (\(reason ?? "closed"))"
+            dispatch { [now] p in p.closed(now: now()) }
+        }
     }
 
     private func received(_ m: LinkMessage, _ gen: Int) {
         guard gen == active?.generation else { return }
         switch m {
-        case let .hello(version, width, height, _, hevc):
+        case let .hello(version, width, height, scale, hevc):
+            LinkLog.log("hello version=\(version) size=\(width)x\(height) scale=\(scale) hevc=\(hevc)")
+            cause = "hello refused (version \(version), hevc \(hevc), size \(width)x\(height))"
             dispatch { [now] p in p.hello(version: version, width: width, height: height, hevc: hevc, now: now()) }
         case let .touch(slot, phase, x, y):
+            rx.touch += 1
+            noteInput("touch", rx.touch, "slot=\(slot) phase=\(phase) x=\(x) y=\(y)")
             dispatch { p in p.input(.touch(slot: slot, phase: phase, x: x, y: y)) }
         case .touchFrame:
+            rx.touchFrame += 1
+            noteGate()
             dispatch { p in p.input(.touchFrame) }
         case .touchCancel:
+            rx.touchCancel += 1
+            noteGate()
             dispatch { p in p.input(.touchCancel) }
         case let .mouse(dx, dy, buttons, wheel, pan):
+            rx.mouse += 1
+            noteInput("mouse", rx.mouse, "dx=\(dx) dy=\(dy) buttons=\(buttons) wheel=\(wheel) pan=\(pan)")
             dispatch { p in p.input(.mouse(dx: dx, dy: dy, buttons: buttons, wheel: wheel, pan: pan)) }
         case let .key(usage, down):
+            rx.key += 1
+            noteInput("key", rx.key, "usage=\(usage) down=\(down)")
             dispatch { p in p.input(.key(usage: usage, down: down)) }
         case .needKeyframe:
+            rx.needKey += 1
+            LinkLog.log("keyframe requested source=ipad mediaOn=\(policy.mediaOn)")
             if policy.mediaOn { engine.requestKeyframe() }
+        case let .videoAck(pts):
+            rx.ack += 1
+            engine.videoAck(pts: pts)
         default:
             break
         }
+    }
+
+    /// Counts an input message the policy will drop, and logs the first 12 of a kind.
+    private func noteInput(_ kind: String, _ n: Int, _ detail: String) {
+        if n <= 12 { LinkLog.log("rx \(kind) #\(n) \(detail) accepted=\(policy.acceptsInput)") }
+        noteGate()
+    }
+
+    private func noteGate() {
+        guard let why = policy.inputGateReason else { return }
+        rx.gated += 1
+        if !rx.gateLogged {
+            rx.gateLogged = true
+            LinkLog.log("input gate CLOSED: \(why); input from the iPad is dropped")
+        }
+    }
+
+    // MARK: stats
+
+    private func startStats(_ conn: LinkConnection) {
+        statsTask?.cancel()
+        statsAt = now()
+        statsVideoBytes = 0
+        statsLoggedEncoder = false
+        _ = conn.statsSnapshot(resetWindow: true)
+        statsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.statsInterval * 1e9))
+                guard !Task.isCancelled else { return }
+                self?.logStats()
+            }
+        }
+    }
+
+    private func stopStats() {
+        if active != nil { logStats() }
+        statsTask?.cancel()
+        statsTask = nil
+    }
+
+    private func logStats() {
+        guard let a = active else { return }
+        let t = now()
+        let dt = max(t - statsAt, 0.001)
+        statsAt = t
+        let c = a.connection.statsSnapshot(resetWindow: true)
+        let mbit = Double(c.videoBytes &- statsVideoBytes) * 8 / dt / 1e6
+        statsVideoBytes = c.videoBytes
+        var line = String(format: "stats %.1fs", dt)
+        if let m = engine.mediaStats() {
+            line += " | sink=\(m.sinkFrames) submitted=\(m.submitted) skipped=\(m.skipped) replaced=\(m.replaced) stale=\(m.hasStale ? 1 : 0)"
+            line += " | enc out=\(m.encoderOut) key=\(m.keyFrames) drop=\(m.encoderDropped) stalls=\(m.encoderStalls)"
+            line += " | sent frames=\(c.videoFrames) qdrop=\(c.queueDrops) qkey=\(c.queueKeyRequests)"
+            line += String(format: " video=%.2fMbit/s largest=%dKB audio=%dB", mbit, max(m.largestFrame, c.largestVideo) / 1024, Int(c.audioBytes))
+            line += " | delay sink>enc=\(m.sinkToOutput.text) enc>write=\(c.writeDelay.text) send>ack=\(m.ackDelay.text) ackTimeouts=\(m.ackTimeouts) acks=\(m.acksWork ? "ok" : "OFF")"
+            if m.hardware >= 0, !statsLoggedEncoder {
+                statsLoggedEncoder = true
+                LinkLog.log("encoder session hardware=\(m.hardware) lowLatency=\(m.lowLatency) bitrate=\(Self.bitrate)")
+            }
+        } else {
+            line += " | no media"
+        }
+        line += " | rtt=\(c.rtt.text)"
+        line += " | rx touch=\(rx.touch) frame=\(rx.touchFrame) cancel=\(rx.touchCancel) mouse=\(rx.mouse) key=\(rx.key) ack=\(rx.ack) gated=\(rx.gated)"
+        if let r = engine.remoteCounts() {
+            line += " | engine plug=\(r.plug) touch=\(r.touch) frame=\(r.touchFrame) cancel=\(r.touchCancel) mouse=\(r.mouse) refused=\(r.refused)"
+        }
+        LinkLog.log(line)
     }
 }
 

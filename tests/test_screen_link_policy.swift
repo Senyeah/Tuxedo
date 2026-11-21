@@ -35,6 +35,26 @@ struct ScreenLinkPolicyTests {
             check(!p.incoming(), "no machine refuses")
         }
 
+        // The log's reasons: why input is dropped and why a connection is refused. The phone's input mode plays no part.
+        do {
+            var p = P()
+            check(p.refusalReason == "machine not running" && p.inputGateReason == "link not active (idle)", "idle reasons")
+            _ = p.machine(running: true, now: 0)
+            check(p.refusalReason == "no paired iPad", "no peers")
+            _ = p.peers(count: 1)
+            check(p.refusalReason == nil, "would accept")
+            _ = p.incoming()
+            check(p.refusalReason == "a link is already waitingHello", "busy")
+            _ = p.hello(version: LinkMessage.protocolVersion, width: 100, height: 100, hevc: true, now: 1)
+            check(p.acceptsInput && p.inputGateReason == nil, "input flows on an active link")
+            _ = p.guestHidden(true, now: 2)
+            check(!p.acceptsInput && p.inputGateReason == "guest hidden", "hidden guest gates input")
+            check(p.input(.touchFrame).isEmpty, "gated input makes no command")
+            _ = p.guestHidden(false, now: 3)
+            _ = p.appActive(false, now: 4)
+            check(p.acceptsInput, "a phone in the background does not gate input")
+        }
+
         // One iPad at a time.
         do {
             var p = P()

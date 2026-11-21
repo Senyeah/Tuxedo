@@ -1,20 +1,80 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
+import IOSurface
 import os
 
 /// ScreenLink's calls into the engine: remote input, the frame sink with its HEVC encoder, and the sound tap.
 @MainActor
 final class TuxScreenEngine: ScreenLinkEngine {
+    /// A presented frame that was skipped: kept, with its use count, until the link has room.
+    private struct Held {
+        let surface: IOSurfaceRef
+        let time: UInt64
+    }
+
+    /// Everything the callbacks share, under one lock. The encoder is only called with the lock held and `closed` false.
+    private struct Flow {
+        var flow = VideoFlow<Held>()
+        var encoder: OpaquePointer?
+        var closed = false
+        var sinkFrames: UInt64 = 0
+        var encoderOut: UInt64 = 0
+        var keyFrames: UInt64 = 0
+        var outBytes: UInt64 = 0
+        var largest = 0
+        var sinkAt: [UInt64: TimeInterval] = [:]
+        var sinkToOutput = DelayStats()
+    }
+
     /// What the C callbacks see. Held by an Unmanaged reference from the encoder and both sinks.
     private final class Media {
         let output: ScreenLinkMedia
-        var encoder: OpaquePointer?
+        let flow = OSAllocatedUnfairLock(initialState: Flow())
         let sending = OSAllocatedUnfairLock(initialState: false)
         // Touched only on the sound thread.
         var audioRate: UInt32 = 0
         var audioChannels: UInt32 = 0
+        // Main actor only.
+        var hardware: Int32 = -1
+        var lowLatency: Int32 = -1
 
         init(_ output: ScreenLinkMedia) { self.output = output }
+
+        static func release(_ held: Held?) {
+            guard let held else { return }
+            IOSurfaceDecrementUseCount(held.surface)
+        }
+
+        /// Gives a frame to the encoder, with the key frame the link asked for. Under the lock.
+        func encode(_ f: inout Flow, _ held: Held) {
+            guard let e = f.encoder else { return }
+            if output.wantsKeyframe() {
+                LinkLog.log("keyframe requested source=queue-drop (the link queue dropped a video frame)")
+                hv_screen_encoder_keyframe(e)
+            }
+            hv_screen_encoder_encode(e, held.surface, held.time)
+        }
+
+        func encoderDropped(_ f: Flow) -> UInt64 {
+            guard let e = f.encoder else { return 0 }
+            var done: UInt64 = 0, dropped: UInt64 = 0
+            hv_screen_encoder_stats(e, &done, &dropped)
+            return dropped
+        }
+
+        /// The link, the encoder or the ack freed room: the stale frame goes in.
+        func pump() {
+            let now = LinkConnection.clock()
+            var taken: Held?
+            flow.withLock { f in
+                guard !f.closed, f.encoder != nil else { return }
+                let busy = output.videoBusy()
+                guard let h = f.flow.takeStale(linkBusy: busy, encoderDropped: encoderDropped(f), now: now) else { return }
+                encode(&f, h)
+                taken = h
+            }
+            Media.release(taken) // the encoder holds its own use count
+        }
     }
 
     private var media: (state: Media, ref: UnsafeMutableRawPointer)?
@@ -51,16 +111,37 @@ final class TuxScreenEngine: ScreenLinkEngine {
             frame: { opaque, data, len, keyframe, time in
                 guard let opaque, let data else { return }
                 let m = Unmanaged<Media>.fromOpaque(opaque).takeUnretainedValue()
+                let now = LinkConnection.clock()
                 m.output.frame(Data(bytes: data, count: len), keyframe != 0, time)
+                m.flow.withLock { f in
+                    guard !f.closed else { return }
+                    f.flow.encoderOutput(pts: time, now: now)
+                    f.encoderOut += 1
+                    if keyframe != 0 { f.keyFrames += 1 }
+                    f.outBytes += UInt64(len)
+                    f.largest = max(f.largest, len)
+                    // The encoder may have moved the pts by 1 ns to keep it rising.
+                    if let at = f.sinkAt[time] ?? f.sinkAt[time &- 1] { f.sinkToOutput.add(now - at) }
+                    f.sinkAt = f.sinkAt.filter { $0.key > time }
+                }
                 // The connection may have dropped a frame: the next one must be a key frame.
-                if m.output.wantsKeyframe(), let e = m.encoder { hv_screen_encoder_keyframe(e) }
+                m.flow.withLock { f in
+                    if m.output.wantsKeyframe(), let e = f.encoder, !f.closed {
+                        LinkLog.log("keyframe requested source=queue-drop (the link queue dropped a video frame)")
+                        hv_screen_encoder_keyframe(e)
+                    }
+                }
+                m.pump()
             })
         guard let encoder = hv_screen_encoder_create(&out, ref, bitrate, maxFPS) else {
+            LinkLog.log("encoder create FAILED bitrate=\(bitrate) maxFPS=\(maxFPS)")
             Unmanaged<Media>.fromOpaque(ref).release()
             return
         }
-        state.encoder = encoder
+        LinkLog.log("encoder created bitrate=\(bitrate) maxFPS=\(maxFPS) (hardware and low-latency are known after the first frame)")
+        state.flow.withLock { $0.encoder = encoder }
         media = (state, ref)
+        output.setOnFree { [weak state] in state?.pump() }
         tux_vm_set_audio_sink({ opaque, frames, count, channels, rate in
             guard let opaque, let frames else { return }
             let m = Unmanaged<Media>.fromOpaque(opaque).takeUnretainedValue()
@@ -73,28 +154,113 @@ final class TuxScreenEngine: ScreenLinkEngine {
             m.output.audio(Data(bytes: frames, count: Int(count) * Int(channels) * 2))
         }, ref)
         tux_vm_set_display_sink({ opaque, surface, _, _, time in
-            guard let opaque else { return }
+            guard let opaque, let surface else { return }
             let m = Unmanaged<Media>.fromOpaque(opaque).takeUnretainedValue()
-            guard m.sending.withLock({ $0 }), let e = m.encoder else { return }
-            if m.output.wantsKeyframe() { hv_screen_encoder_keyframe(e) }
-            hv_screen_encoder_encode(e, surface, time)
+            guard m.sending.withLock({ $0 }) else { return }
+            let now = LinkConnection.clock()
+            let busy = m.output.videoBusy()
+            var discard: Held?
+            m.flow.withLock { f in
+                guard !f.closed, f.encoder != nil else { return }
+                f.sinkFrames += 1
+                f.sinkAt[time] = now
+                let held = Held(surface: surface, time: time)
+                let r = f.flow.offer(held, linkBusy: busy, encoderDropped: m.encoderDropped(f), now: now)
+                if let s = r.submit {
+                    m.encode(&f, s)
+                } else {
+                    IOSurfaceIncrementUseCount(surface) // kept: the presenter's pool must not reuse it
+                }
+                discard = r.discard
+            }
+            Media.release(discard)
         }, ref)
     }
 
     func stopMedia() {
         guard let (state, ref) = media else { return }
         media = nil
+        LinkLog.log("encoder stopping")
+        state.output.setOnFree(nil)
+        // No call uses the encoder after this: each takes the lock and sees `closed`.
+        var encoder: OpaquePointer?
+        var stale: Held?
+        state.flow.withLock { f in
+            f.closed = true
+            encoder = f.encoder
+            f.encoder = nil
+            stale = f.flow.clearStale()
+        }
+        Media.release(stale)
         // Each set call returns only after no call into the old sink is running. Then the encoder may go.
         tux_vm_set_display_sink(nil, nil)
         tux_vm_set_audio_sink(nil, nil)
-        if let e = state.encoder { hv_screen_encoder_destroy(e) }
-        state.encoder = nil
+        if let encoder { hv_screen_encoder_destroy(encoder) }
         Unmanaged<Media>.fromOpaque(ref).release()
     }
 
-    func setSending(_ on: Bool) { media?.state.sending.withLock { $0 = on } }
+    func setSending(_ on: Bool) {
+        guard let state = media?.state else { return }
+        state.sending.withLock { $0 = on }
+        if !on {
+            var stale: Held?
+            state.flow.withLock { stale = $0.flow.clearStale() }
+            Media.release(stale)
+        }
+    }
 
     func requestKeyframe() {
-        if let e = media?.state.encoder { hv_screen_encoder_keyframe(e) }
+        media?.state.flow.withLock { f in
+            if let e = f.encoder, !f.closed { hv_screen_encoder_keyframe(e) }
+        }
+    }
+
+    func videoAck(pts: UInt64) {
+        guard let state = media?.state else { return }
+        let now = LinkConnection.clock()
+        state.flow.withLock { _ = $0.flow.ack(pts: pts, now: now) }
+        state.pump()
+    }
+
+    func mediaStats() -> ScreenLinkMediaStats? {
+        guard let state = media?.state else { return nil }
+        var s = ScreenLinkMediaStats()
+        var encoder: OpaquePointer?
+        let window = state.flow.withLock { f -> DelayStats in
+            encoder = f.encoder
+            s.sinkFrames = f.sinkFrames
+            s.submitted = f.flow.submitted
+            s.skipped = f.flow.skipped
+            s.replaced = f.flow.replaced
+            s.encoderOut = f.encoderOut
+            s.keyFrames = f.keyFrames
+            s.outBytes = f.outBytes
+            s.largestFrame = f.largest
+            s.hasStale = f.flow.stale != nil
+            s.ackTimeouts = f.flow.ackTimeouts
+            s.encoderStalls = f.flow.encoderStalls
+            s.acksWork = f.flow.acksWork
+            s.sinkToOutput = f.sinkToOutput
+            f.sinkToOutput = DelayStats()
+            return f.flow.takeAckWindow()
+        }
+        s.ackDelay = window
+        if let e = encoder {
+            var done: UInt64 = 0, dropped: UInt64 = 0
+            hv_screen_encoder_stats(e, &done, &dropped)
+            s.encoderDropped = dropped
+            // These wait for the encoder's queue, so ask until the first answer only.
+            if state.hardware < 0 { state.hardware = hv_screen_encoder_hardware(e) }
+            if state.lowLatency < 0 { state.lowLatency = hv_screen_encoder_low_latency(e) }
+        }
+        s.hardware = Int(state.hardware)
+        s.lowLatency = Int(state.lowLatency)
+        return s
+    }
+
+    func remoteCounts() -> ScreenLinkRemoteCounts? {
+        var c = [UInt64](repeating: 0, count: 6)
+        tux_vm_remote_counts(&c)
+        return ScreenLinkRemoteCounts(plug: c[0], touch: c[1], touchFrame: c[2], touchCancel: c[3], mouse: c[4], refused: c[5])
     }
 }

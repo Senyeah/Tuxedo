@@ -618,8 +618,16 @@ test-screen-link-policy: $(B)/test_screen_link_policy
 	$<
 .PHONY: test-screen-link-policy
 
+# Which presented frames go to the encoder: the link, the encoder and the iPad's acks decide. Pure.
+$(B)/test_screen_link_flow: ios/Link/LinkTransport.swift ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Tuxedo/ScreenLinkFlow.swift tests/test_screen_link_flow.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-screen-link-flow: $(B)/test_screen_link_flow
+	$<
+.PHONY: test-screen-link-flow
+
 # The phone's pairing and link against a fake iPad over loopback TCP, with a fake engine: no Bonjour, no encoder, no guest.
-LOOPBACK_SRC = $(wildcard ios/Link/*.swift) ios/TuxScreen/PairingSession.swift ios/Tuxedo/ScreenLink.swift ios/Tuxedo/ScreenLinkPolicy.swift \
+LOOPBACK_SRC = $(wildcard ios/Link/*.swift) ios/TuxScreen/PairingSession.swift ios/Tuxedo/ScreenLink.swift ios/Tuxedo/ScreenLinkPolicy.swift ios/Tuxedo/ScreenLinkFlow.swift ios/Tuxedo/ScreenLinkLog.swift \
   ios/Tuxedo/ScreenLinkPairing.swift ios/Tuxedo/DisplayRouter.swift ios/Tuxedo/DisplayTargetSelection.swift tests/test_screen_link_loopback.swift
 
 $(B)/test_screen_link_loopback: $(LOOPBACK_SRC) tests/display_engine_stub.h | $(B)

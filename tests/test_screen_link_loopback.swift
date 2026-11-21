@@ -17,6 +17,7 @@ final class FakeEngine: ScreenLinkEngine {
     var output: ScreenLinkMedia?
     var sending = false
     var keyframes = 0
+    var onAck: ((UInt64) -> Void)?
 
     func plug(_ on: Bool) { events.append("plug \(on)") }
     func touch(slot: Int, phase: Int, x: Int, y: Int) { events.append("touch \(slot) \(phase) \(x) \(y)") }
@@ -31,6 +32,48 @@ final class FakeEngine: ScreenLinkEngine {
     func stopMedia() { events.append("stopMedia"); output = nil; sending = false }
     func setSending(_ on: Bool) { sending = on; events.append("sending \(on)") }
     func requestKeyframe() { keyframes += 1; events.append("keyframe") }
+    func videoAck(pts: UInt64) { onAck?(pts) }
+}
+
+/// What TuxScreenEngine does with each presented frame, with the same VideoFlow and the same connection calls.
+/// The encoder is instant. Frames are numbered: the pts of frame n is n + 1.
+final class SimEncoder {
+    let out: ScreenLinkMedia
+    let flow = Box(VideoFlow<Int>())
+    let keyRequests = Box(0)
+    let payload: Data
+
+    init(out: ScreenLinkMedia, frameBytes: Int) {
+        self.out = out
+        payload = Data(repeating: 7, count: frameBytes)
+        out.setOnFree { [weak self] in self?.pump() }
+    }
+
+    /// The sink: one presented frame.
+    func present(_ n: Int) {
+        let busy = out.videoBusy()
+        flow.with { f in
+            let r = f.offer(n, linkBusy: busy, encoderDropped: 0, now: LinkConnection.clock())
+            if let s = r.submit { encode(&f, s) }
+        }
+    }
+
+    func ack(_ pts: UInt64) {
+        flow.with { _ = $0.ack(pts: pts, now: LinkConnection.clock()) }
+        pump()
+    }
+
+    func pump() {
+        flow.with { f in
+            if let s = f.takeStale(linkBusy: out.videoBusy(), encoderDropped: 0, now: LinkConnection.clock()) { encode(&f, s) }
+        }
+    }
+
+    private func encode(_ f: inout VideoFlow<Int>, _ n: Int) {
+        if out.wantsKeyframe() { keyRequests.with { $0 += 1 } }
+        out.frame(payload, n == 0, UInt64(n + 1))
+        f.encoderOutput(pts: UInt64(n + 1), now: LinkConnection.clock())
+    }
 }
 
 final class Box<T> {
@@ -170,6 +213,83 @@ struct ScreenLinkLoopbackTests {
         return (peers, screenStore)
     }
 
+    // MARK: a link that cannot keep up: the iPad stops reading and acking
+
+    @MainActor static func congestion(link: ScreenLink, engine: FakeEngine, ipad: FakeScreen) {
+        let sim = SimEncoder(out: engine.output!, frameBytes: 128 * 1024)
+        engine.onAck = { sim.ack($0) }
+        let got = Box<[UInt64]>([]) // the pts of each video frame the iPad received
+        let conn = ipad.connection
+        conn.onMessage = { [received = ipad.received] m in
+            switch m {
+            case let .videoFrame(pts, _, _):
+                got.with { $0.append(pts) }
+                conn.send(.videoAck(ptsNanos: pts))
+            case .ping, .audio: break
+            default: received.with { $0.append(m) }
+            }
+        }
+        settle(0.3)
+        let before = link.activeStats()!
+        let keyBefore = engine.keyframes
+
+        // The ack window: with no acks coming, only about two frames go out, whatever the presenter offers.
+        conn.setReceivePaused(true)
+        var n = 1000
+        let stall = Date().addingTimeInterval(2.5)
+        while Date() < stall {
+            sim.present(n)
+            n += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.004))
+        }
+        let newest = n - 1
+        let offered = n - 1000
+        let skipped = sim.flow.with { $0.skipped }, submitted = sim.flow.with { $0.submitted }
+        check(skipped > offered / 2, "most frames were skipped while the iPad did not ack: \(skipped) of \(offered)")
+        check(submitted <= 12, "only a few frames went out without acks (the 1 s ack timeout lets two through each second): \(submitted)")
+        check(sim.flow.with { $0.stale } == newest, "the newest frame is the stale one")
+        let during = link.activeStats()!
+        check(during.queueDrops == before.queueDrops, "the link queue dropped nothing while stalled")
+        check(during.queueKeyRequests == before.queueKeyRequests && sim.keyRequests.with { $0 } == 0, "no key frame was requested because of congestion")
+
+        conn.setReceivePaused(false)
+        wait("the newest frame arrives once the iPad acks", 20) { got.with { $0.last } == UInt64(newest + 1) }
+        settle(0.3)
+        let pts = got.with { $0 }
+        check(pts == pts.sorted() && Set(pts).count == pts.count, "frames arrive in order, none twice")
+        check(pts.last == UInt64(newest + 1), "the newest frame is the one sent when the link frees")
+        let submittedAll = Int(sim.flow.with { $0.submitted })
+        check(pts.count == submittedAll, "every submitted frame arrived, no skipped frame did: \(pts.count) of \(submittedAll)")
+        let after = link.activeStats()!
+        check(after.queueDrops == before.queueDrops, "the queue dropped no frame at all")
+        check(after.queueKeyRequests == before.queueKeyRequests && sim.keyRequests.with { $0 } == 0 && engine.keyframes == keyBefore, "no key frame because of congestion")
+        check(!sim.out.videoBusy() && sim.flow.with { $0.stale == nil }, "nothing waits at the end")
+        engine.onAck = nil
+
+        // The connection's own flag: with the receiver stopped and big frames, the socket fills, the flag stays up, and the
+        // free callback comes once the receiver reads again. These frames are key frames, so no chain breaks.
+        let freed = Box(0)
+        sim.out.setOnFree { freed.with { $0 += 1 } }
+        let big = Data(repeating: 3, count: 1024 * 1024)
+        conn.setReceivePaused(true)
+        settle(0.1)
+        var frame = 5000, busyFor = 0
+        let fill = Date().addingTimeInterval(20)
+        while busyFor < 40, Date() < fill {
+            sim.out.frame(big, true, UInt64(frame))
+            frame += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+            busyFor = sim.out.videoBusy() ? busyFor + 1 : 0
+        }
+        check(busyFor >= 40, "a full socket keeps the video-busy flag up (\(frame - 5000) frames of 1 MB)")
+        let freedBefore = freed.with { $0 }
+        conn.setReceivePaused(false)
+        wait("the busy flag drops once the receiver reads", 20) { !sim.out.videoBusy() }
+        check(freed.with { $0 } > freedBefore, "the free callback ran")
+        wait("the last big frame arrives", 20) { got.with { $0.last } == UInt64(frame - 1) }
+        sim.out.setOnFree(nil)
+    }
+
     // MARK: the link
 
     @MainActor static func link(peers: ScreenPeers, screenStore: InMemoryLinkKeyStore) {
@@ -199,7 +319,7 @@ struct ScreenLinkLoopbackTests {
         check(display.isRemote && display.isExternal && display.externalPixels == CGSize(width: 2266, height: 1488), "router has the remote target with the iPad's pixels")
         check(link.tool == .takeBack && link.screenName == "Test iPad", "tool and name")
         let order = events.filter { $0.hasPrefix("plug") || $0.hasPrefix("startMedia") || $0 == "layer nil" || $0 == "keyframe" }
-        check(order == ["layer nil", "plug true", "startMedia 20000000 60", "keyframe"], "connect order: \(order)")
+        check(order == ["layer nil", "plug true", "startMedia 12000000 60", "keyframe"], "connect order: \(order)")
         check(engine.sending, "frames pass")
 
         // A second connection while one is active is refused.
@@ -223,6 +343,8 @@ struct ScreenLinkLoopbackTests {
         let before = engine.keyframes
         ipad.connection.send(.needKeyframe)
         wait("needKeyframe reaches the encoder") { engine.keyframes == before + 1 }
+
+        congestion(link: link, engine: engine, ipad: ipad)
 
         // Input reaches the engine, and is released when the guest is hidden.
         events = []
@@ -260,7 +382,7 @@ struct ScreenLinkLoopbackTests {
         display.disconnect(monitorID)
         wait("iPad running again") { ipad.received.with { $0.filter { $0 == .state(.running) }.count } == pausedCount + 1 }
         check(display.isRemote && link.tool == .takeBack, "the iPad has the picture again")
-        check(events.contains("startMedia 20000000 60") && events.last == "keyframe", "media again and a key frame: \(events)")
+        check(events.contains("startMedia 12000000 60") && events.last == "keyframe", "media again and a key frame: \(events)")
 
         // Take the picture back: the link closes, and nothing connects until it is sent again.
         events = []

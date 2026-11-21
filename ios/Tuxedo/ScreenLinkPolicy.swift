@@ -76,6 +76,26 @@ struct ScreenLinkPolicy {
     private var wantsListen: Bool { machineRunning && hasPeers && !takenBack }
     private var inputAllowed: Bool { phase == .active && machineRunning && !guestHidden }
 
+    /// Input from the iPad reaches the engine. It does not depend on the phone's own input mode (touch or trackpad).
+    var acceptsInput: Bool { inputAllowed }
+
+    /// Why input is dropped now, for the log. Nil when it is accepted.
+    var inputGateReason: String? {
+        if inputAllowed { return nil }
+        if phase != .active { return "link not active (\(phase))" }
+        if !machineRunning { return "machine not running" }
+        return "guest hidden"
+    }
+
+    /// Why a new connection is refused now, for the log. Nil when it would be taken.
+    var refusalReason: String? {
+        if phase != .idle { return "a link is already \(phase)" }
+        if !machineRunning { return "machine not running" }
+        if !hasPeers { return "no paired iPad" }
+        if takenBack { return "picture taken back" }
+        return nil
+    }
+
     // MARK: session events
 
     mutating func machine(running: Bool, now: TimeInterval) -> [Command] {
