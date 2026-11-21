@@ -450,6 +450,7 @@ static void additions_line(const char *line) {
 }
 
 /* HV_INPUT_FILE lines for the virt board: rel DX DY, rclick, msleep MS, tpframe (ends a touch batch), mode WxH [SCALE] (live display mode).
+   vgpustats prints the guest's cursor updates, cursor images, scanout flushes and the presenter's presents so far.
    Device status: battery LEVEL unplugged|charging|full|unknown, brightness F, volume F, tz NAME, and status (prints it). HV_STATUS_LOG=1 logs the guest's requests.
    Touchscreen: ts SLOT PHASE X Y, tsframe, tscancel, tsmode 0|1.
    Remote screen USB devices: rplug 0|1, rts SLOT PHASE X Y, rtsframe, rtscancel, rmouse DX DY BUTTONS WHEEL120 PAN120.
@@ -492,6 +493,11 @@ static int virt_input(const char *line) {
         folder_line(line);
     } else if (!strncmp(line, "additions", 9)) {
         additions_line(line);
+    } else if (!strcmp(line, "vgpustats")) {
+        HvVmGpuCounts c = hv_vm_gpu_cursor_counts();
+        fprintf(stderr, "tuxvm: vgpustats cursor_updates=%llu cursor_images=%llu flushes=%llu presents=%llu\n",
+                (unsigned long long)c.cursor_updates, (unsigned long long)c.cursor_images, (unsigned long long)c.flushes,
+                (unsigned long long)c.presents);
     } else if (!strcmp(line, "status")) {
         HvStatusView v;
         hv_status_get(&v);

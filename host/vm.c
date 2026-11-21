@@ -332,6 +332,19 @@ void hv_vm_set_cursor_sink(HvVgpuCursorSink sink, void *opaque) {
     os_unfair_lock_unlock(&display_lock);
 }
 
+HvVmGpuCounts hv_vm_gpu_cursor_counts(void) {
+    HvVmGpuCounts c = {0};
+    HvVirtioGpu *g = vgpu.gpu;
+    if (!g) return c;
+    pthread_mutex_lock(&g->mu);
+    c.cursor_updates = g->cursor.updates, c.cursor_images = g->cursor.image_updates, c.flushes = g->flushes;
+    pthread_mutex_unlock(&g->mu);
+    HvVgpuStats s;
+    hv_vgpu_metal_stats(vgpu.presenter, &s);
+    c.presents = s.pulls;
+    return c;
+}
+
 uint64_t hv_vm_gpu_frames(void) {
     const HvBoardDevs *shown = shown_display();
     return shown && shown->display ? shown->display->frames(shown->display_opaque) : 0;

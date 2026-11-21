@@ -87,6 +87,9 @@ void hv_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque);
 /* The guest's cursor as messages, not pixels in the sink frames (see vgpu_metal.h). Kept for later machines. Any thread. */
 void hv_vm_set_cursor_sink(HvVgpuCursorSink sink, void *opaque);
 uint64_t hv_vm_gpu_frames(void);
+/* Debugging: what the guest asked of the GPU so far. 0 without one. */
+typedef struct { uint64_t cursor_updates, cursor_images, flushes, presents; } HvVmGpuCounts;
+HvVmGpuCounts hv_vm_gpu_cursor_counts(void);
 /* Any thread: the screen size the guest is offered. Kept for later machines; a
    running one gets it through its display device. */
 void hv_vm_set_display_mode(uint32_t width, uint32_t height);
