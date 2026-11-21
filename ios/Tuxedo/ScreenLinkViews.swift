@@ -18,6 +18,19 @@ struct ScreenLinkHooks: ViewModifier {
     }
 }
 
+/// The Direct link switch: writes `link.p2p` on, or auto. For an iPad that is not on the same Wi-Fi network.
+struct DirectLinkToggle: View {
+    @AppStorage(LinkP2PMode.defaultsKey) private var mode = LinkP2PMode.auto.rawValue
+
+    var body: some View {
+        Toggle("Direct link (no Wi-Fi network)", isOn: Binding(
+            get: { mode == LinkP2PMode.on.rawValue },
+            set: { mode = $0 ? LinkP2PMode.on.rawValue : LinkP2PMode.auto.rawValue }))
+        Text("Turn on when the iPhone and iPad are not on the same Wi-Fi network. It can make the picture stutter on a Wi-Fi network.")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+}
+
 /// Details in a session: which iPad has the picture, and the way to send it back to the iPad after taking it.
 struct ScreenLinkDetails: View {
     @ObservedObject var link: ScreenLink
@@ -37,6 +50,7 @@ struct ScreenLinkDetails: View {
                      : "Open Tuxedo Screen on a paired iPad to show this machine there.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            DirectLinkToggle()
         }
     }
 }
@@ -58,6 +72,7 @@ struct IPadScreensSection: View {
                 }
             }
             Button("Pair an iPad") { pairing = true }
+            DirectLinkToggle()
             Text(peers.peers.isEmpty
                  ? "Tuxedo Screen on an iPad can show a running machine and send its touch, mouse and keyboard input back. Pair the iPad once."
                  : "A paired iPad shows a running machine when Tuxedo Screen opens on it.")

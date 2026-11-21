@@ -108,6 +108,11 @@ final class LinkNetRegistry {
         return everUsed
     }
 
+    /// For a peer-to-peer object made outside the registry's own tracking, such as the JIT lookup.
+    func noteP2PObject() {
+        lock.lock(); everUsed += 1; lock.unlock()
+    }
+
     func track(_ kind: Kind, p2p: Bool) -> Int {
         lock.lock()
         next += 1

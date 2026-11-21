@@ -580,10 +580,25 @@ enum RemotePairingPortDiscovery {
         }
     }
 
+    /// Without peer-to-peer first, for half the budget: the service is on lo0 in the normal case, and
+    /// peer-to-peer turns AWDL on. Then with it, for the rest, so the total stays `timeout`.
     private static func discover(timeout: TimeInterval) -> UInt16? {
+        let first = timeout / 2
+        if let port = browse(timeout: first, peerToPeer: false) {
+            TuxLog.log("jit", "RemotePairing found without peer-to-peer")
+            return port
+        }
+        TuxLog.log("jit", "RemotePairing not found in \(first) s without peer-to-peer; trying with it")
+        let port = browse(timeout: timeout - first, peerToPeer: true)
+        if port != nil { TuxLog.log("jit", "RemotePairing found with peer-to-peer") }
+        return port
+    }
+
+    private static func browse(timeout: TimeInterval, peerToPeer: Bool) -> UInt16? {
         let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
+        parameters.includePeerToPeer = peerToPeer
         let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: parameters)
+        if peerToPeer { LinkNetRegistry.shared.noteP2PObject() }
 
         let semaphore = DispatchSemaphore(value: 0)
         let resultLock = NSLock()
@@ -619,6 +634,7 @@ enum RemotePairingPortDiscovery {
             let alreadyConnecting = pendingConnection != nil
             if !alreadyConnecting {
                 pendingConnection = NWConnection(to: result.endpoint, using: parameters)
+                if peerToPeer { LinkNetRegistry.shared.noteP2PObject() }
             }
             let connection = pendingConnection
             resultLock.unlock()
