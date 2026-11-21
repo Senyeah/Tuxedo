@@ -62,6 +62,8 @@ targets:
       - path: TuxJITHelper/TuxJITMessages.swift
       # The trackpad's surface (ios/Pad).
       - path: Pad
+      # Code both apps compile, with no engine in it (touch surface).
+      - path: Shared
     settings:
       base:
         TUX_GFX_PLATFORM: ios
@@ -232,6 +234,7 @@ targets:
         buildPhase: resources
       - path: TuxJITHelper/TuxJITMessages.swift
       - path: Pad
+      - path: Shared
       - path: TuxSim/sim_stubs.c
     settings:
       base:

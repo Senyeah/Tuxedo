@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import UIKit
+
+/// Fingers on the picture as touch contacts (LINUX-PLAN-12): each finger is a contact, at its place in the picture.
+/// Only fingers count: a real trackpad or mouse goes elsewhere. Four fingers call `onReveal` on a tap.
+final class TouchSurface: UIView, UIPointerInteractionDelegate {
+    private static let tapTime: TimeInterval = 0.6
+    private static let tapTravel: CGFloat = 24
+
+    var picture: CGRect = .zero
+    var sink: TouchSink
+    /// A quick tap with four fingers. Nothing of it went to the sink.
+    var onReveal: (() -> Void)?
+    /// Every contact that goes down, for the owner's log.
+    var onContactDown: ((_ slot: Int, _ x: Int, _ y: Int) -> Void)?
+    /// All fingers are up.
+    var onAllLifted: (() -> Void)?
+
+    private var slots = TouchSlots<ObjectIdentifier>()
+    private var down = Set<ObjectIdentifier>() /* every finger on the view, sent or not */
+    private var revealing = false /* four fingers: nothing goes to the guest until all lift */
+    private var started = Date()
+    private var travelled: CGFloat = 0
+
+    init(sink: TouchSink) {
+        self.sink = sink
+        super.init(frame: .zero)
+        isMultipleTouchEnabled = true
+        backgroundColor = .clear
+        addInteraction(UIPointerInteraction(delegate: self))
+    }
+
+    required init?(coder: NSCoder) { fatalError("made in code") }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? { .hidden() }
+
+    /// UIKit does not always end a view's touches when it leaves the window.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window == nil else { return }
+        cancelAll()
+        down.removeAll()
+        revealing = false
+    }
+
+    func cancelAll() {
+        guard !slots.isEmpty else { return }
+        _ = slots.releaseAll()
+        sink.touchCancel()
+    }
+
+    private func fingers(_ touches: Set<UITouch>) -> [UITouch] { touches.filter { $0.type != .indirectPointer } }
+
+    private func send(_ slot: Int, _ phase: Int, _ t: UITouch) {
+        let g = TouchMapping.position(t.preciseLocation(in: self), in: picture)
+        sink.touch(slot: slot, phase: phase, x: g.x, y: g.y)
+        if phase == 0 { onContactDown?(slot, g.x, g.y) }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let new = fingers(touches)
+        guard !new.isEmpty else { return }
+        if down.isEmpty {
+            started = Date()
+            travelled = 0
+        }
+        down.formUnion(new.map(ObjectIdentifier.init))
+        if down.count >= 4 && !revealing {
+            revealing = true
+            cancelAll()
+        }
+        guard !revealing else { return }
+        var sent = false
+        for t in new {
+            /* A touch on the border stays the app's. */
+            guard TouchMapping.startsInside(t.preciseLocation(in: self), picture), let slot = slots.take(ObjectIdentifier(t)) else { continue }
+            send(slot, 0, t)
+            sent = true
+        }
+        if sent { sink.touchFrame() }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        var moved = false
+        for t in fingers(touches) {
+            let now = t.location(in: self), before = t.previousLocation(in: self)
+            travelled += abs(now.x - before.x) + abs(now.y - before.y)
+            guard let slot = slots.slot(ObjectIdentifier(t)) else { continue }
+            send(slot, 1, t)
+            moved = true
+        }
+        /* One frame per event: fingers move together. */
+        if moved { sink.touchFrame() }
+    }
+
+    /* Linux has no cancel for one contact: a cancelled touch lifts. */
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { lift(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { lift(touches) }
+
+    private func lift(_ touches: Set<UITouch>) {
+        var lifted = false
+        for t in fingers(touches) {
+            let id = ObjectIdentifier(t)
+            down.remove(id)
+            guard let slot = slots.release(id) else { continue }
+            sink.touch(slot: slot, phase: 2, x: 0, y: 0)
+            lifted = true
+        }
+        if lifted { sink.touchFrame() }
+        guard down.isEmpty else { return }
+        if revealing {
+            revealing = false
+            if Date().timeIntervalSince(started) < Self.tapTime, travelled < Self.tapTravel { onReveal?() }
+        }
+        onAllLifted?()
+    }
+}
