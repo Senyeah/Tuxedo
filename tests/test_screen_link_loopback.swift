@@ -383,8 +383,9 @@ struct ScreenLinkLoopbackTests {
         ipad.connection.send(.key(usage: 5, down: true))
         settle()
         check(events.isEmpty, "input dropped while hidden")
-        display.guestHidden = false
+        // Count before the change: the state message can arrive before the next line runs.
         let runs = ipad.received.with { $0.filter { $0 == .state(.running) }.count }
+        display.guestHidden = false
         wait("running again") { engine.sending && ipad.received.with { $0.filter { $0 == .state(.running) }.count } == runs + 1 }
         check(events.suffix(2) == ["sending true", "keyframe"], "unhide: frames pass and a key frame: \(events)")
 
