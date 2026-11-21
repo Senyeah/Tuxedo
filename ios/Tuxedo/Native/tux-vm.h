@@ -52,6 +52,13 @@ long tux_vm_balloon(long target_mb);
 
 /* Progress, for the session screen. */
 uint64_t tux_vm_blocks(void);            /* blocks the CPUs entered */
+/* Engine counters since the start, for the performance log. out[0..8]: exceptions, interrupts, TLB flushes,
+   translations, code drops (written, cache flush, full), branch-cache resets, WFI. out[9..14]: dispatcher
+   entries by cause (chain fill, kick, exception, interrupt, cached target, cache miss). Zeros when no machine runs. */
+#define TUX_VM_PERF_N 15
+void tux_vm_perf(uint64_t out[TUX_VM_PERF_N]);
+/* Where CPU i runs now (not exact), 0 when there is none. */
+uint64_t tux_vm_cpu_pc(int i);
 uint64_t tux_vm_net_frames(int sent);    /* Ethernet frames out (sent = 1) and in */
 uint64_t tux_vm_dns(int which);          /* guest DNS queries answered through iOS's resolver (0), handed to libslirp (1), unanswered in time (2) */
 int tux_vm_cpus_on(void);                /* CPUs the guest has started */

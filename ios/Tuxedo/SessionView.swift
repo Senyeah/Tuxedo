@@ -1167,6 +1167,7 @@ struct SessionView: View {
         var lastBlocks = tux_vm_blocks()
         var lastTime = Date()
         var lastGPUFrames = tux_vm_gpu_frames()
+        var lastPerf = [UInt64](repeating: 0, count: Int(TUX_VM_PERF_N))
         var tick = 0
         while !Task.isCancelled {
             state = tux_vm_state()
@@ -1223,6 +1224,15 @@ struct SessionView: View {
                              + "network tx \(framesOut), rx \(framesIn), dns \(tux_vm_dns(0)) answered \(tux_vm_dns(2)) unanswered, "
                              + "thermal \(Self.thermalLabel(heat))")
                 lastGPUFrames = gpuFrames
+                var perf = [UInt64](repeating: 0, count: Int(TUX_VM_PERF_N))
+                tux_vm_perf(&perf)
+                let d = zip(perf, lastPerf).map { $0 &- $1 }
+                lastPerf = perf
+                let pcs = (0..<8).map { tux_vm_cpu_pc(Int32($0)) }.filter { $0 != 0 }.map { String($0, radix: 16) }
+                TuxLog.log("perf", "engine/10s exc \(d[0]) irq \(d[1]) tlbflush \(d[2]) translated \(d[3]) "
+                             + "drops smc \(d[4]) ic \(d[5]) full \(d[6]) ijcreset \(d[7]) wfi \(d[8]) | "
+                             + "entries fill \(d[9]) kick \(d[10]) exc \(d[11]) irq \(d[12]) cached \(d[13]) miss \(d[14]) | "
+                             + "pc \(pcs.joined(separator: " "))")
                 JITBootstrap.releaseLingeringDebugger()
             }
             if tick % 30 == 0 { TuxLog.logFootprint("session") } // how close to the limit, for a memory kill leaves no crash report

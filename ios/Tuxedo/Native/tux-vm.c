@@ -406,6 +406,24 @@ uint64_t tux_vm_blocks(void) {
     pthread_rwlock_unlock(&api_lock);
     return result;
 }
+void tux_vm_perf(uint64_t out[TUX_VM_PERF_N]) {
+    memset(out, 0, TUX_VM_PERF_N * sizeof out[0]);
+    pthread_rwlock_rdlock(&api_lock);
+    if (state == 1) {
+        const HvStats *s = &hv_vm_machine()->stats;
+        out[0] = s->exceptions, out[1] = s->interrupts, out[2] = s->tlb_flushes, out[3] = s->translations;
+        out[4] = s->flush_smc, out[5] = s->flush_ic, out[6] = s->flush_full, out[7] = s->ijc_resets, out[8] = s->wfi;
+        for (int k = 0; k < 6; k++) out[9 + k] = s->why[k];
+    }
+    pthread_rwlock_unlock(&api_lock);
+}
+uint64_t tux_vm_cpu_pc(int i) {
+    pthread_rwlock_rdlock(&api_lock);
+    HvMachine *m = state == 1 ? hv_vm_machine() : NULL;
+    uint64_t pc = m && i >= 0 && i < m->ncpus && m->cpus[i] ? m->cpus[i]->pc : 0;
+    pthread_rwlock_unlock(&api_lock);
+    return pc;
+}
 uint64_t tux_vm_net_frames(int sent) {
     pthread_rwlock_rdlock(&api_lock);
     uint64_t result = state == 1 ? (sent ? hv_net_tx_frames : hv_net_rx_frames) : (sent ? stopped_tx : stopped_rx);
