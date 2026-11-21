@@ -19,6 +19,8 @@ enum LinkMessage: Equatable {
     case mouse(dx: Int16, dy: Int16, buttons: UInt8, wheel: Int16, pan: Int16)
     case key(usage: UInt8, down: Bool)
     case needKeyframe
+    /// The video bitrate the iPad wants, in bit/s. The phone clamps it.
+    case videoBitrate(bps: UInt32)
 
     // Phone to iPad
     /// parameterSets: HEVC VPS, SPS, PPS in this order.

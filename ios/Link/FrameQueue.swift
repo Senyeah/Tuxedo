@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// The sender's outgoing queue. Other messages keep their order. One video frame at most waits.
-/// After a drop, delta frames are discarded at push until a key frame arrives.
+/// The sender's outgoing queue. Other messages keep their order and go before the waiting video frame.
+/// One video frame at most waits. After a drop, delta frames are discarded at push until a key frame arrives.
 struct FrameQueue {
-    private var items: [LinkMessage] = []
+    private var others: [LinkMessage] = []
+    private var video: LinkMessage?
     /// A video frame was dropped, so later delta frames cannot decode until a key frame comes.
     private var chainBroken = false
 
@@ -13,19 +14,20 @@ struct FrameQueue {
     /// Video frames lost to the one-frame rule or to a broken chain.
     private(set) var droppedVideo = 0
 
-    var isEmpty: Bool { items.isEmpty }
-    var count: Int { items.count }
+    var isEmpty: Bool { others.isEmpty && video == nil }
+    var count: Int { others.count + (video == nil ? 0 : 1) }
 
     /// The pts of the one video frame that waits.
     var waitingVideoPts: UInt64? {
-        for case let .videoFrame(pts, _, _) in items { return pts }
+        if case let .videoFrame(pts, _, _)? = video { return pts }
         return nil
     }
 
     mutating func push(_ m: LinkMessage) {
-        if case let .videoFrame(_, keyframe, _) = m {
-            if let old = items.firstIndex(where: { $0.isVideoFrame }) {
-                items.remove(at: old)
+        switch m {
+        case let .videoFrame(_, keyframe, _):
+            if video != nil {
+                video = nil
                 droppedVideo += 1
                 if !keyframe { breakChain() }
             }
@@ -37,8 +39,17 @@ struct FrameQueue {
                 needsKeyframe = true // the last request may have been lost
                 return
             }
+            video = m
+        case .videoFormat:
+            // A frame that waits belongs to the old format. It would go after the new format now.
+            if video != nil {
+                video = nil
+                droppedVideo += 1
+            }
+            others.append(m)
+        default:
+            others.append(m)
         }
-        items.append(m)
     }
 
     private mutating func breakChain() {
@@ -47,7 +58,9 @@ struct FrameQueue {
     }
 
     mutating func pop() -> LinkMessage? {
-        items.isEmpty ? nil : items.removeFirst()
+        if !others.isEmpty { return others.removeFirst() }
+        defer { video = nil }
+        return video
     }
 
     /// The encoder reads and clears the flag.

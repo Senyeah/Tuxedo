@@ -16,6 +16,8 @@ struct LinkTransportTests {
         func with<R>(_ f: (inout T) -> R) -> R { lock.lock(); defer { lock.unlock() }; return f(&v) }
     }
 
+    static let lastPath = Box<LinkPathInfo?>(nil)
+
     static func wait(_ timeout: TimeInterval, _ cond: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
@@ -55,11 +57,36 @@ struct LinkTransportTests {
         let client = LinkConnection(endpoint: endpoint, parameters: LinkParameters.make(psk: clientPSK, identity: "tuxedo"))
         let states = Box<[LinkConnectionState]>([])
         client.onState = { s in states.with { $0.append(s) } }
+        client.onPath = { info, _ in lastPath.with { $0 = info } }
         client.start()
         return (listener, server, client, states)
     }
 
+    static func delayStats() {
+        check(DelayStats.bucket(for: 0.0199) == 0 && DelayStats.bucket(for: 0.02) == 1 && DelayStats.bucket(for: 0.0499) == 1
+              && DelayStats.bucket(for: 0.05) == 2 && DelayStats.bucket(for: 0.0999) == 2 && DelayStats.bucket(for: 0.1) == 3
+              && DelayStats.bucket(for: 0.2) == 4 && DelayStats.bucket(for: 5) == 4 && DelayStats.bucket(for: 0) == 0, "bucket edges")
+        var d = DelayStats()
+        check(d.histogramText == "<20=0 20-50=0 50-100=0 100-200=0 >200=0" && d.spikeText(since: 0) == "-", "empty")
+        for (v, at) in [(0.005, 10.0), (0.03, 10.1), (0.07, 10.2), (0.15, 10.5), (0.15, 10.9), (0.4, 11.0)] { d.add(v, at: at) }
+        check(d.buckets == [1, 1, 1, 2, 1] && d.count == 6, "counts \(d.buckets)")
+        check(d.histogramText == "<20=1 20-50=1 50-100=1 100-200=2 >200=1", d.histogramText)
+        check(d.spikeText(since: 10) == "500,900,1000", d.spikeText(since: 10))
+        check(d.max == 0.4 && d.min == 0.005, "min and max still work")
+        var many = DelayStats()
+        for i in 0..<20 { many.add(0.5, at: Double(i)) }
+        check(many.spikeTimes.count == DelayStats.maxSpikes && many.buckets[4] == 20, "at most 8 spikes are kept, all are counted")
+        check(LinkP2PMode.auto.connection(foundOn: ["en0"]) == false && LinkP2PMode.auto.connection(foundOn: ["awdl0"]) == true
+              && LinkP2PMode.auto.connection(foundOn: ["awdl0", "en0"]) == false && LinkP2PMode.auto.connection(foundOn: []) == true
+              && LinkP2PMode.on.connection(foundOn: ["en0"]) && !LinkP2PMode.off.connection(foundOn: ["awdl0"])
+              && LinkP2PMode.auto.discovery && !LinkP2PMode.off.discovery, "p2p mode")
+        check(LinkParameters.make(psk: nil, identity: nil, peerToPeer: false).includePeerToPeer == false
+              && LinkParameters.make(psk: nil, identity: nil, peerToPeer: true).includePeerToPeer
+              && LinkParameters.make(psk: nil, identity: nil).serviceClass == .interactiveVideo, "parameters")
+    }
+
     static func main() {
+        delayStats()
         let psk = Data((0..<32).map { UInt8($0) })
 
         // Right key: every message arrives, in order, in both directions.
@@ -73,11 +100,16 @@ struct LinkTransportTests {
             for m in messages { server.with { $0!.send(m) } }
             let ok = wait(10) { atServer.with { $0.count } >= messages.count && atClient.with { $0.count } >= messages.count }
             check(ok, "all messages arrived: server \(atServer.with { $0.count }), client \(atClient.with { $0.count })")
-            // Pings from the timers may arrive in between, so compare without them.
+            // Pings from the timers may arrive in between, so compare without them. The video frame waits behind the others.
             let strip: ([LinkMessage]) -> [LinkMessage] = { $0.filter { if case .ping = $0 { return false }; return true } }
-            check(strip(atServer.with { $0 }).prefix(messages.count - 1) == strip(messages)[...], "server got them in order")
-            check(strip(atClient.with { $0 }).prefix(messages.count - 1) == strip(messages)[...], "client got them in order")
+            let expected = strip(messages).filter { !$0.isVideoFrame } + strip(messages).filter { $0.isVideoFrame }
+            check(strip(atServer.with { $0 }).prefix(expected.count) == expected[...], "server got them in order, the frame last")
+            check(strip(atClient.with { $0 }).prefix(expected.count) == expected[...], "client got them in order, the frame last")
             check(atServer.with { $0.contains(.ping(77)) } && atClient.with { $0.contains(.ping(77)) }, "ping arrived")
+            check(wait(5) { lastPath.with { $0 != nil } }, "the path is reported")
+            let path = lastPath.with { $0! }
+            check(path.text.contains("status=satisfied") && path.text.contains("used=[") && !path.awdl, "path text: \(path.text)")
+            print("path: \(path.text)")
             // A ping without the reply bit is echoed with it set, to the sender.
             let echo = LinkMessage.ping(77 | LinkMessage.pingReplyBit)
             check(wait(5) { atServer.with { $0.contains(echo) } && atClient.with { $0.contains(echo) } }, "ping 77 was echoed with the reply bit")

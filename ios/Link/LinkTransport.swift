@@ -9,16 +9,40 @@ struct LinkPSK: Equatable {
     let key: Data
 }
 
+/// Peer-to-peer (AWDL) use. UserDefaults `link.p2p`: auto (default), on, off.
+/// auto: discovery may use it, a connection uses it only when the phone was not found on infrastructure Wi-Fi.
+enum LinkP2PMode: String {
+    case auto, on, off
+
+    static var current: LinkP2PMode {
+        UserDefaults.standard.string(forKey: "link.p2p").flatMap(LinkP2PMode.init(rawValue:)) ?? .auto
+    }
+
+    /// Browsers and listeners.
+    var discovery: Bool { self != .off }
+
+    /// A link connection, given the interfaces where the phone was found. Empty means unknown.
+    func connection(foundOn names: [String]) -> Bool {
+        switch self {
+        case .on: return true
+        case .off: return false
+        case .auto:
+            guard !names.isEmpty else { return true }
+            return names.allSatisfy { LinkPathInfo.isAWDL($0) }
+        }
+    }
+}
+
 enum LinkParameters {
     static let serviceType = "_tuxedo-screen._tcp"
 
     /// psk nil: plain TCP, for pairing only. With a psk: TLS 1.2 with that pre-shared key.
-    static func make(psk: Data?, identity: String?) -> NWParameters {
-        make(psks: psk.map { [LinkPSK(identity: identity ?? "tuxedo", key: $0)] } ?? [])
+    static func make(psk: Data?, identity: String?, peerToPeer: Bool = LinkP2PMode.current.discovery) -> NWParameters {
+        make(psks: psk.map { [LinkPSK(identity: identity ?? "tuxedo", key: $0)] } ?? [], peerToPeer: peerToPeer)
     }
 
     /// Empty: plain TCP. Else TLS 1.2 with each key added. A listener accepts any of them.
-    static func make(psks: [LinkPSK]) -> NWParameters {
+    static func make(psks: [LinkPSK], peerToPeer: Bool = LinkP2PMode.current.discovery) -> NWParameters {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         let params: NWParameters
@@ -37,8 +61,9 @@ enum LinkParameters {
         } else {
             params = NWParameters(tls: nil, tcp: tcpOptions)
         }
-        params.includePeerToPeer = true
+        params.includePeerToPeer = peerToPeer
         params.prohibitedInterfaceTypes = [.cellular]
+        params.serviceClass = .interactiveVideo
         return params
     }
 }
@@ -56,27 +81,82 @@ struct LinkEndpoint: Equatable {
     /// TXT `for`: the screen a link listener serves. Nil in pairing mode.
     let forScreenID: String?
     let endpoint: NWEndpoint
+    /// Names of the interfaces where the browser found it. Empty when unknown.
+    var interfaceNames: [String] = []
 }
 
-/// Count, mean, minimum and maximum of a delay in seconds.
+/// Where a connection's path goes, for the log.
+struct LinkPathInfo: Equatable {
+    var text: String
+    /// An endpoint or the only available interfaces are AWDL.
+    var awdl: Bool
+
+    static func isAWDL(_ name: String) -> Bool { name.hasPrefix("awdl") }
+
+    init(_ path: NWPath) {
+        let types: [(NWInterface.InterfaceType, String)] = [(.wifi, "wifi"), (.wiredEthernet, "wired"), (.cellular, "cellular"),
+                                                            (.loopback, "loopback"), (.other, "other")]
+        let used = types.filter { path.usesInterfaceType($0.0) }.map { $0.1 }
+        let available = path.availableInterfaces.map { "\($0.name):\($0.type)" }
+        func host(_ e: NWEndpoint?) -> (text: String, iface: String?) {
+            guard case let .hostPort(h, port)? = e else { return (e.map { "\($0)" } ?? "-", nil) }
+            switch h {
+            case let .ipv4(a): return ("\(a):\(port)", a.interface?.name)
+            case let .ipv6(a): return ("\(a):\(port)", a.interface?.name)
+            default: return ("\(h):\(port)", nil)
+            }
+        }
+        let l = host(path.localEndpoint), r = host(path.remoteEndpoint)
+        let names = path.availableInterfaces.map { $0.name }
+        awdl = [l.iface, r.iface].compactMap { $0 }.contains(where: Self.isAWDL) || (!names.isEmpty && names.allSatisfy(Self.isAWDL))
+        text = "status=\(path.status) used=\(used) available=\(available) awdl0Available=\(names.contains(where: Self.isAWDL)) awdlInUse=\(awdl)"
+            + " local=\(l.text) localIf=\(l.iface ?? "-") remote=\(r.text) remoteIf=\(r.iface ?? "-")"
+            + " expensive=\(path.isExpensive) constrained=\(path.isConstrained)"
+    }
+}
+
+/// Count, mean, minimum and maximum of a delay in seconds, a histogram, and the times of the values over 100 ms.
 struct DelayStats: Equatable {
+    static let spikeThreshold: TimeInterval = 0.1
+    static let maxSpikes = 8
+    /// Upper edges in seconds. A value goes in the first bucket with value below the edge. The last bucket has no edge.
+    static let edges: [TimeInterval] = [0.02, 0.05, 0.1, 0.2]
+    static let labels = ["<20", "20-50", "50-100", "100-200", ">200"]
+
     private(set) var count = 0
     private(set) var sum: TimeInterval = 0
     private(set) var min: TimeInterval = 0
     private(set) var max: TimeInterval = 0
+    private(set) var buckets = [Int](repeating: 0, count: 5)
+    /// The clock of each value over the threshold. At most `maxSpikes`.
+    private(set) var spikeTimes: [TimeInterval] = []
 
     var mean: TimeInterval { count > 0 ? sum / Double(count) : 0 }
 
-    mutating func add(_ v: TimeInterval) {
+    static func bucket(for v: TimeInterval) -> Int { edges.firstIndex { v < $0 } ?? edges.count }
+
+    mutating func add(_ v: TimeInterval, at clock: TimeInterval = LinkConnection.clock()) {
         min = count == 0 ? v : Swift.min(min, v)
         max = count == 0 ? v : Swift.max(max, v)
         sum += v
         count += 1
+        buckets[Self.bucket(for: v)] += 1
+        if v > Self.spikeThreshold, spikeTimes.count < Self.maxSpikes { spikeTimes.append(clock) }
     }
 
     /// "min/mean/max ms (n)" or "-" when empty.
     var text: String {
         count == 0 ? "-" : String(format: "%.0f/%.0f/%.0fms(n=%d)", min * 1000, mean * 1000, max * 1000, count)
+    }
+
+    /// "<20=12 20-50=3 50-100=0 100-200=1 >200=0" in ms.
+    var histogramText: String {
+        zip(Self.labels, buckets).map { "\($0)=\($1)" }.joined(separator: " ")
+    }
+
+    /// Offsets in ms of the values over 100 ms, from `origin` (the window start). "-" when none.
+    func spikeText(since origin: TimeInterval) -> String {
+        spikeTimes.isEmpty ? "-" : spikeTimes.map { String(Int((($0 - origin) * 1000).rounded())) }.joined(separator: ",")
     }
 }
 
@@ -109,6 +189,8 @@ final class LinkConnection {
     let queue: DispatchQueue
     var onMessage: ((LinkMessage) -> Void)?
     var onState: ((LinkConnectionState) -> Void)?
+    /// The path of the connection: once when it is ready (initial) and at each change. Runs on `queue`.
+    var onPath: ((LinkPathInfo, _ initial: Bool) -> Void)?
 
     private let connection: NWConnection
     private var decoder = LinkDecoder()
@@ -151,6 +233,10 @@ final class LinkConnection {
             guard !started else { return }
             started = true
             connection.stateUpdateHandler = { [weak self] s in self?.handle(s) }
+            connection.pathUpdateHandler = { [weak self] path in
+                guard let self, self.state == .ready else { return }
+                self.onPath?(LinkPathInfo(path), false)
+            }
             connection.start(queue: queue)
         }
     }
@@ -236,6 +322,7 @@ final class LinkConnection {
         case .ready:
             guard !closed else { return }
             state = .ready
+            if let path = connection.currentPath { onPath?(LinkPathInfo(path), true) }
             onState?(.ready)
             startTimer()
             receive()
@@ -349,6 +436,7 @@ final class LinkConnection {
         timer?.cancel()
         timer = nil
         connection.stateUpdateHandler = nil
+        connection.pathUpdateHandler = nil
         connection.cancel()
         locked { videoPending = 0 }
         state = .closed(reason)
@@ -445,13 +533,17 @@ final class LinkBrowser {
     }
 
     /// psk nil connects in pairing mode.
+    /// Peer-to-peer is allowed for the connection only as `LinkP2PMode` says.
     func connect(to peer: LinkEndpoint, psk: Data?, identity: String?) -> LinkConnection {
-        LinkConnection(endpoint: peer.endpoint, parameters: LinkParameters.make(psk: psk, identity: identity))
+        let p2p = LinkP2PMode.current.connection(foundOn: peer.interfaceNames)
+        return LinkConnection(endpoint: peer.endpoint, parameters: LinkParameters.make(psk: psk, identity: identity, peerToPeer: p2p))
     }
 
     private static func endpoint(_ r: NWBrowser.Result) -> LinkEndpoint? {
         guard case let .service(name, _, _, _) = r.endpoint, case let .bonjour(txt) = r.metadata,
               let id = txt["id"], let m = txt["mode"], let mode = LinkMode(rawValue: m) else { return nil }
-        return LinkEndpoint(deviceID: id, name: name, mode: mode, forScreenID: txt["for"], endpoint: r.endpoint)
+        var e = LinkEndpoint(deviceID: id, name: name, mode: mode, forScreenID: txt["for"], endpoint: r.endpoint)
+        e.interfaceNames = r.interfaces.map { $0.name }
+        return e
     }
 }

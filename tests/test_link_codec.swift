@@ -14,7 +14,7 @@ struct LinkCodecTests {
         .touchFrame, .touchCancel,
         .mouse(dx: -32768, dy: 32767, buttons: 0b11111, wheel: -120, pan: 240),
         .key(usage: 0x2C, down: true), .key(usage: 0xE7, down: false),
-        .needKeyframe,
+        .needKeyframe, .videoBitrate(bps: 12_000_000), .videoBitrate(bps: 0), .videoBitrate(bps: UInt32.max),
         .videoFormat(width: 1920, height: 1080, parameterSets: [Data([1, 2, 3]), Data([4]), Data(repeating: 9, count: 300)]),
         .videoFormat(width: 1, height: 1, parameterSets: []),
         .videoFrame(ptsNanos: UInt64.max - 5, keyframe: true, data: Data(repeating: 7, count: 5000)),
@@ -50,6 +50,9 @@ struct LinkCodecTests {
         check(LinkCodec.encode(.ping(1)) == Data([32, 0, 0, 0, 4, 0, 0, 0, 1]), "ping layout")
         check(LinkCodec.encode(.videoAck(ptsNanos: 0x0102)) == Data([21, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 1, 2]), "videoAck layout")
         check(throwsError(raw(21, [0, 0, 0])), "short videoAck")
+        check(LinkCodec.encode(.videoBitrate(bps: 0x01020304)) == Data([8, 0, 0, 0, 4, 1, 2, 3, 4]), "videoBitrate layout")
+        check(throwsError(raw(8, [0, 0, 1])), "short videoBitrate")
+        check(throwsError(raw(8, [0, 0, 0, 0, 0])), "long videoBitrate")
 
         // Split at every byte, and byte by byte.
         let all = samples.reduce(Data()) { $0 + LinkCodec.encode($1) }
@@ -148,9 +151,25 @@ struct LinkCodecTests {
         check(q.pop() == .ping(2) && q.pop() == .ping(3) && q.pop() == nil && q.needsKeyframe, "pings pass, deltas are gone")
         _ = q.takeNeedsKeyframe()
         q.push(.state(.paused)); q.push(frame(16, key: true)); q.push(.ping(4)); q.push(frame(17, key: true)); q.push(.ping(5))
-        check(q.pop() == .state(.paused) && q.pop() == .ping(4) && q.pop() == frame(17, key: true) && q.pop() == .ping(5) && q.pop() == nil,
-              "mixed order")
+        check(q.pop() == .state(.paused) && q.pop() == .ping(4) && q.pop() == .ping(5) && q.pop() == frame(17, key: true) && q.pop() == nil,
+              "mixed order: others go before the waiting frame")
         check(!q.needsKeyframe, "key to key is no drop")
+
+        // Input and acks pass a waiting video frame and keep their own order.
+        var p = FrameQueue()
+        p.push(frame(1, key: true))
+        p.push(.touch(slot: 0, phase: 0, x: 1, y: 2)); p.push(.touchFrame); p.push(.videoAck(ptsNanos: 9)); p.push(.touch(slot: 0, phase: 2, x: 0, y: 0))
+        check(p.waitingVideoPts == 1 && p.count == 5, "the frame still waits")
+        check(p.pop() == .touch(slot: 0, phase: 0, x: 1, y: 2) && p.pop() == .touchFrame && p.pop() == .videoAck(ptsNanos: 9)
+              && p.pop() == .touch(slot: 0, phase: 2, x: 0, y: 0) && p.pop() == frame(1, key: true) && p.pop() == nil, "input first, in order, then the frame")
+
+        // A new format drops the waiting frame of the old one, and goes first.
+        var f = FrameQueue()
+        f.push(frame(1, key: true))
+        f.push(.videoFormat(width: 2, height: 2, parameterSets: []))
+        check(f.waitingVideoPts == nil && f.droppedVideo == 1 && f.pop() == .videoFormat(width: 2, height: 2, parameterSets: []), "format drops the old frame")
+        f.push(frame(2, key: true))
+        check(f.pop() == frame(2, key: true), "the new frame follows the format")
 
         // Many frames: still one waits.
         var many = FrameQueue()
