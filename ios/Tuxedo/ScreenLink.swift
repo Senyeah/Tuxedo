@@ -160,11 +160,6 @@ final class ScreenLink: ObservableObject {
     }
 
     private func settle() {
-        // The router may have put a wired monitor in front of the iPad.
-        if policy.phase == .active, let display, display.isRemote != policy.routed {
-            let isRemote = display.isRemote
-            pending.append { [now] p in p.routed(isRemote, now: now()) }
-        }
         let t: Tool? = policy.hasPicture ? .takeBack
             : (policy.takenBack && policy.hasPeers && policy.machineRunning ? .send : nil)
         if tool != t { tool = t }
@@ -191,7 +186,10 @@ final class ScreenLink: ObservableObject {
         case let .listen(on):
             if on { reconcileListeners() } else { stopListeners() }
         case let .addTarget(w, h):
-            display?.connectRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)))
+            guard let display else { break }
+            display.connectRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)))
+            // A wired monitor may already be in front of the iPad: the router did not call back.
+            if !display.isRemote { pending.append { [now] p in p.routed(false, now: now()) } }
         case let .updateTarget(w, h):
             display?.updateRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)))
         case .removeTarget:

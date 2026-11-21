@@ -612,6 +612,17 @@ test-screen-link-policy: $(B)/test_screen_link_policy
 	$<
 .PHONY: test-screen-link-policy
 
+# The phone's pairing and link against a fake iPad over loopback TCP, with a fake engine: no Bonjour, no encoder, no guest.
+LOOPBACK_SRC = $(wildcard ios/Link/*.swift) ios/TuxScreen/PairingSession.swift ios/Tuxedo/ScreenLink.swift ios/Tuxedo/ScreenLinkPolicy.swift \
+  ios/Tuxedo/ScreenLinkPairing.swift ios/Tuxedo/DisplayRouter.swift ios/Tuxedo/DisplayTargetSelection.swift tests/test_screen_link_loopback.swift
+
+$(B)/test_screen_link_loopback: $(LOOPBACK_SRC) tests/display_engine_stub.h | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library -import-objc-header tests/display_engine_stub.h $(LOOPBACK_SRC) -o $@
+
+test-screen-link-loopback: $(B)/test_screen_link_loopback
+	$<
+.PHONY: test-screen-link-loopback
+
 test-link: test-link-codec test-link-pairing test-link-transport
 .PHONY: test-link test-link-codec test-link-pairing test-link-transport
 

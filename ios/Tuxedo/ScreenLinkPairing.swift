@@ -210,6 +210,9 @@ final class ScreenPeers: ObservableObject {
 
     func key(for peerID: String) -> Data? { store.key(peerID: peerID) }
 
+    /// Reads the store again, after something else changed it.
+    func reload() { peers = store.peers() }
+
     func forget(_ peer: LinkPeer) {
         store.forget(peerID: peer.id)
         peers = store.peers()

@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+import Network
+import QuartzCore
+
+// The phone's pairing and link logic against a fake iPad that uses ios/Link and the iPad's PairingSession as the
+// iPad app does. Loopback TCP with no Bonjour. The engine is a fake, so no encoder, no sink and no guest.
+
+/// Everything that crosses into the engine, in order: engine calls and the router's layer calls.
+nonisolated(unsafe) var events: [String] = []
+
+@_cdecl("tux_vm_set_display_layer")
+func recordDisplayLayer(_ layer: UnsafeMutableRawPointer?) { events.append(layer == nil ? "layer nil" : "layer set") }
+
+@MainActor
+final class FakeEngine: ScreenLinkEngine {
+    var output: ScreenLinkMedia?
+    var sending = false
+    var keyframes = 0
+
+    func plug(_ on: Bool) { events.append("plug \(on)") }
+    func touch(slot: Int, phase: Int, x: Int, y: Int) { events.append("touch \(slot) \(phase) \(x) \(y)") }
+    func touchFrame() { events.append("touchFrame") }
+    func touchCancel() { events.append("touchCancel") }
+    func mouse(dx: Int, dy: Int, buttons: UInt, wheel: Int, pan: Int) { events.append("mouse \(dx) \(dy) \(buttons) \(wheel) \(pan)") }
+    func key(usage: UInt8, down: Bool) { events.append("key \(usage) \(down)") }
+    func startMedia(bitrate: UInt32, maxFPS: UInt32, output: ScreenLinkMedia) {
+        events.append("startMedia \(bitrate) \(maxFPS)")
+        self.output = output
+    }
+    func stopMedia() { events.append("stopMedia"); output = nil; sending = false }
+    func setSending(_ on: Bool) { sending = on; events.append("sending \(on)") }
+    func requestKeyframe() { keyframes += 1; events.append("keyframe") }
+}
+
+final class Box<T> {
+    private let lock = NSLock()
+    private var v: T
+    init(_ v: T) { self.v = v }
+    func with<R>(_ f: (inout T) -> R) -> R { lock.lock(); defer { lock.unlock() }; return f(&v) }
+}
+
+/// The fake iPad's link connection, as TuxScreen's ScreenModel makes it.
+final class FakeScreen {
+    let connection: LinkConnection
+    let received = Box<[LinkMessage]>([])
+    let states = Box<[LinkConnectionState]>([])
+
+    init(port: NWEndpoint.Port, key: Data, identity: String) {
+        connection = LinkConnection(endpoint: .hostPort(host: "127.0.0.1", port: port), parameters: LinkParameters.make(psk: key, identity: identity))
+        connection.onMessage = { [received] m in
+            if case .ping = m { return }
+            received.with { $0.append(m) }
+        }
+        connection.onState = { [states, connection] s in
+            states.with { $0.append(s) }
+            if s == .ready { connection.send(.hello(version: LinkMessage.protocolVersion, width: 2266, height: 1488, scale: 2, hevc: true)) }
+        }
+        connection.start()
+    }
+
+    var isReady: Bool { states.with { $0.contains(.ready) } }
+    var isClosed: Bool { states.with { $0.contains { if case .closed = $0 { return true }; return false } } }
+    func has(_ m: LinkMessage) -> Bool { received.with { $0.contains(m) } }
+    func index(of m: LinkMessage) -> Int? { received.with { $0.firstIndex(of: m) } }
+}
+
+@main
+struct ScreenLinkLoopbackTests {
+    static func check(_ c: Bool, _ m: String) { if !c { fatalError(m) } }
+
+    @MainActor static func wait(_ what: String, _ timeout: TimeInterval = 8, _ cond: () -> Bool) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if cond() { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        check(cond(), "timed out: \(what)")
+    }
+
+    @MainActor static func settle(_ s: TimeInterval = 0.3) {
+        RunLoop.current.run(until: Date().addingTimeInterval(s))
+    }
+
+    @MainActor static func main() {
+        pairingFlow()
+        let (peers, screenStore) = pairing()
+        link(peers: peers, screenStore: screenStore)
+        print("screen link loopback: ok")
+    }
+
+    // MARK: the pure pairing flow: the verdict waits for the code and the identity
+
+    static func pairingFlow() {
+        var phone = PhonePairingFlow()
+        var screen = PairingMachine(role: .screen)
+        var toPhone = screen.start().send.reduce(Data(), +)
+        var toScreen = phone.start().send.reduce(Data(), +)
+        // Key exchange only: both sides have the code, the phone has no identity yet.
+        var step = phone.receive(toPhone)
+        toScreen += step.send.reduce(Data(), +)
+        let s = screen.receive(toScreen)
+        check(s.code != nil, "screen has the code")
+        toPhone = s.send.reduce(Data(), +)
+        step = phone.receive(toPhone)
+        check(step.shown == nil && step.failed == nil, "no identity yet: nothing to show")
+        check(phone.decide(accept: true) == nil, "no verdict before the identity")
+        step = phone.receive(PairingIdentityFrame.frame(deviceID: "S-1", name: "  Hall iPad "))
+        check(step.shown?.code == s.code && step.shown?.screen == PairingIdentity(deviceID: "S-1", name: "Hall iPad"), "code and identity shown")
+        let d = phone.decide(accept: true)
+        check(d?.send == Data([3, 0]) && d?.save?.peerID == "S-1" && d?.save?.key == s.key, "accept: verdict 03 00 and the key under the screen's ID")
+        check(phone.decide(accept: false) == nil, "one decision only")
+        // Identity before the key exchange ends is as good: order does not matter.
+        var p2 = PhonePairingFlow()
+        var m2 = PairingMachine(role: .screen)
+        var early = p2.receive(PairingIdentityFrame.frame(deviceID: "S-2", name: "x"))
+        check(early.shown == nil, "identity alone shows nothing")
+        let a = p2.start().send.reduce(Data(), +)
+        let screenReveal = m2.receive(a).send.reduce(Data(), +)
+        let r = p2.receive(m2.start().send.reduce(Data(), +))
+        _ = m2.receive(r.send.reduce(Data(), +))
+        early = p2.receive(screenReveal)
+        check(early.shown?.screen.deviceID == "S-2", "shown once both are there")
+        check(p2.decide(accept: false) == PhonePairingFlow.Decision(send: Data([4, 0]), save: nil), "reject: 04 00 and nothing saved")
+        // A bad identity fails the run.
+        var p3 = PhonePairingFlow()
+        check(p3.receive(Data([5, 3]) + Data("abc".utf8)).failed != nil, "bad identity fails")
+    }
+
+    // MARK: pairing over TCP, with the iPad's own PairingSession
+
+    @MainActor static func pairing() -> (ScreenPeers, InMemoryLinkKeyStore) {
+        let phoneStore = InMemoryLinkKeyStore(), screenStore = InMemoryLinkKeyStore()
+        let peers = ScreenPeers(store: phoneStore, deviceName: "Test iPhone", advertise: false)
+        let screenID = screenStore.localDeviceID()
+
+        func run(accept: Bool) -> PairingVerdict {
+            peers.startPairing()
+            wait("pairing listener") { peers.pairingPort != nil }
+            let session = PairingSession(endpoint: .hostPort(host: "127.0.0.1", port: peers.pairingPort!), deviceID: screenID, name: "Test iPad")
+            let code = Box<String?>(nil), key = Box<Data?>(nil), verdict = Box<PairingVerdict?>(nil)
+            session.onCode = { c, k in code.with { $0 = c }; key.with { $0 = k } }
+            session.onVerdict = { v in verdict.with { $0 = v } }
+            session.onFailed = { why in fatalError("screen pairing failed: \(why)") }
+            session.start()
+            wait("phone shows the code") { if case .code = peers.pairing { return true }; return false }
+            guard case let .code(shown, name) = peers.pairing else { fatalError() }
+            check(shown == code.with { $0 }, "both sides show the same code")
+            check(name == "Test iPad", "the phone shows the iPad's name")
+            check(peers.peers.isEmpty || !accept, "nothing stored before the owner decides")
+            peers.decide(accept: accept)
+            wait("screen gets the verdict") { verdict.with { $0 } != nil }
+            let v = verdict.with { $0 }!
+            if v == .accepted { screenStore.save(key: key.with { $0 }!, peerID: "phone", peerName: "Test iPhone") }
+            wait("phone is idle") { peers.pairing == .idle }
+            return v
+        }
+
+        check(run(accept: false) == .rejected, "rejected reaches the screen")
+        check(peers.peers.isEmpty && phoneStore.key(peerID: screenID) == nil, "a rejected run stores nothing")
+        check(run(accept: true) == .accepted, "accepted reaches the screen")
+        check(peers.peers == [LinkPeer(id: screenID, name: "Test iPad")], "the phone lists the iPad under its device ID and name")
+        check(phoneStore.key(peerID: screenID) == screenStore.key(peerID: "phone"), "both sides hold the same key")
+
+        // Cancel before the iPad comes: the listener stops.
+        peers.startPairing()
+        wait("listener") { peers.pairingPort != nil }
+        peers.cancelPairing()
+        check(peers.pairing == .idle && peers.pairingPort == nil, "cancel stops the listener")
+        return (peers, screenStore)
+    }
+
+    // MARK: the link
+
+    @MainActor static func link(peers: ScreenPeers, screenStore: InMemoryLinkKeyStore) {
+        let screenID = screenStore.localDeviceID()
+        let key = screenStore.key(peerID: "phone")!
+        let engine = FakeEngine()
+        let display = DisplayRouter()
+        let link = ScreenLink(peers: peers, engine: engine, advertise: false)
+        let phoneLayer = CAMetalLayer(), monitorLayer = CAMetalLayer()
+        display.connect(UUID(), layer: phoneLayer, role: .device)
+        link.attach(display: display)
+
+        check(link.ports.isEmpty, "no listener before the machine runs")
+        link.machineState(1)
+        wait("listener for the paired iPad") { link.ports[screenID] != nil }
+
+        // A key for another identity does not get in.
+        let stranger = FakeScreen(port: link.ports[screenID]!, key: Data(repeating: 9, count: 32), identity: screenID)
+        wait("wrong key fails") { stranger.isClosed }
+        check(!stranger.isReady, "wrong key is never ready")
+        check(!events.contains("plug true"), "nothing plugged for a stranger")
+
+        // Connect.
+        events = []
+        let ipad = FakeScreen(port: link.ports[screenID]!, key: key, identity: screenID)
+        wait("iPad gets running") { ipad.has(.state(.running)) }
+        check(display.isRemote && display.isExternal && display.externalPixels == CGSize(width: 2266, height: 1488), "router has the remote target with the iPad's pixels")
+        check(link.tool == .takeBack && link.screenName == "Test iPad", "tool and name")
+        let order = events.filter { $0.hasPrefix("plug") || $0.hasPrefix("startMedia") || $0 == "layer nil" || $0 == "keyframe" }
+        check(order == ["layer nil", "plug true", "startMedia 20000000 60", "keyframe"], "connect order: \(order)")
+        check(engine.sending, "frames pass")
+
+        // A second connection while one is active is refused.
+        let second = FakeScreen(port: link.ports[screenID]!, key: key, identity: screenID)
+        wait("second is refused") { second.isClosed }
+        check(!ipad.isClosed && ipad.isReady, "the first stays")
+
+        // Encoder output reaches the iPad, in order. A key frame request from the iPad reaches the encoder.
+        let out = engine.output!
+        DispatchQueue.global().sync {
+            out.format(2264, 1488, [Data([1]), Data([2]), Data([3])])
+            out.frame(Data([0, 0, 0, 1, 9]), true, 1000)
+            out.audioFormat(48000, 2)
+            out.audio(Data(repeating: 1, count: 1920))
+        }
+        wait("video and sound arrive") { ipad.has(.audio(Data(repeating: 1, count: 1920))) }
+        let f = ipad.index(of: .videoFormat(width: 2264, height: 1488, parameterSets: [Data([1]), Data([2]), Data([3])]))
+        let k = ipad.index(of: .videoFrame(ptsNanos: 1000, keyframe: true, data: Data([0, 0, 0, 1, 9])))
+        check(f != nil && k != nil && f! < k!, "format before the key frame")
+        check(ipad.has(.audioFormat(rate: 48000, channels: 2)), "audio format")
+        let before = engine.keyframes
+        ipad.connection.send(.needKeyframe)
+        wait("needKeyframe reaches the encoder") { engine.keyframes == before + 1 }
+
+        // Input reaches the engine, and is released when the guest is hidden.
+        events = []
+        ipad.connection.send(.touch(slot: 1, phase: 0, x: 100, y: 200))
+        ipad.connection.send(.touchFrame)
+        ipad.connection.send(.mouse(dx: 3, dy: -4, buttons: 1, wheel: 120, pan: 0))
+        ipad.connection.send(.key(usage: 4, down: true))
+        wait("input arrives") { events.contains("key 4 true") }
+        check(events == ["touch 1 0 100 200", "touchFrame", "mouse 3 -4 1 120 0", "key 4 true"], "input in order: \(events)")
+        events = []
+        display.guestHidden = true
+        wait("hidden is sent") { ipad.has(.state(.hidden)) }
+        check(events == ["sending false", "key 4 false", "mouse 0 0 0 0 0", "touchCancel"], "hidden releases input: \(events)")
+        events = []
+        ipad.connection.send(.key(usage: 5, down: true))
+        settle()
+        check(events.isEmpty, "input dropped while hidden")
+        display.guestHidden = false
+        let runs = ipad.received.with { $0.filter { $0 == .state(.running) }.count }
+        wait("running again") { engine.sending && ipad.received.with { $0.filter { $0 == .state(.running) }.count } == runs + 1 }
+        check(events.suffix(2) == ["sending true", "keyframe"], "unhide: frames pass and a key frame: \(events)")
+
+        // A wired monitor takes the picture: the sink goes before the layer, the iPad is paused, and it returns.
+        events = []
+        let monitorID = UUID()
+        display.connect(monitorID, layer: monitorLayer, role: .external, screenPixels: CGSize(width: 1920, height: 1080))
+        check(events.firstIndex(of: "stopMedia") != nil && events.firstIndex(of: "layer set") != nil
+              && events.firstIndex(of: "stopMedia")! < events.firstIndex(of: "layer set")!, "sinks cleared before the layer is set: \(events)")
+        wait("iPad paused") { ipad.has(.state(.paused)) }
+        check(!display.isRemote && display.externalPixels == CGSize(width: 1920, height: 1080), "the wired monitor's pixels win")
+        check(link.tool == nil && link.screenName == "Test iPad", "no take-back tool while a wire has the picture")
+        check(engine.output == nil, "no encoder while a wire has the picture")
+        events = []
+        let pausedCount = ipad.received.with { $0.filter { $0 == .state(.running) }.count }
+        display.disconnect(monitorID)
+        wait("iPad running again") { ipad.received.with { $0.filter { $0 == .state(.running) }.count } == pausedCount + 1 }
+        check(display.isRemote && link.tool == .takeBack, "the iPad has the picture again")
+        check(events.contains("startMedia 20000000 60") && events.last == "keyframe", "media again and a key frame: \(events)")
+
+        // Take the picture back: the link closes, and nothing connects until it is sent again.
+        events = []
+        let tTake = Date()
+        link.toggleTakeBack()
+        wait("iPad link closed") { ipad.isClosed }
+        check(link.tool == .send && link.ports.isEmpty, "send tool, no listener")
+        check(events.contains("plug false") && events.contains("stopMedia"), "unplugged and media stopped: \(events)")
+        let plugIndex = events.firstIndex(of: "plug false")!, stopIndex = events.firstIndex(of: "stopMedia")!
+        check(plugIndex < stopIndex, "unplug before the sinks are cleared")
+        check(!display.isRemote, "remote target gone")
+        link.toggleTakeBack()
+        wait("listener again") { link.ports[screenID] != nil }
+
+        // Reconnect after the 500 ms rule: the plug waits at least 500 ms after the unplug.
+        events = []
+        let again = FakeScreen(port: link.ports[screenID]!, key: key, identity: screenID)
+        wait("replug") { events.contains("plug true") }
+        check(Date().timeIntervalSince(tTake) >= 0.5 && again.isReady, "plug came at least 500 ms after the unplug")
+
+        // A new peer paired while the machine runs gets a listener, with no restart.
+        peers.store.save(key: Data(repeating: 7, count: 32), peerID: "second-screen", peerName: "Second iPad")
+        peers.reload()
+        wait("listener for the second iPad") { link.ports["second-screen"] != nil }
+        check(link.ports[screenID] != nil, "the first listener stays")
+
+        // Forgetting the iPad that is linked ends the link and stops its listener.
+        peers.forget(LinkPeer(id: screenID, name: "Test iPad"))
+        wait("link ends on forget") { again.isClosed }
+        wait("listener stops") { link.ports[screenID] == nil }
+        check(link.ports["second-screen"] != nil, "the other listener stays")
+
+        // Machine stop: stopped goes to the iPad before the link closes. Its listeners stop.
+        peers.store.save(key: key, peerID: screenID, peerName: "Test iPad")
+        peers.reload()
+        wait("listener back") { link.ports[screenID] != nil }
+        let last = FakeScreen(port: link.ports[screenID]!, key: key, identity: screenID)
+        wait("linked") { last.has(.state(.running)) }
+        link.machineState(2)
+        wait("stopped arrives") { last.has(.state(.stopped)) }
+        wait("closed") { last.isClosed }
+        check(link.ports.isEmpty, "listeners stop with the machine")
+        link.end()
+    }
+}
