@@ -15,6 +15,15 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     var onContactDown: ((_ slot: Int, _ x: Int, _ y: Int) -> Void)?
     /// All fingers are up.
     var onAllLifted: (() -> Void)?
+    /// What happened to each contact that went down, for the owner's log. Nil: no cost.
+    var onTrace: ((Trace) -> Void)?
+
+    enum Trace {
+        /// The contact went to the sink as slot, at x and y of the picture.
+        case sent(raw: CGPoint, picture: CGRect, slot: Int, x: Int, y: Int)
+        /// The contact reached the surface and was not sent. `raw` is nil when no finger is among the touches.
+        case notSent(reason: String, raw: CGPoint?, picture: CGRect)
+    }
 
     private var slots = TouchSlots<ObjectIdentifier>()
     private var down = Set<ObjectIdentifier>() /* every finger on the view, sent or not */
@@ -54,12 +63,18 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     private func send(_ slot: Int, _ phase: Int, _ t: UITouch) {
         let g = TouchMapping.position(t.preciseLocation(in: self), in: picture)
         sink.touch(slot: slot, phase: phase, x: g.x, y: g.y)
-        if phase == 0 { onContactDown?(slot, g.x, g.y) }
+        if phase == 0 {
+            onContactDown?(slot, g.x, g.y)
+            onTrace?(.sent(raw: t.preciseLocation(in: self), picture: picture, slot: slot, x: g.x, y: g.y))
+        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let new = fingers(touches)
-        guard !new.isEmpty else { return }
+        guard !new.isEmpty else {
+            onTrace?(.notSent(reason: "indirect pointer", raw: touches.first.map { $0.location(in: self) }, picture: picture))
+            return
+        }
         if down.isEmpty {
             started = Date()
             travelled = 0
@@ -69,11 +84,22 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
             revealing = true
             cancelAll()
         }
-        guard !revealing else { return }
+        guard !revealing else {
+            for t in new { onTrace?(.notSent(reason: "four-finger reveal", raw: t.preciseLocation(in: self), picture: picture)) }
+            return
+        }
         var sent = false
         for t in new {
             /* A touch on the border stays the app's. */
-            guard TouchMapping.startsInside(t.preciseLocation(in: self), picture), let slot = slots.take(ObjectIdentifier(t)) else { continue }
+            let raw = t.preciseLocation(in: self)
+            guard TouchMapping.startsInside(raw, picture) else {
+                onTrace?(.notSent(reason: "outside the picture", raw: raw, picture: picture))
+                continue
+            }
+            guard let slot = slots.take(ObjectIdentifier(t)) else {
+                onTrace?(.notSent(reason: "no free slot", raw: raw, picture: picture))
+                continue
+            }
             send(slot, 0, t)
             sent = true
         }

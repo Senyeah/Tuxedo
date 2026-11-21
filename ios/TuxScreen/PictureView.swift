@@ -12,6 +12,7 @@ struct PictureRepresentable: UIViewRepresentable {
 
     func updateUIView(_ view: PictureUIView, context: Context) {
         view.videoSize = model.videoSize
+        view.checkHitTest(why: "phone state \(model.phoneState), disconnect shown \(model.showsDisconnect)")
     }
 
     static func dismantleUIView(_ view: PictureUIView, coordinator: ()) { view.surface.cancelAll() }
@@ -23,8 +24,17 @@ final class PictureUIView: UIView {
     private let hover = UIHoverGestureRecognizer()
     private let drag = UIPanGestureRecognizer()
 
+    private var lastFrame: CGRect?
+    private var lastPicture: CGRect?
+    private var lastHitKey = ""
+
     var videoSize = CGSize.zero {
-        didSet { if oldValue != videoSize { setNeedsLayout() } }
+        didSet {
+            if oldValue != videoSize {
+                ScreenLog.log("view", "video size \(oldValue.width)x\(oldValue.height) -> \(videoSize.width)x\(videoSize.height)")
+                setNeedsLayout()
+            }
+        }
     }
 
     @MainActor
@@ -36,13 +46,17 @@ final class PictureUIView: UIView {
         layer.addSublayer(model.video.layer)
         addSubview(surface)
         surface.onReveal = { [weak model] in model?.revealDisconnect() }
-        hover.addTarget(self, action: #selector(pointer(_:)))
-        addGestureRecognizer(hover)
-        // A button held down moves the pointer as a drag, not as a hover.
-        drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
-        drag.cancelsTouchesInView = false
-        drag.addTarget(self, action: #selector(pointer(_:)))
-        addGestureRecognizer(drag)
+        surface.onTrace = { [weak model] t in MainActor.assumeIsolated { model?.touchTrace(t) } }
+        // The pointer recognizers see the pointer only. They never hold back or cancel a finger.
+        let pointerOnly = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        for g in [hover, drag] as [UIGestureRecognizer] {
+            g.allowedTouchTypes = pointerOnly
+            g.cancelsTouchesInView = false
+            g.delaysTouchesBegan = false
+            g.delaysTouchesEnded = false
+            g.addTarget(self, action: #selector(pointer(_:)))
+            addGestureRecognizer(g)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("made in code") }
@@ -57,6 +71,29 @@ final class PictureUIView: UIView {
         CATransaction.commit()
         surface.frame = bounds
         surface.picture = videoRect
+        if lastFrame != surface.frame || lastPicture != surface.picture {
+            lastFrame = surface.frame
+            lastPicture = surface.picture
+            ScreenLog.log("view", "layout surface=\(ScreenModel.text(surface.frame)) picture=\(ScreenModel.text(surface.picture)) video=\(videoSize.width)x\(videoSize.height) window=\(window != nil)")
+            checkHitTest(why: "layout")
+        }
+    }
+
+    /// Logs which view wins a hit test at the centre of the picture. It must be the touch surface. Logged when the answer changes.
+    func checkHitTest(why: String) {
+        guard window != nil, bounds.width > 0, bounds.height > 0 else { return }
+        // After the hierarchy has settled: SwiftUI adds its overlays in the same pass.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            let centre = self.convert(CGPoint(x: self.bounds.midX, y: self.bounds.midY), to: window)
+            let hit = window.hitTest(centre, with: nil)
+            let name = hit.map { String(describing: type(of: $0)) } ?? "nil"
+            let ok = hit === self.surface
+            let key = "\(name) \(ok)"
+            guard key != self.lastHitKey else { return }
+            self.lastHitKey = key
+            ScreenLog.log("view", "hitTest at centre \(ScreenModel.text(centre)) (\(why)): winner=\(name) isTouchSurface=\(ok)\(ok ? "" : " <-- something covers the touch surface")")
+        }
     }
 
     /// The picture inside the view, as the layer's aspect fit draws it.

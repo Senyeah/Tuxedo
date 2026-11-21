@@ -4,15 +4,32 @@ import CoreMedia
 import QuartzCore
 import UIKit
 
+/// What the picture path counted. The delays cover the time since the last `takeStats`.
+struct VideoStats {
+    var received = 0, keyFrames = 0, enqueued = 0, gateDropped = 0, notReady = 0, flushes = 0, layerFailures = 0, sampleFailures = 0
+    var bytes: UInt64 = 0
+    /// Arrival minus the previous arrival, on the connection's queue.
+    var gap = DelayStats()
+    /// The pts step between those two frames.
+    var ptsGap = DelayStats()
+    /// How far the arrival step is from the pts step, in absolute value: network and queue jitter.
+    var jitter = DelayStats()
+    /// From arrival on the connection's queue to the layer's enqueue: the hop to the main thread and the sample buffer.
+    var toEnqueue = DelayStats()
+}
+
 /// The HEVC picture: the phone's access units go straight into an AVSampleBufferDisplayLayer. Main thread only.
 @MainActor
 final class VideoOutput {
     let layer = AVSampleBufferDisplayLayer()
-    /// Ask the phone for a key frame.
-    var onNeedKeyframe: (() -> Void)?
+    /// Ask the phone for a key frame. The text says why, for the log.
+    var onNeedKeyframe: ((String) -> Void)?
 
     private var format: CMVideoFormatDescription?
     private var gate = KeyframeGate()
+    private(set) var stats = VideoStats()
+    private var lastArrival: TimeInterval?
+    private var lastPts: UInt64?
 
     init() {
         layer.videoGravity = .resizeAspect
@@ -25,7 +42,12 @@ final class VideoOutput {
         layer.flush()
         gate.reset()
         format = nil
-        guard sets.count >= 3 else { return false }
+        lastArrival = nil
+        lastPts = nil
+        guard sets.count >= 3 else {
+            ScreenLog.log("video", "format FAILED: \(sets.count) parameter sets, 3 needed")
+            return false
+        }
         let buffers = sets.map { d -> UnsafeMutablePointer<UInt8> in
             let p = UnsafeMutablePointer<UInt8>.allocate(capacity: max(d.count, 1))
             d.copyBytes(to: p, count: d.count)
@@ -38,31 +60,67 @@ final class VideoOutput {
         let status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
             allocator: kCFAllocatorDefault, parameterSetCount: sets.count, parameterSetPointers: pointers,
             parameterSetSizes: sizes, nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &made)
-        guard status == noErr, let made else { return false }
+        guard status == noErr, let made else {
+            ScreenLog.log("video", "format FAILED status=\(status) sizes=\(sizes)")
+            return false
+        }
         format = made
+        ScreenLog.log("video", "format ok parameterSets=\(sets.count) controlTimebase=\(layer.controlTimebase == nil ? "none" : "set")")
         return true
     }
 
-    func enqueue(ptsNanos: UInt64, keyframe: Bool, data: Data) {
+    /// The counters. The delay statistics start again.
+    func takeStats() -> VideoStats {
+        defer {
+            stats.gap = DelayStats()
+            stats.ptsGap = DelayStats()
+            stats.jitter = DelayStats()
+            stats.toEnqueue = DelayStats()
+        }
+        return stats
+    }
+
+    /// `arrivedAt` is `LinkConnection.clock()` when the frame came in on the connection's queue.
+    func enqueue(ptsNanos: UInt64, keyframe: Bool, data: Data, arrivedAt: TimeInterval) {
+        stats.received += 1
+        stats.bytes += UInt64(data.count)
+        if keyframe { stats.keyFrames += 1 }
+        if let last = lastArrival, let lp = lastPts, ptsNanos > lp {
+            let gap = arrivedAt - last, ptsGap = Double(ptsNanos - lp) / 1e9
+            stats.gap.add(gap)
+            stats.ptsGap.add(ptsGap)
+            stats.jitter.add(abs(gap - ptsGap))
+        }
+        lastArrival = arrivedAt
+        lastPts = ptsNanos
         guard let format, !data.isEmpty else { return }
         // A failed layer or one that lost its decoder needs a flush and a key frame.
         if layer.status == .failed || layer.requiresFlushToResumeDecoding {
+            stats.layerFailures += 1
+            ScreenLog.log("video", "layer flush: status=\(layer.status.rawValue) requiresFlush=\(layer.requiresFlushToResumeDecoding) error=\(layer.error.map { "\($0)" } ?? "none")")
             layer.flush()
+            stats.flushes += 1
             gate.reset()
         }
         switch gate.frame(keyframe: keyframe, now: CACurrentMediaTime()) {
         case let .drop(request):
-            if request { onNeedKeyframe?() }
+            stats.gateDropped += 1
+            if request { onNeedKeyframe?("a delta frame came and the decoder has no reference") }
             return
         case .enqueue:
             break
         }
         guard let sample = Self.sampleBuffer(format: format, ptsNanos: ptsNanos, keyframe: keyframe, data: data) else {
+            stats.sampleFailures += 1
+            ScreenLog.log("video", "sample buffer FAILED for a frame of \(data.count) bytes")
             gate.reset()
-            onNeedKeyframe?()
+            onNeedKeyframe?("the sample buffer could not be made")
             return
         }
+        if !layer.isReadyForMoreMediaData { stats.notReady += 1 }
         layer.enqueue(sample)
+        stats.enqueued += 1
+        stats.toEnqueue.add(LinkConnection.clock() - arrivedAt)
     }
 
     /// Back to black, with no format.
@@ -70,6 +128,8 @@ final class VideoOutput {
         layer.flushAndRemoveImage()
         format = nil
         gate.reset()
+        lastArrival = nil
+        lastPts = nil
     }
 
     private static func sampleBuffer(format: CMVideoFormatDescription, ptsNanos: UInt64, keyframe: Bool, data: Data) -> CMSampleBuffer? {

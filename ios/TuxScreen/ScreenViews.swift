@@ -176,7 +176,8 @@ struct PictureScreen: View {
                 Color.black.opacity(0.55).allowsHitTesting(false)
                 note("Open Tuxedo on the iPhone")
             case .hidden:
-                Color.black
+                // No hit testing: the four-finger tap must still reach the touch surface to show Disconnect.
+                Color.black.allowsHitTesting(false)
                 note("Unlock Tuxedo on the iPhone")
             case .running, .stopped:
                 EmptyView()

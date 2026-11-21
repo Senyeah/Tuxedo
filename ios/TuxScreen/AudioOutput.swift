@@ -11,6 +11,13 @@ final class AudioOutput {
     private var backlog = AudioBacklog(rate: 48000, channels: 2)
     private var channels = 2
     private var configObserver: NSObjectProtocol?
+    private(set) var chunks = 0
+    private(set) var drops = 0
+
+    /// Sound held in the player and the waiting queue, in ms.
+    var queuedMillis: Int {
+        (backlog.scheduledFrames + backlog.waitingFrames) * 1000 / backlog.rate
+    }
 
     /// False when the engine cannot start. The picture goes on without sound.
     @discardableResult
@@ -34,6 +41,7 @@ final class AudioOutput {
             return false
         }
         player.play()
+        ScreenLog.log("audio", "started rate=\(rate) channels=\(channels)")
         self.engine = engine
         self.player = player
         self.format = format
@@ -48,7 +56,8 @@ final class AudioOutput {
 
     func push(_ data: Data) {
         guard player != nil else { return }
-        backlog.push(data)
+        chunks += 1
+        drops += backlog.push(data)
         fill()
     }
 

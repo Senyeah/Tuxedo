@@ -46,6 +46,17 @@ final class ScreenModel: ObservableObject {
     private var pairingKey: Data?
     private var pairingPhone: LinkEndpoint?
     private(set) weak var scene: UIWindowScene?
+    private var sent = SentCounts()
+    private var statsTask: Task<Void, Never>?
+    private var statsAt: TimeInterval = 0
+    private var statsBytes: UInt64 = 0
+    private var lastBrowse = ""
+
+    /// Messages this side sent over the link, for the stats line.
+    private struct SentCounts {
+        var down = 0, move = 0, up = 0, touchFrame = 0, touchCancel = 0, mouse = 0, key = 0, needKey = 0, acks = 0, notSent = 0
+        var touchLogged = 0, traceLogged = 0, mouseLogged = 0, keyLogged = 0
+    }
 
     init(store: LinkKeyStoring = KeychainLinkKeyStore()) {
         self.store = store
@@ -53,12 +64,17 @@ final class ScreenModel: ObservableObject {
         peers = known
         screen = known.isEmpty ? .pairing : .waiting
         input = InputHub { [weak self] m in self?.send(m) }
-        video.onNeedKeyframe = { [weak self] in self?.send(.needKeyframe) }
+        video.onNeedKeyframe = { [weak self] why in
+            ScreenLog.log("keyframe", "needKeyframe sent: \(why)")
+            self?.send(.needKeyframe)
+        }
+        ScreenLog.log("boot", "screen=\(screen) peers=\(known.map { "\($0.name)/\($0.id.prefix(8))" }) device=\(store.localDeviceID().prefix(8))")
         browser.onResults = { [weak self] results in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.found(results) } }
         }
         browser.onFailed = { [weak self] why in
             NSLog("screen browse: %@", why)
+            ScreenLog.log("browse", "FAILED error=\(why)")
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.browseFailed() } }
         }
     }
@@ -73,6 +89,7 @@ final class ScreenModel: ObservableObject {
     func setActive(_ on: Bool) {
         guard active != on else { return }
         active = on
+        ScreenLog.log("app", "active=\(on) screen=\(screen)")
         if on {
             startBrowsing()
         } else {
@@ -90,6 +107,7 @@ final class ScreenModel: ObservableObject {
 
     private func startBrowsing() {
         guard active, !browsing, screen != .picture else { return }
+        ScreenLog.log("browse", "start")
         browsing = true
         lastResults = []
         browser.start()
@@ -97,6 +115,7 @@ final class ScreenModel: ObservableObject {
 
     private func stopBrowsing() {
         guard browsing else { return }
+        ScreenLog.log("browse", "stop")
         browsing = false
         browser.stop()
         lastResults = []
@@ -118,6 +137,11 @@ final class ScreenModel: ObservableObject {
 
     private func found(_ results: [LinkEndpoint]) {
         guard browsing else { return }
+        let text = results.map { "\($0.name) id=\($0.deviceID.prefix(8)) mode=\($0.mode.rawValue) for=\($0.forScreenID?.prefix(8).description ?? "-")" }.sorted()
+        if text.joined() != lastBrowse {
+            lastBrowse = text.joined()
+            ScreenLog.log("browse", "results (\(results.count)): \(text.isEmpty ? "none" : text.joined(separator: "; "))")
+        }
         lastResults = results
         phones = results.filter { $0.mode == .pair }.sorted { $0.name < $1.name }
         tryConnect()
@@ -133,13 +157,15 @@ final class ScreenModel: ObservableObject {
               let key = store.key(peerID: phone.deviceID) else { return }
         generation += 1
         let gen = generation
+        ScreenLog.log("connect", "attempt phone=\(phone.name) id=\(phone.deviceID.prefix(8)) gen=\(gen)")
         let c = browser.connect(to: phone, psk: key, identity: store.localDeviceID())
         connection = c
         c.onState = { [weak self] s in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectionState(s, gen) } }
         }
         c.onMessage = { [weak self] m in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(m, gen) } }
+            let arrived = LinkConnection.clock()
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(m, gen, arrived: arrived) } }
         }
         c.start()
     }
@@ -148,8 +174,11 @@ final class ScreenModel: ObservableObject {
         guard gen == generation else { return }
         switch s {
         case .connecting: break
-        case .ready: sendHello()
-        case .closed:
+        case .ready:
+            ScreenLog.log("connect", "tls ready")
+            sendHello()
+        case let .closed(reason):
+            ScreenLog.log("connect", "closed reason=\(reason ?? "closed by this side") screen=\(screen)")
             dropConnection()
             if screen == .picture { screen = .waiting }
             applyScreen()
@@ -170,6 +199,8 @@ final class ScreenModel: ObservableObject {
 
     private func dropConnection() {
         generation += 1
+        if connection != nil { ScreenLog.log("connect", "drop connection") }
+        stopStats()
         connection?.close()
         connection = nil
         sentSize = nil
@@ -181,24 +212,30 @@ final class ScreenModel: ObservableObject {
         phoneState = .running
     }
 
-    private func received(_ m: LinkMessage, _ gen: Int) {
+    private func received(_ m: LinkMessage, _ gen: Int, arrived: TimeInterval) {
         guard gen == generation else { return }
         switch m {
         case let .videoFormat(width, height, sets):
+            ScreenLog.log("video", "videoFormat received \(width)x\(height) parameterSets=\(sets.count)")
             guard video.setFormat(parameterSets: sets) else { return }
             videoSize = CGSize(width: Int(width), height: Int(height))
             if screen != .picture {
                 screen = .picture
                 stopBrowsing()
                 applyScreen()
+                startStats()
             }
         case let .videoFrame(pts, key, data):
-            video.enqueue(ptsNanos: pts, keyframe: key, data: data)
+            video.enqueue(ptsNanos: pts, keyframe: key, data: data, arrivedAt: arrived)
+            // The phone counts frames in flight: every frame is answered, enqueued or not.
+            sent.acks += 1
+            connection?.send(.videoAck(ptsNanos: pts))
         case let .audioFormat(rate, channels):
             audio.start(rate: Int(rate), channels: Int(channels))
         case let .audio(data):
             audio.push(data)
         case let .state(s):
+            ScreenLog.log("state", "received \(s) (was \(phoneState))")
             phoneState = s
             if s == .stopped { endLink(retry: true) }
         default:
@@ -206,10 +243,100 @@ final class ScreenModel: ObservableObject {
         }
     }
 
-    func send(_ m: LinkMessage) { connection?.send(m) }
+    func send(_ m: LinkMessage) {
+        switch m {
+        case let .touch(slot, phase, x, y):
+            switch phase {
+            case 0: sent.down += 1
+            case 1: sent.move += 1
+            default: sent.up += 1
+            }
+            if sent.touchLogged < 12 {
+                sent.touchLogged += 1
+                ScreenLog.log("touch", "send #\(sent.touchLogged) slot=\(slot) phase=\(phase) x=\(x) y=\(y) connected=\(connection != nil)")
+            }
+        case .touchFrame: sent.touchFrame += 1
+        case .touchCancel: sent.touchCancel += 1
+        case let .mouse(dx, dy, buttons, wheel, pan):
+            sent.mouse += 1
+            if sent.mouseLogged < 12 {
+                sent.mouseLogged += 1
+                ScreenLog.log("mouse", "send #\(sent.mouseLogged) dx=\(dx) dy=\(dy) buttons=\(buttons) wheel=\(wheel) pan=\(pan)")
+            }
+        case let .key(usage, down):
+            sent.key += 1
+            if sent.keyLogged < 12 {
+                sent.keyLogged += 1
+                ScreenLog.log("key", "send #\(sent.keyLogged) usage=\(usage) down=\(down)")
+            }
+        case .needKeyframe: sent.needKey += 1
+        default: break
+        }
+        connection?.send(m)
+    }
+
+    /// A contact that reached the touch surface: sent, or not and why. The first 12 are logged, with every refusal counted.
+    func touchTrace(_ t: TouchSurface.Trace) {
+        switch t {
+        case let .sent(raw, picture, slot, x, y):
+            guard sent.traceLogged < 12 else { return }
+            sent.traceLogged += 1
+            ScreenLog.log("touch", "down #\(sent.traceLogged) raw=\(Self.text(raw)) picture=\(Self.text(picture)) startsInside=\(TouchMapping.startsInside(raw, picture)) slot=\(slot) sent x=\(x) y=\(y)")
+        case let .notSent(reason, raw, picture):
+            sent.notSent += 1
+            guard sent.notSent <= 12 else { return }
+            ScreenLog.log("touch", "NOT sent #\(sent.notSent) reason=\(reason) raw=\(raw.map(Self.text) ?? "-") picture=\(Self.text(picture)) startsInside=\(raw.map { TouchMapping.startsInside($0, picture) }.map(String.init) ?? "-")")
+        }
+    }
+
+    nonisolated static func text(_ p: CGPoint) -> String { String(format: "(%.1f,%.1f)", p.x, p.y) }
+    nonisolated static func text(_ r: CGRect) -> String { String(format: "(%.1f,%.1f %.1fx%.1f)", r.minX, r.minY, r.width, r.height) }
+
+    // MARK: stats
+
+    private func startStats() {
+        stopStats()
+        statsAt = LinkConnection.clock()
+        statsBytes = 0
+        _ = video.takeStats()
+        _ = connection?.statsSnapshot(resetWindow: true)
+        statsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.logStats()
+            }
+        }
+    }
+
+    private func stopStats() {
+        statsTask?.cancel()
+        statsTask = nil
+    }
+
+    private func logStats() {
+        guard screen == .picture else { return }
+        let t = LinkConnection.clock()
+        let dt = max(t - statsAt, 0.001)
+        statsAt = t
+        let v = video.takeStats()
+        let c = connection?.statsSnapshot(resetWindow: true) ?? LinkConnectionStats()
+        let mbit = Double(v.bytes &- statsBytes) * 8 / dt / 1e6
+        statsBytes = v.bytes
+        var line = String(format: "stats %.1fs | video received=%d key=%d bytes=%dKB %.2fMbit/s enqueued=%d gateDropped=%d notReady=%d flushes=%d layerFailures=%d sampleFailures=%d layer=%d",
+                          dt, v.received, v.keyFrames, Int(v.bytes / 1024), mbit, v.enqueued, v.gateDropped, v.notReady, v.flushes, v.layerFailures, v.sampleFailures,
+                          video.layer.status.rawValue)
+        line += " | gap=\(v.gap.text) ptsGap=\(v.ptsGap.text) jitter=\(v.jitter.text) recv>enqueue=\(v.toEnqueue.text)"
+        line += " | audio chunks=\(audio.chunks) queued=\(audio.queuedMillis)ms drops=\(audio.drops)"
+        line += " | rtt=\(c.rtt.text)"
+        line += " | sent down=\(sent.down) move=\(sent.move) up=\(sent.up) frame=\(sent.touchFrame) cancel=\(sent.touchCancel) notSent=\(sent.notSent) mouse=\(sent.mouse) key=\(sent.key) needKey=\(sent.needKey) acks=\(sent.acks)"
+        line += " | pointerLock=\(input.lockHeld ? "held" : "not held") phone=\(phoneState)"
+        ScreenLog.log("stats", line)
+    }
 
     /// The phone's machine stopped, or the owner chose Disconnect.
     private func endLink(retry again: Bool) {
+        ScreenLog.log("connect", "end link retry=\(again)")
         dropConnection()
         screen = .waiting
         applyScreen()
@@ -224,9 +351,9 @@ final class ScreenModel: ObservableObject {
         guard points.width > 0, points.height > 0 else { return }
         self.points = points
         self.scale = scale
-        guard connection != nil, let sent = sentSize else { return }
+        guard connection != nil, let sentPx = sentSize else { return }
         let now = ScreenMetrics.pixels(points: points, scale: scale)
-        guard now != sent else { return }
+        guard now != sentPx else { return }
         metricsTask?.cancel()
         metricsTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000) // a rotation sends several sizes
@@ -239,6 +366,7 @@ final class ScreenModel: ObservableObject {
         guard let connection else { return }
         let px = ScreenMetrics.pixels(points: points, scale: scale)
         sentSize = px
+        ScreenLog.log("connect", "hello sent \(px.width)x\(px.height) scale=\(scale) points=\(Self.text(CGPoint(x: points.width, y: points.height)))")
         connection.send(.hello(version: LinkMessage.protocolVersion, width: px.width, height: px.height, scale: Float(scale), hevc: true))
     }
 
@@ -321,6 +449,7 @@ final class ScreenModel: ObservableObject {
         session.onFailed = { [weak self, weak session] why in
             guard let self, self.pairing === session else { return }
             NSLog("screen pairing: %@", why)
+            ScreenLog.log("pairing", "FAILED error=\(why)")
             self.pairing = nil
             self.pairingKey = nil
             self.pairingStage = .failed("Pairing stopped. Check that both devices have Wi-Fi on, then try again.")
@@ -346,6 +475,7 @@ final class ScreenModel: ObservableObject {
         pairingPhone = nil
         switch verdict {
         case .accepted:
+            ScreenLog.log("pairing", "accepted by \(phone?.name ?? "?")")
             guard let phone, let key else {
                 pairingStage = .failed("Pairing stopped. Try again.")
                 return
@@ -358,6 +488,7 @@ final class ScreenModel: ObservableObject {
             applyScreen()
             tryConnect()
         case .rejected:
+            ScreenLog.log("pairing", "rejected")
             pairingStage = .failed("The iPhone did not accept the code. Try again.")
         }
     }
