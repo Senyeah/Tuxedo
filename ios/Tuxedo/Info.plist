@@ -65,6 +65,7 @@
 	<array>
 		<string>_remotepairing-pairable-host._tcp</string>
 		<string>_remotepairing._tcp</string>
+		<string>_tuxedo-screen._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Tuxedo can use the volume buttons as the trackpad's mouse buttons. Receiving those presses needs the camera active; no video is recorded, saved or shown.</string>

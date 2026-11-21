@@ -187,6 +187,34 @@ targets:
           fi
         basedOnDependencyAnalysis: false
 
+  # The iPad's screen for a machine on the iPhone: link, picture, touch, mouse, keyboard and sound. No engine, no JIT.
+  TuxScreen:
+    type: application
+    platform: iOS
+    sources:
+      - path: TuxScreen
+        excludes:
+          - "Info.plist"
+      - path: Link
+      - path: Shared
+      # The phone app's icon, which iOS renders in Liquid Glass.
+      - path: Tuxedo/AppIcon.icon
+        type: file
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(TUX_BUNDLE_IDENTIFIER).Screen
+        PRODUCT_NAME: Tuxedo Screen
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        INFOPLIST_FILE: TuxScreen/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+
   # Built-in StikJIT's debugger (Husk docs/06-built-in-jit.md): a process cannot
   # debug itself, so StikJIT runs here and attaches to the app. iOS 26 and later.
   TuxJITHelper:
