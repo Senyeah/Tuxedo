@@ -60,9 +60,6 @@ struct WaitingView: View {
                 Button("Connect") { model.connectNow() }.buttonStyle(DeskButtonStyle()).padding(.top, 8)
             }
             BitratePicker(model: model).padding(16).deskCard().padding(.top, 8)
-            if !model.windowFillsScreen {
-                Text(WindowHint.text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
-            }
             if model.showsCornerHint { CornerHintCard(model: model) }
             VStack(spacing: 2) {
                 if model.aware.supported {
@@ -129,17 +126,6 @@ struct PictureScreen: View {
             case .running, .stopped:
                 EmptyView()
             }
-            if !model.windowFillsScreen, model.phoneState == .running {
-                VStack {
-                    Spacer()
-                    Text(WindowHint.text)
-                        .font(.system(size: 16, weight: .semibold)).foregroundStyle(.white).multilineTextAlignment(.center)
-                        .padding(.horizontal, 22).padding(.vertical, 12)
-                        .deskGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .padding(.bottom, 48)
-                }
-                .allowsHitTesting(false)
-            }
             if model.showsDisconnect {
                 VStack {
                     VStack(spacing: 14) {
@@ -175,11 +161,6 @@ struct PictureScreen: View {
             .deskGlass(in: Capsule())
             .allowsHitTesting(false)
     }
-}
-
-/// Words for an owner whose window does not fill the screen.
-enum WindowHint {
-    static let text = "This window does not fill the screen. Tap its full screen button, so touches at the edges reach the picture."
 }
 
 /// Words for corner touches: the iPadOS windowing mode may take them. Not confirmed by Apple's documentation.
