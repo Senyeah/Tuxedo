@@ -293,7 +293,11 @@ struct ScreenLogicTests {
         BitrateChoice.save(5, d)
         check(d.integer(forKey: BitrateChoice.defaultsKey) == 4, "save clamps")
 
-        check(PictureInset.load(d) == PictureInset.defaultPoints, "inset default")
+        check(PictureInset.load(d) == PictureInset.defaultPoints && PictureInset.defaultPoints == 0, "inset default is none")
+        check(ScreenMetrics.pixels(points: PictureInset.area(in: CGSize(width: 1133, height: 744), inset: PictureInset.load(d)).size, scale: 2) == (2266, 1488), "hello size is the full window")
+        let win = CGSize(width: 1133, height: 744)
+        check(TouchCorner.isNear(CGPoint(x: 5, y: 5), in: win) && TouchCorner.isNear(CGPoint(x: 1130, y: 740), in: win) && TouchCorner.isNear(CGPoint(x: 1133 - 40, y: 40), in: win), "near a corner")
+        check(!TouchCorner.isNear(CGPoint(x: 60, y: 60), in: win) && !TouchCorner.isNear(CGPoint(x: 566, y: 372), in: win) && !TouchCorner.isNear(CGPoint(x: 5, y: 372), in: win), "not near a corner")
         d.set(-3.0, forKey: PictureInset.defaultsKey)
         check(PictureInset.load(d) == 0, "negative inset is zero")
         d.set(500.0, forKey: PictureInset.defaultsKey)

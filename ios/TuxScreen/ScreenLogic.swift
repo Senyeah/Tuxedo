@@ -147,11 +147,10 @@ enum BitrateChoice {
     static func bps(_ mbit: Int) -> UInt32 { UInt32(clamp(mbit)) * 1_000_000 }
 }
 
-/// A margin around the picture so that no guest pixel lies under the system's window resize zone.
+/// An optional margin around the picture. Off by default: it did not fix corner touches.
 enum PictureInset {
     static let defaultsKey = "screen.edgeInset"
-    /// A guess, not a measurement: Apple does not give the size of the resize zone.
-    static let defaultPoints: CGFloat = 16
+    static let defaultPoints: CGFloat = 0
     static let maxPoints: CGFloat = 64
 
     /// The owner's value in points, else the default. Never negative, never above the maximum.
@@ -171,5 +170,15 @@ enum PictureInset {
 enum WindowFit {
     static func fillsScreen(window: CGSize, screen: CGSize) -> Bool {
         abs(window.width - screen.width) <= 1 && abs(window.height - screen.height) <= 1
+    }
+}
+
+/// Whether a point lies near a corner of a rectangle that starts at the origin. The window resize zones are at the corners.
+enum TouchCorner {
+    static let radius: CGFloat = 60
+
+    static func isNear(_ p: CGPoint, in size: CGSize, radius: CGFloat = radius) -> Bool {
+        let nx = min(p.x, size.width - p.x), ny = min(p.y, size.height - p.y)
+        return nx * nx + ny * ny <= radius * radius
     }
 }

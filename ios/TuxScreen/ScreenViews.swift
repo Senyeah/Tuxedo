@@ -142,6 +142,7 @@ struct WaitingView: View {
             if !model.windowFillsScreen {
                 Text(WindowHint.text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
             }
+            if model.showsCornerHint { CornerHintCard(model: model) }
             VStack(spacing: 2) {
                 Button("Pair with another iPhone") { model.beginPairing() }.buttonStyle(DeskLinkStyle())
                 forget
@@ -237,6 +238,25 @@ struct PictureScreen: View {
 /// Words for an owner whose window does not fill the screen.
 enum WindowHint {
     static let text = "This window does not fill the screen. Tap its full screen button, so touches at the edges reach the picture."
+}
+
+/// Words for corner touches: the iPadOS windowing mode may take them. Not confirmed by Apple's documentation.
+enum CornerHint {
+    static let dismissedKey = "screen.cornerHintDismissed"
+    static let text = "If touches in the screen corners do not work, set iPadOS to Full Screen Apps. Open Settings, then Multitasking & Gestures, then choose Full Screen Apps."
+}
+
+struct CornerHintCard: View {
+    @ObservedObject var model: ScreenModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(CornerHint.text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
+            Button("Don't show again") { model.dismissCornerHint() }.buttonStyle(DeskLinkStyle())
+        }
+        .padding(16)
+        .deskCard()
+    }
 }
 
 /// "Picture quality": the video bitrate target. The same control on the waiting screen and in the panel over the picture.

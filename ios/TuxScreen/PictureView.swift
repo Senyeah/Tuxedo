@@ -47,6 +47,7 @@ final class PictureUIView: UIView {
         addSubview(surface)
         surface.onReveal = { [weak model] in model?.revealDisconnect() }
         surface.onTrace = { [weak model] t in MainActor.assumeIsolated { model?.touchTrace(t) } }
+        surface.onCancelled = { [weak model] p, size in MainActor.assumeIsolated { model?.touchCancelled(at: p, in: size) } }
         // The pointer recognizers see the pointer only. They never hold back or cancel a finger.
         let pointerOnly = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         for g in [hover, drag] as [UIGestureRecognizer] {

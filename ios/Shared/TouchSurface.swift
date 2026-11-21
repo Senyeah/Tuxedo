@@ -17,6 +17,8 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     var onAllLifted: (() -> Void)?
     /// What happened to each contact that went down, for the owner's log. Nil: no cost.
     var onTrace: ((Trace) -> Void)?
+    /// The system took a finger away: its point, and the surface size.
+    var onCancelled: ((_ point: CGPoint, _ size: CGSize) -> Void)?
 
     enum Trace {
         /// The contact went to the sink as slot, at x and y of the picture.
@@ -121,7 +123,10 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
 
     /* Linux has no cancel for one contact: a cancelled touch lifts. */
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { lift(touches) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { lift(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in fingers(touches) { onCancelled?(t.location(in: self), bounds.size) }
+        lift(touches)
+    }
 
     private func lift(_ touches: Set<UITouch>) {
         var lifted = false
