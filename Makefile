@@ -228,7 +228,7 @@ test-linux-remote-desktop: $(B)/tuxvm
 .PHONY: test-linux-remote-desktop
 
 # S4: a long remote touch stream (3000 frames: drags with host gaps, holds, taps, four-finger cancels, a second finger), then 25 s of host silence: no event, the guest idle, tuxvm idle, no xhci fault.
-# REMOTE_SOAK_ARGS="--desktop --no-reader --frames N --seed N --quiet SEC --save LOG".
+# REMOTE_SOAK_ARGS="--desktop --no-reader --churn --cpus N --frames N --seed N --quiet SEC --save LOG".
 test-linux-remote-soak: $(B)/tuxvm
 	uv run tools/linux/remote-touch-soak.py $(REMOTE_SOAK_ARGS)
 .PHONY: test-linux-remote-soak

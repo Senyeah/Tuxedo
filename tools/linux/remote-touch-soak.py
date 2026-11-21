@@ -12,7 +12,9 @@ with a stream of at least --frames touch frames (single-finger drags at 60 Hz wi
 Before, during and after it the guest samples once a second: CPU busy, xhci interrupts, touchscreen events. After
 the stream ends the host is silent for --quiet seconds. It must see no events, almost no xhci interrupts, an idle
 guest, no xhci, usb or hid message in dmesg, and tuxvm must report an idle guest too (blocks/s from --stats, and the
-CPU time tuxvm used). --desktop does it under the labwc desktop image with a full-screen Wayland probe
+CPU time tuxvm used). --churn opens and closes the evdev node about three times a second during the stream, so
+usbhid kills and restarts the interrupt transfer (Stop Endpoint, Set TR Dequeue) under load; afterwards the touchscreen
+must still work. --desktop does it under the labwc desktop image with a full-screen Wayland probe
 (touchprobe.py) taking the touches: every touch down must end in an up, and labwc and the probe must be idle after it.
 --no-reader runs the stream with nothing holding the touchscreen's evdev node open (usbhid
 does not poll a closed device, so the report queue fills), then opens it: the old reports come, then silence.
@@ -233,6 +235,10 @@ def run(p, args, infile, err, pid):
     print(f"stream: {len(lines)} lines, {count['frames']} touch frames, {count['cancel']} rtscancel, "
           f"{count['gaps']} host gaps of 150-200 ms, about {est:.0f} s of host sleeps")
     t_stream = int(est * 1.25 + 30)
+    if args.churn:
+        args.no_reader = True  # the churn is the reader; the sampler only counts CPU and interrupts
+        sh(p, "rm -f /tmp/stop-churn; sudo sh -c 'while [ ! -e /tmp/stop-churn ]; do python3 /tmp/remote-probe.py read %s 0.3 "
+              ">/dev/null 2>&1; done >/dev/null 2>&1 &'; true" % node)
     start_sampler(p, t_stream, None if args.no_reader or args.desktop else node)
     time.sleep(1.5)
     mark = os.path.getsize(err)
@@ -246,6 +252,8 @@ def run(p, args, infile, err, pid):
         raise Fail("the input thread did not reach the end of the stream")
     t_end = time.monotonic()
     print(f"the host fed the stream in {t_end - t0:.0f} s")
+    if args.churn:
+        sh(p, "touch /tmp/stop-churn; sleep 1; true")
 
     cpu0, q_mark = cpu_seconds(pid), os.path.getsize(err)
     time.sleep(args.quiet)
@@ -259,7 +267,7 @@ def run(p, args, infile, err, pid):
     print(summary(f"silent after it (last {len(quiet)} s)", quiet))
 
     replay = []
-    if args.no_reader:
+    if args.no_reader and not args.churn:
         start_sampler(p, 20, node)
         time.sleep(21)
         replay = read_samples(p, node)
@@ -286,6 +294,29 @@ def run(p, args, infile, err, pid):
         print(f"probe: {pc}")
         extra = [(f"probe: every touch down ended with an up ({pc['down']} downs, {pc['up']} ups, {pc['cancel']} cancels)",
                   pc["down"] == pc["up"] + pc["cancel"] and pc["down"] > 0)]
+    cyc = []
+    if args.churn:
+        ric.touch_check(p, infile, nodes(p)[NAMES[0]], "after the churn")
+        out, _ = sh(p, "sudo dmesg | grep -ciE 'xhci_hcd.*(WARN|ERROR|error|Stop Endpoint|Set TR)'; true")
+        print(f"xhci warnings and errors in dmesg after the churn: {out.strip().splitlines()[-1]}")
+    if not args.desktop:  # the link's plug off and on, with a contact down each time
+        for i in range(5):
+            feed(infile, ["rts 0 0 9000 9000", "rtsframe", "msleep 400"])
+            time.sleep(1.5)
+            feed(infile, ["rplug 0"])
+            wait_count(p, 0)
+            feed(infile, ["rplug 1"])
+            wait_count(p, 2)
+            time.sleep(2)
+        node = nodes(p)[NAMES[0]]["node"]
+        start_sampler(p, 12, node)
+        time.sleep(13)
+        after = read_samples(p, node)[2:]
+        print(summary("after 5 plug cycles with a contact down (silent)", after))
+        cyc = [(f"plug cycles: no event after them ({sum(s['ev'] for s in after)}), at most 5 xhci interrupts a second "
+                f"(max {max([s['irq'] for s in after] or [-1])})", bool(after) and sum(s["ev"] for s in after) == 0 and max(s["irq"] for s in after) <= 5)]
+    host_bad = [l for l in open(err, errors="replace").read().splitlines()
+                if not l.startswith(" ") and re.search(r"out of memory|ERR_|fail|unhandled", l, re.I)]  # --stats continuation lines start with a space
     base = [stats for stats in stats_blocks(err, 0)][:2]
     idle_blocks = base[0] if base else 0.5
     results([
@@ -295,7 +326,8 @@ def run(p, args, infile, err, pid):
         (f"silent: tuxvm used {host_cpu:.0f}% of a core (limit 60)", 0 <= host_cpu <= 60),
         (f"silent: tuxvm ran {max(blocks) if blocks else 0:.2f}M blocks/s at most (limit {max(1.0, idle_blocks * 3):.2f})", not blocks or max(blocks) <= max(1.0, idle_blocks * 3)),
         (f"dmesg: no xhci, usb, hid or irq fault ({len(bad)} lines)", not bad),
-    ] + extra + ([(f"no-reader: nothing after the first 5 s of the late reader ({sum(s['ev'] for s in replay[6:])})",
+        (f"no host error on stderr ({len(host_bad)} lines: {host_bad[:3]})", not host_bad),
+    ] + extra + cyc + ([(f"no-reader: nothing after the first 5 s of the late reader ({sum(s['ev'] for s in replay[6:])})",
            sum(s['ev'] for s in replay[6:]) == 0)] if args.no_reader else []))
 
 
@@ -311,6 +343,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--quiet", type=int, default=25, help="seconds of host silence after the stream")
     ap.add_argument("--no-reader", action="store_true")
+    ap.add_argument("--churn", action="store_true", help="open and close the evdev node during the stream")
     ap.add_argument("--desktop", action="store_true", help="the labwc desktop image, a Wayland probe takes the touches")
     args = ap.parse_args()
     d = args.linux_dir or smoke.linux_dir()
