@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -479,6 +481,260 @@ static void test_pixels(void) {
     hv_machine_free(&m);
 }
 
+
+/* The frame sink: the same picture as the layer, into pool surfaces, with no layer touched. */
+typedef struct {
+    pthread_mutex_t mu;
+    unsigned n;
+    uint32_t w, h;
+    uint8_t *px;
+    IOSurfaceRef held[8];
+    int hold, nheld, in_use_seen, cleared, violations;
+} Rec;
+static Rec rec = {.mu = PTHREAD_MUTEX_INITIALIZER};
+static void on_frame(void *o, IOSurfaceRef surf, uint32_t w, uint32_t h, uint64_t t) {
+    (void)o, (void)t;
+    pthread_mutex_lock(&rec.mu);
+    if (rec.cleared) rec.violations++;
+    if (IOSurfaceIsInUse(surf)) rec.in_use_seen++;
+    free(rec.px);
+    rec.px = malloc((size_t)w * h * 4);
+    IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL);
+    for (uint32_t y = 0; y < h; y++)
+        memcpy(rec.px + (size_t)y * w * 4, (uint8_t *)IOSurfaceGetBaseAddress(surf) + y * IOSurfaceGetBytesPerRow(surf), w * 4ull);
+    IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
+    rec.w = w, rec.h = h, rec.n++;
+    if (rec.hold && rec.nheld < 8) {
+        CFRetain(surf);
+        IOSurfaceIncrementUseCount(surf);
+        rec.held[rec.nheld++] = surf;
+    }
+    pthread_mutex_unlock(&rec.mu);
+}
+static unsigned rec_n(void) { pthread_mutex_lock(&rec.mu); unsigned n = rec.n; pthread_mutex_unlock(&rec.mu); return n; }
+/* Polls the newest sink frame (w x h) until test says it is right; 0 after two seconds. */
+static int wait_frame(uint32_t w, uint32_t h, int (*test)(const uint8_t *px)) {
+    for (double end = now() + 2; now() < end; usleep(2000)) {
+        pthread_mutex_lock(&rec.mu);
+        int ok = rec.px && rec.w == w && rec.h == h && test(rec.px);
+        pthread_mutex_unlock(&rec.mu);
+        if (ok) return 1;
+    }
+    return 0;
+}
+static int frame_all1(const uint8_t *px) {
+    for (uint32_t y = 0; y < H1; y++)
+        for (uint32_t x = 0; x < W1; x++)
+            if (!is1(px + (y * W1 + x) * 4, x, y, key)) return 0;
+    return 1;
+}
+static int frame_matches_snapshot(const uint8_t *px) { return !memcmp(px, shot, W1 * H1 * 4); }
+static int frame_cursor(const uint8_t *px) {
+    return px[(10 * W1 + 20) * 4] == 0xff && px[(10 * W1 + 20) * 4 + 1] == 0xff && px[(17 * W1 + 27) * 4 + 2] == 0xff &&
+           is1(px + (10 * W1 + 19) * 4, 19, 10, key) && is1(px + (10 * W1 + 28) * 4, 28, 10, key) && is1(px + (18 * W1 + 20) * 4, 20, 18, key);
+}
+static int frame_flat(const uint8_t *px) {
+    for (uint32_t i = 0; i < 32 * 16; i++)
+        if (memcmp(px + i * 4, want_bgr, 3) || px[i * 4 + 3] != 0xff) return 0;
+    return 1;
+}
+#define S3_W 48
+#define S3_H 24
+static IOSurfaceRef fake_surf;
+static void *fake_blit(void *r, uint32_t res, HvGpu3dBox src, uint32_t dw, uint32_t dh, uint64_t *serial) {
+    (void)r, (void)res, (void)src, (void)dw, (void)dh;
+    *serial = 1;
+    return (void *)CFRetain(fake_surf);
+}
+static const HvGpu3dScanoutOps fake_ops = {fake_blit};
+static int frame_3d(const uint8_t *px) {
+    for (uint32_t y = 0; y < S3_H; y++)
+        for (uint32_t x = 0; x < S3_W; x++) {
+            const uint8_t *q = px + (y * S3_W + x) * 4;
+            if (q[0] != (uint8_t)(3 * x) || q[1] != 5 * y || q[2] != 0x33) return 0;
+        }
+    return 1;
+}
+static int frame_3d_cursor(const uint8_t *px) { return px[(10 * S3_W + 20) * 4] == 0xff && px[(10 * S3_W + 20) * 4 + 1] == 0xff; }
+static void guest_change(uint8_t k) {
+    paint1(k);
+    transfer(1, 0, 0, W1, H1, W1 * 4);
+    flush(1, 0, 0, W1, H1);
+}
+static _Atomic int hammer_stop;
+static void *hammer(void *arg) {
+    (void)arg;
+    while (!atomic_load(&hammer_stop)) {
+        flush(1, 0, 0, W1, H1);
+        usleep(300);
+    }
+    return NULL;
+}
+
+static void test_sink(void) {
+    if (make_board()) { check("board", 1, 0); return; }
+    gpu_setup();
+    paint1(0);
+    create(1, HV_VGPU_B8G8R8X8, W1, H1);
+    attach(1, FB1, W1 * H1 * 4);
+    transfer(1, 0, 0, W1, H1, W1 * 4);
+    scanout(1, W1, H1);
+    HvVgpuMetal *p = hv_vgpu_metal_create(b.gpu);
+    check("sink: presenter made", p != NULL, 1);
+    if (!p) return;
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    hv_vgpu_metal_set_layer(p, (__bridge void *)layer);
+    uint64_t drawn0 = 0;
+    for (double end = now() + 2; now() < end && !drawn0; usleep(2000)) drawn0 = hv_vgpu_metal_drawn(p, NULL, W1, H1);
+    check("layer drawn once", drawn0 > 0, 1);
+    usleep(100000);
+    drawn0 = hv_vgpu_metal_drawn(p, NULL, W1, H1);
+
+    /* the direct path; setting a sink makes a frame at once; the layer (still set) is left alone */
+    hv_vgpu_metal_set_sink(p, on_frame, NULL);
+    key = 0;
+    check("sink frame at set, direct path, the guest's pixels", wait_frame(W1, H1, frame_all1), 1);
+    check("sink frame equals the snapshot", hv_vgpu_metal_snapshot(p, shot, W1, H1) == 0 && wait_frame(W1, H1, frame_matches_snapshot), 1);
+    check("no drawable taken while a sink is set", hv_vgpu_metal_drawn(p, NULL, W1, H1), drawn0);
+    usleep(300000);
+    unsigned n0 = rec_n();
+    usleep(300000);
+    check("no frame without a guest change", rec_n(), n0);
+    guest_change(1);
+    key = 1;
+    check("guest change reaches the sink", wait_frame(W1, H1, frame_all1), 1);
+    check("a sink frame is not in use when handed out", rec.in_use_seen, 0);
+
+    /* the guest cursor: 8 x 8 white at (20,10) */
+    uint8_t *c = ram(FBC);
+    memset(c, 0, 64 * 64 * 4);
+    for (int y = 0; y < 8; y++) memset(c + y * 64 * 4, 0xff, 8 * 4);
+    create(4, HV_VGPU_B8G8R8A8, 64, 64);
+    attach(4, FBC, 64 * 64 * 4);
+    transfer(4, 0, 0, 64, 64, 64 * 4);
+    cursor(0x300, 20, 10, 4, 2, 3);
+    check("cursor drawn into the sink frame", wait_frame(W1, H1, frame_cursor), 1);
+    hv_vgpu_metal_hide_cursor(p, 1);
+    check("hidden cursor is not in the sink frame", wait_frame(W1, H1, frame_all1), 1);
+    hv_vgpu_metal_hide_cursor(p, 0);
+    check("cursor back with no guest change", wait_frame(W1, H1, frame_cursor), 1);
+
+    /* the 2D shadow path (a converted format), and a size change; the cursor is hidden for the flat checks */
+    hv_vgpu_metal_hide_cursor(p, 1);
+    for (uint32_t k = 0; k < 32 * 16; k++) memcpy(ram(FB2) + k * 4, (uint8_t[]){0x10, 0x20, 0x30, 0x99}, 4);
+    create(2, HV_VGPU_R8G8B8X8, 32, 16);
+    attach(2, FB2, 32 * 16 * 4);
+    transfer(2, 0, 0, 32, 16, 32 * 4);
+    scanout(2, 32, 16);
+    want_bgr[0] = 0x30, want_bgr[1] = 0x20, want_bgr[2] = 0x10;
+    check("shadow path, new size: 32 x 16 surface", wait_frame(32, 16, frame_flat), 1);
+
+    /* the 3D path, from a fake scanout source */
+    NSDictionary *props = @{(id)kIOSurfaceWidth : @(S3_W), (id)kIOSurfaceHeight : @(S3_H), (id)kIOSurfaceBytesPerElement : @4,
+                            (id)kIOSurfacePixelFormat : @(0x42475241u)};
+    fake_surf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+    IOSurfaceLock(fake_surf, 0, NULL);
+    for (uint32_t y = 0; y < S3_H; y++)
+        for (uint32_t x = 0; x < S3_W; x++) {
+            uint8_t *q = (uint8_t *)IOSurfaceGetBaseAddress(fake_surf) + y * IOSurfaceGetBytesPerRow(fake_surf) + x * 4;
+            q[0] = (uint8_t)(3 * x), q[1] = (uint8_t)(5 * y), q[2] = 0x33, q[3] = 0xff;
+        }
+    IOSurfaceUnlock(fake_surf, 0, NULL);
+    hv_vgpu_metal_set_3d(p, &fake_ops, NULL);
+    pthread_mutex_lock(&b.gpu->mu);
+    b.gpu->scanout3d_res = 9, b.gpu->scanout3d = (HvVgpuRect){0, 0, S3_W, S3_H}, b.gpu->scanout_res = 0;
+    b.gpu->dirty = (HvVgpuRect){0, 0, S3_W, S3_H}, b.gpu->dirty_set = 1;
+    pthread_mutex_unlock(&b.gpu->mu);
+    b.gpu->on_flush(b.gpu->opaque);
+    check("3D path: surface of the scanout's size, its pixels", wait_frame(S3_W, S3_H, frame_3d), 1);
+    hv_vgpu_metal_hide_cursor(p, 0);
+    check("3D path: cursor", wait_frame(S3_W, S3_H, frame_3d_cursor), 1);
+    pthread_mutex_lock(&b.gpu->mu);
+    b.gpu->scanout3d_res = 0;
+    pthread_mutex_unlock(&b.gpu->mu);
+    hv_vgpu_metal_set_3d(p, NULL, NULL);
+    CFRelease(fake_surf);
+    key = 1;
+    scanout(1, W1, H1);
+    check("back to 64 x 32", wait_frame(W1, H1, frame_cursor), 1);
+    hv_vgpu_metal_hide_cursor(p, 1);
+
+    /* held surfaces: a sink that keeps frames (with a use count) is never drawn over; with all held the frame waits */
+    pthread_mutex_lock(&rec.mu);
+    rec.hold = 1, rec.nheld = 0;
+    pthread_mutex_unlock(&rec.mu);
+    for (int i = 0; i < 6; i++) guest_change(10 + i), usleep(30000);
+    usleep(100000);
+    pthread_mutex_lock(&rec.mu);
+    int held = rec.nheld;
+    int distinct = 1;
+    for (int i = 0; i < held; i++)
+        for (int j = 0; j < i; j++) distinct &= rec.held[i] != rec.held[j];
+    pthread_mutex_unlock(&rec.mu);
+    check("pool of at least 3: frames handed out while held", held >= 3, 1);
+    check("held surfaces are distinct", distinct, 1);
+    check("a full pool hands out no more", held, 4);
+    IOSurfaceLock(rec.held[0], kIOSurfaceLockReadOnly, NULL);
+    uint8_t first_px = ((uint8_t *)IOSurfaceGetBaseAddress(rec.held[0]))[0];
+    IOSurfaceUnlock(rec.held[0], kIOSurfaceLockReadOnly, NULL);
+    guest_change(30);
+    usleep(150000);
+    IOSurfaceLock(rec.held[0], kIOSurfaceLockReadOnly, NULL);
+    check("a held surface keeps its pixels", ((uint8_t *)IOSurfaceGetBaseAddress(rec.held[0]))[0], first_px);
+    IOSurfaceUnlock(rec.held[0], kIOSurfaceLockReadOnly, NULL);
+    pthread_mutex_lock(&rec.mu);
+    rec.hold = 0;
+    for (int i = 0; i < rec.nheld; i++) IOSurfaceDecrementUseCount(rec.held[i]), CFRelease(rec.held[i]);
+    rec.nheld = 0;
+    pthread_mutex_unlock(&rec.mu);
+    key = 30;
+    check("the delayed frame arrives once surfaces are released", wait_frame(W1, H1, frame_all1), 1);
+
+    /* pause and resume */
+    hv_vgpu_metal_pause(p);
+    n0 = rec_n();
+    guest_change(31);
+    usleep(150000);
+    check("no sink frame while paused", rec_n(), n0);
+    hv_vgpu_metal_resume(p);
+    key = 31;
+    check("resume draws once", wait_frame(W1, H1, frame_all1), 1);
+
+    /* clearing: never called again; the layer works again */
+    pthread_t t;
+    atomic_store(&hammer_stop, 0);
+    pthread_create(&t, NULL, hammer, NULL);
+    for (int i = 0; i < 40; i++) {
+        hv_vgpu_metal_set_sink(p, NULL, NULL);
+        pthread_mutex_lock(&rec.mu);
+        rec.cleared = 1;
+        pthread_mutex_unlock(&rec.mu);
+        usleep(3000);
+        pthread_mutex_lock(&rec.mu);
+        rec.cleared = 0;
+        pthread_mutex_unlock(&rec.mu);
+        hv_vgpu_metal_set_sink(p, on_frame, NULL);
+        usleep(3000);
+    }
+    hv_vgpu_metal_set_sink(p, NULL, NULL);
+    pthread_mutex_lock(&rec.mu);
+    rec.cleared = 1;
+    pthread_mutex_unlock(&rec.mu);
+    usleep(100000);
+    atomic_store(&hammer_stop, 1);
+    pthread_join(t, NULL);
+    check("sink never called after it was cleared", rec.violations, 0);
+    n0 = rec_n();
+    uint64_t d1 = hv_vgpu_metal_drawn(p, NULL, W1, H1), d2 = d1;
+    guest_change(32);
+    for (double end = now() + 2; now() < end && d2 == d1; usleep(2000)) d2 = hv_vgpu_metal_drawn(p, NULL, W1, H1);
+    check("layer path works again", d2 > d1, 1);
+    check("no sink frame after clearing", rec_n(), n0);
+    hv_vgpu_metal_destroy(p);
+    hv_virt_destroy(&b);
+    hv_machine_free(&m);
+}
+
 static HvVgpuMetal *swapping;
 static void *swap_layers(void *arg) {
     (void)arg;
@@ -550,6 +806,7 @@ int main(void) {
     setenv("HV_NO_SOUND", "1", 1);
     setenv("HV_VGPU_CAPTURE", "1", 1);
     test_pixels();
+    test_sink();
     test_lifecycle();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

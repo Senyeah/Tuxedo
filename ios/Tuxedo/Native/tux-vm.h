@@ -7,6 +7,8 @@
 #include <stdint.h>
 
 #include "secrets.h"
+#include "vgpu_sink.h"
+#include "audio_sink.h"
 
 /* Starts a Linux machine (the virt board): U-Boot's firmware file and a raw root disk, which may be NULL.
    On the app's JIT region, built with tux_ios_jit_prewarm. accel: the virtio GPU draws with virgl (the engine must be
@@ -153,6 +155,8 @@ int tux_vm_snapshot(uint8_t *bgra, int width, int height);
 
 /// Where the guest's GPU frames go: a CAMetalLayer. Keep it alive while the machine runs.
 void tux_vm_set_display_layer(void *layer);
+/// Or to a frame sink (IOSurface BGRA frames, see vgpu_sink.h) with no layer. NULL: back to the layer. Any time.
+void tux_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque);
 /// How many frames have gone to it.
 uint64_t tux_vm_gpu_frames(void);
 /* The largest single mapping the address space takes right now, in MB (the

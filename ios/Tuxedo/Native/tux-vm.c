@@ -541,6 +541,9 @@ void tux_vm_set_display_layer(void *layer) {
        Main-thread layer detachment need not wait for disk/GPU teardown. */
     hv_vm_set_display_layer(layer);
 }
+void tux_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque) {
+    hv_vm_set_display_sink(sink, opaque); /* as the layer: vm.c holds its own lock */
+}
 uint64_t tux_vm_gpu_frames(void) {
     if (!lock_running()) return 0;
     uint64_t result = hv_vm_gpu_frames();

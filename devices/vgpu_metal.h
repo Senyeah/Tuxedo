@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "virtio_gpu.h"
+#include "vgpu_sink.h"
 
 /* Shows a virtio GPU's scanout and cursor on a CAMetalLayer. A flush on the CPU thread only
    wakes the presenter; it copies the dirty rectangle and draws on its own queue, at most
@@ -29,7 +30,12 @@ void hv_vgpu_metal_resume(HvVgpuMetal *p);
 void hv_vgpu_metal_set_layer(HvVgpuMetal *p, void *layer);
 /* Any thread: draw the guest's cursor or not (touch input). The device's cursor state does not change. */
 void hv_vgpu_metal_hide_cursor(HvVgpuMetal *p, int hidden);
-/* Frames presented to a layer. */
+/* Any thread but the presenter's queue. With a sink set, each present draws the scanout and cursor into a pool surface
+   and calls the sink after the GPU is done; no layer is touched and no drawable is taken. One frame is made at once.
+   NULL: back to the layer. After this returns the old sink is not called again. The frame has the picture's size
+   (a scanout over 3840 x 2160 is scaled down). */
+void hv_vgpu_metal_set_sink(HvVgpuMetal *p, HvVgpuFrameSink sink, void *opaque);
+/* Frames presented to a layer or a sink. */
 uint64_t hv_vgpu_metal_frames(HvVgpuMetal *p);
 /* The scanout as last copied, scaled to width x height, BGRA, without the cursor.
    -1 until the guest has shown a scanout. Needs no layer. */

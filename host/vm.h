@@ -7,6 +7,7 @@
 
 #include "disk.h"
 #include "virt.h"
+#include "vgpu_sink.h"
 
 /* The virtual machine as a host app drives it: build it from files, run it, feed
    it input, stop it. The command-line tool and the iOS app both use this. */
@@ -47,6 +48,7 @@ typedef struct HvDisplayOps {
     int (*pointer)(void *d, int *x, int *y);
     void (*set_mode)(void *d, uint32_t width, uint32_t height);
     void (*hide_cursor)(void *d, int hidden);
+    void (*set_sink)(void *d, HvVgpuFrameSink sink, void *opaque);
 } HvDisplayOps;
 
 /* The devices of any board, for the code that does not care which board it is. */
@@ -79,6 +81,8 @@ HvCpu *hv_vm_cpu(int index);
 extern void (*hv_prof_register)(void); /* debugging: each thread that will run guest code calls this */
 /* Frames go to this CAMetalLayer, drawn by the GPU. */
 void hv_vm_set_display_layer(void *layer);
+/* Or to this sink, as IOSurface frames (see vgpu_metal.h); the layer is then not drawn to. NULL: back to the layer. Any thread. */
+void hv_vm_set_display_sink(HvVgpuFrameSink sink, void *opaque);
 uint64_t hv_vm_gpu_frames(void);
 /* Any thread: the screen size the guest is offered. Kept for later machines; a
    running one gets it through its display device. */

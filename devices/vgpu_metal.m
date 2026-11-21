@@ -20,6 +20,8 @@
 #define FRAME_NS (1000000000ull / 60)
 #define SHOW_MAX_PIXELS (3840u * 2160u) /* not below the policy cap (3840x2160), so a guest at the cap is never resampled */
 #define CURSOR HV_VGPU_CURSOR
+#define SINK_POOL 4
+static const void *sink_queue_key = &sink_queue_key;
 
 static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
@@ -82,6 +84,8 @@ static NSString *const shaders = @"#include <metal_stdlib>\n"
     os_unfair_lock layer_lock; /* the target and its generation */
     CAMetalLayer *layer;
     uint64_t generation;
+    HvVgpuFrameSink sink; /* under layer_lock; set: frames go here and the layer is not touched */
+    void *sink_opaque;
     const HvGpu3dScanoutOps *scan_ops; /* A6; under layer_lock */
     void *scan_r;
     /* The work queue only. */
@@ -123,6 +127,11 @@ static NSString *const shaders = @"#include <metal_stdlib>\n"
     uint32_t drawn_w, drawn_h;
     uint64_t drawn_count;
     HvVgpuStats stats; /* work queue only; read through hv_vgpu_metal_stats */
+    /* Sink pool, work queue only. */
+    IOSurfaceRef pool_surf[SINK_POOL];
+    id<MTLTexture> pool_tex[SINK_POOL];
+    CFIndex pool_base[SINK_POOL]; /* retain count with nobody else holding the surface */
+    uint32_t pool_w, pool_h;
 }
 - (void)kick;
 @end
@@ -139,11 +148,47 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
 @implementation HvVgpuPresenter
 
 - (void)dealloc {
+    [self dropPool];
     if (surf3d) CFRelease(surf3d);
     free(shadow);
     free(drawn);
     pthread_mutex_destroy(&shadow_mu);
     pthread_mutex_destroy(&drawn_mu);
+}
+
+/* Work queue (or dealloc). Surfaces a sink still holds stay alive through its own reference. */
+- (void)dropPool {
+    for (int i = 0; i < SINK_POOL; i++) {
+        pool_tex[i] = nil;
+        if (pool_surf[i]) CFRelease(pool_surf[i]);
+        pool_surf[i] = NULL;
+    }
+    pool_w = pool_h = 0;
+}
+
+/* A free BGRA surface of w x h, or -1 if all are held. A surface is free when only the pool holds it and nobody counts a use. */
+- (int)poolSlot:(uint32_t)w height:(uint32_t)h {
+    if (pool_w != w || pool_h != h) {
+        [self dropPool];
+        for (int i = 0; i < SINK_POOL; i++) {
+            NSDictionary *props = @{(id)kIOSurfaceWidth : @(w), (id)kIOSurfaceHeight : @(h), (id)kIOSurfaceBytesPerElement : @4,
+                                    (id)kIOSurfacePixelFormat : @(0x42475241u) /* 'BGRA' */};
+            IOSurfaceRef surf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+            MTLTextureDescriptor *t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+            t.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            id<MTLTexture> stex = surf ? [device newTextureWithDescriptor:t iosurface:surf plane:0] : nil;
+            if (!stex) {
+                if (surf) CFRelease(surf);
+                [self dropPool];
+                return -1;
+            }
+            pool_surf[i] = surf, pool_tex[i] = stex, pool_base[i] = CFGetRetainCount(surf);
+        }
+        pool_w = w, pool_h = h;
+    }
+    for (int i = 0; i < SINK_POOL; i++)
+        if (!IOSurfaceIsInUse(pool_surf[i]) && CFGetRetainCount(pool_surf[i]) <= pool_base[i]) return i;
+    return -1;
 }
 
 /* Any thread. One present is queued at a time, and it reads the newest state when it runs. */
@@ -345,7 +390,8 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
     });
 }
 
-- (void)draw:(CAMetalLayer *)target generation:(uint64_t)gen {
+/* target nil: a sink frame into a pool surface instead of a drawable. */
+- (void)draw:(CAMetalLayer *)target generation:(uint64_t)gen sink:(HvVgpuFrameSink)fsink opaque:(void *)sink_op {
     uint32_t W = shadow_w, H = shadow_h;
     if (mode3d) {
         if (!tex3d) return;
@@ -356,7 +402,7 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
     } else if (!shadow || !W || !H) {
         return;
     }
-    [self prepare:target];
+    if (target) [self prepare:target];
     BOOL shadowed = !mode3d && !direct;
     id<MTLTexture> shown = mode3d ? tex3d : direct ? dtex : tex;
     if (shadowed && (!tex || tex.width != W || tex.height != H)) {
@@ -385,20 +431,32 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
         cursor_stale = NO;
     }
     double SW = src_w, SH = src_h;
-    CGSize want = hv_drawable_fit(target, SW, SH, mode_w, mode_h); /* the layer bounds it; the mode only if it has no size */
-    if (!CGSizeEqualToSize(target.drawableSize, want)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        target.drawableSize = want;
-        [CATransaction commit];
+    id<CAMetalDrawable> drawable = nil;
+    id<MTLTexture> out;
+    int slot = -1;
+    if (!target) {
+        slot = [self poolSlot:W height:H];
+        if (slot < 0) { /* all held: try again soon, the frame is not lost */
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC), work, ^{ [self kick]; });
+            return;
+        }
+        out = pool_tex[slot];
+    } else {
+        CGSize want = hv_drawable_fit(target, SW, SH, mode_w, mode_h); /* the layer bounds it; the mode only if it has no size */
+        if (!CGSizeEqualToSize(target.drawableSize, want)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            target.drawableSize = want;
+            [CATransaction commit];
+        }
+        drawable = [target nextDrawable]; /* may wait for the screen's next refresh */
+        if (!drawable) {
+            [self retry:gen];
+            return;
+        }
+        retry_until = 0;
+        out = drawable.texture;
     }
-    id<CAMetalDrawable> drawable = [target nextDrawable]; /* may wait for the screen's next refresh */
-    if (!drawable) {
-        [self retry:gen];
-        return;
-    }
-    retry_until = 0;
-    id<MTLTexture> out = drawable.texture;
     double DW = out.width, DH = out.height;
     double k = fmin(DW / SW, DH / SH), iw = SW * k, ih = SH * k, ox = floor((DW - iw) / 2), oy = floor((DH - ih) / 2);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
@@ -428,6 +486,24 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
     }
     [e endEncoding];
     NSUInteger bytes = (NSUInteger)DW * (NSUInteger)DH * 4;
+    if (slot >= 0) {
+        os_unfair_lock_lock(&layer_lock);
+        BOOL live = generation == gen && self->sink == fsink && sink_opaque == sink_op;
+        os_unfair_lock_unlock(&layer_lock);
+        if (!live) return; /* cleared meanwhile: nothing is committed */
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            atomic_fetch_add(&self->gpu_ns, (uint64_t)((done.GPUEndTime - done.GPUStartTime) * 1e9));
+        }];
+        [cb commit];
+        [cb waitUntilCompleted];
+        atomic_fetch_add(&frames, 1);
+        /* Same queue as set_sink's drain: once it returns, no call is in flight. */
+        os_unfair_lock_lock(&layer_lock);
+        live = generation == gen && self->sink == fsink && sink_opaque == sink_op;
+        os_unfair_lock_unlock(&layer_lock);
+        if (live) fsink(sink_op, pool_surf[slot], (uint32_t)DW, (uint32_t)DH, now_ns());
+        return;
+    }
     if (capture) {
         if (!readback || readback.length < bytes) readback = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
         id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
@@ -477,8 +553,11 @@ static void on_flush(void *opaque) { [(__bridge HvVgpuPresenter *)opaque kick]; 
         os_unfair_lock_lock(&layer_lock);
         CAMetalLayer *target = layer;
         uint64_t gen = generation;
+        HvVgpuFrameSink sk = sink;
+        void *sk_op = sink_opaque;
         os_unfair_lock_unlock(&layer_lock);
-        if (target) [self draw:target generation:gen];
+        if (sk) [self draw:nil generation:gen sink:sk opaque:sk_op];
+        else if (target) [self draw:target generation:gen sink:NULL opaque:NULL];
     }
 }
 
@@ -530,6 +609,7 @@ HvVgpuMetal *hv_vgpu_metal_create(HvVirtioGpu *g) {
 #endif
         p->linear_align = [dev minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatBGRA8Unorm];
         p->work = dispatch_queue_create("tuxvm.vgpu", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+        dispatch_queue_set_specific(p->work, sink_queue_key, (void *)sink_queue_key, NULL);
         p->completions = dispatch_group_create();
         p->layer_lock = OS_UNFAIR_LOCK_INIT;
         pthread_mutex_init(&p->shadow_mu, NULL);
@@ -555,6 +635,7 @@ void hv_vgpu_metal_destroy(HvVgpuMetal *m) {
         }
         os_unfair_lock_lock(&p->layer_lock);
         p->layer = nil;
+        p->sink = NULL, p->sink_opaque = NULL;
         p->generation++;
         os_unfair_lock_unlock(&p->layer_lock);
         /* A present already running finishes; later ones see stopping and do not touch g. */
@@ -593,6 +674,19 @@ void hv_vgpu_metal_set_layer(HvVgpuMetal *m, void *layer) {
     p->generation++;
     os_unfair_lock_unlock(&p->layer_lock);
     [p kick]; /* a new target needs a frame even if the guest is idle */
+}
+
+
+
+void hv_vgpu_metal_set_sink(HvVgpuMetal *m, HvVgpuFrameSink sink, void *opaque) {
+    if (!m) return;
+    HvVgpuPresenter *p = (__bridge HvVgpuPresenter *)m;
+    os_unfair_lock_lock(&p->layer_lock);
+    p->sink = sink, p->sink_opaque = opaque;
+    p->generation++;
+    os_unfair_lock_unlock(&p->layer_lock);
+    if (!dispatch_get_specific(sink_queue_key)) dispatch_sync(p->work, ^{}); /* a present with the old sink is done */
+    [p kick];
 }
 
 void hv_vgpu_metal_hide_cursor(HvVgpuMetal *m, int hidden) {
