@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+
+/// What ScreenLink does on each event, from the state alone. No network, no engine, no clock of its own.
+/// Each event returns commands, which the caller runs in order and at once.
+struct ScreenLinkPolicy {
+    /// At least this long between an unplug and the next plug: the guest mishandles a fast replug.
+    static let replugGap: TimeInterval = 0.5
+    /// A phone that stays inactive this long closes the link.
+    static let inactiveLimit: TimeInterval = 30
+
+    enum Input: Equatable {
+        case touch(slot: UInt8, phase: UInt8, x: UInt16, y: UInt16)
+        case touchFrame
+        case touchCancel
+        case mouse(dx: Int16, dy: Int16, buttons: UInt8, wheel: Int16, pan: Int16)
+        case key(usage: UInt8, down: Bool)
+    }
+
+    enum Command: Equatable {
+        case listen(Bool)
+        case addTarget(width: UInt32, height: UInt32)
+        case updateTarget(width: UInt32, height: UInt32)
+        case removeTarget
+        case plug(Bool)
+        /// Make the encoder and set both sinks.
+        case startMedia
+        /// Clear both sinks, then destroy the encoder.
+        case stopMedia
+        /// Frames and sound pass, or are dropped.
+        case sending(Bool)
+        case keyframe
+        case send(LinkMessage)
+        /// flush: let a message just sent leave first.
+        case closeConnection(flush: Bool)
+        case input(Input)
+    }
+
+    enum Phase: Equatable { case idle, waitingHello, active }
+
+    private(set) var phase = Phase.idle
+    private(set) var machineRunning = false
+    private(set) var hasPeers = false
+    private(set) var takenBack = false
+    private(set) var guestHidden = false
+    private(set) var appActive = true
+    /// The router shows the remote target: no wired monitor has taken the picture.
+    private(set) var routed = false
+    private(set) var plugged = false
+    private(set) var plugPending = false
+    private(set) var mediaOn = false
+    private(set) var listening = false
+    private(set) var pixels: (width: UInt32, height: UInt32)?
+    private(set) var heldKeys = Set<UInt8>()
+    private(set) var buttons: UInt8 = 0
+    private(set) var contacts = Set<UInt8>()
+    private var targetAdded = false
+    private var sentState: LinkState?
+    private var lastUnplug: TimeInterval?
+    private var inactiveSince: TimeInterval?
+
+    /// An iPad has the picture: the phone shows the pad and the tool to take it back.
+    var hasPicture: Bool { phase == .active && routed }
+
+    /// The next time `tick` has work, if any.
+    var nextWake: TimeInterval? {
+        var wake: TimeInterval?
+        if plugPending, let l = lastUnplug { wake = l + Self.replugGap }
+        if phase != .idle, let s = inactiveSince {
+            let t = s + Self.inactiveLimit
+            wake = min(wake ?? t, t)
+        }
+        return wake
+    }
+
+    private var wantsListen: Bool { machineRunning && hasPeers && !takenBack }
+    private var inputAllowed: Bool { phase == .active && machineRunning && !guestHidden }
+
+    // MARK: session events
+
+    mutating func machine(running: Bool, now: TimeInterval) -> [Command] {
+        guard machineRunning != running else { return [] }
+        machineRunning = running
+        var c = running ? [] : disconnect(machineStopped: true, now: now)
+        c += listenChange()
+        return c
+    }
+
+    mutating func peers(count: Int) -> [Command] {
+        hasPeers = count > 0
+        return listenChange()
+    }
+
+    /// The owner took the picture back (true) or sent it to the iPad again (false).
+    mutating func takeBack(_ on: Bool, now: TimeInterval) -> [Command] {
+        guard takenBack != on else { return [] }
+        takenBack = on
+        var c = on ? disconnect(machineStopped: false, now: now) : []
+        c += listenChange()
+        return c
+    }
+
+    mutating func guestHidden(_ hidden: Bool, now: TimeInterval) -> [Command] {
+        guard guestHidden != hidden else { return [] }
+        guestHidden = hidden
+        return sync()
+    }
+
+    mutating func appActive(_ active: Bool, now: TimeInterval) -> [Command] {
+        guard appActive != active else { return [] }
+        appActive = active
+        inactiveSince = active ? nil : now
+        return sync()
+    }
+
+    /// The router selected the remote target (true) or another screen (false).
+    mutating func routed(_ on: Bool, now: TimeInterval) -> [Command] {
+        guard routed != on else { return [] }
+        guard phase == .active else { return [] }
+        routed = on
+        return sync()
+    }
+
+    mutating func tick(now: TimeInterval) -> [Command] {
+        var c: [Command] = []
+        if plugPending, phase == .active, let l = lastUnplug, now - l >= Self.replugGap {
+            plugPending = false
+            plugged = true
+            c.append(.plug(true))
+        }
+        if phase != .idle, let s = inactiveSince, now - s >= Self.inactiveLimit {
+            c += disconnect(machineStopped: false, now: now)
+        }
+        return c
+    }
+
+    // MARK: connection events
+
+    /// A connection came in. True: take it. False: close it at once.
+    mutating func incoming() -> Bool {
+        guard phase == .idle, machineRunning, hasPeers, !takenBack else { return false }
+        phase = .waitingHello
+        return true
+    }
+
+    mutating func hello(version: UInt16, width: UInt32, height: UInt32, hevc: Bool, now: TimeInterval) -> [Command] {
+        switch phase {
+        case .idle:
+            return []
+        case _ where version != LinkMessage.protocolVersion || !hevc || width == 0 || height == 0:
+            return disconnect(machineStopped: false, now: now)
+        case .waitingHello:
+            phase = .active
+            pixels = (width, height)
+            routed = true // the caller reports the router's real answer next
+            if !appActive { inactiveSince = now }
+            targetAdded = true
+            var c: [Command] = [.addTarget(width: width, height: height)]
+            if let l = lastUnplug, now - l < Self.replugGap {
+                plugPending = true
+            } else {
+                plugged = true
+                c.append(.plug(true))
+            }
+            return c + sync()
+        case .active:
+            guard pixels?.width != width || pixels?.height != height else { return [] }
+            pixels = (width, height)
+            return [.updateTarget(width: width, height: height)]
+        }
+    }
+
+    /// The connection ended: closed, failed, or no ping.
+    mutating func closed(now: TimeInterval) -> [Command] {
+        disconnect(machineStopped: false, now: now)
+    }
+
+    // MARK: input from the iPad
+
+    mutating func input(_ i: Input) -> [Command] {
+        guard inputAllowed else { return [] }
+        switch i {
+        case let .key(usage, down):
+            if down { heldKeys.insert(usage) } else { heldKeys.remove(usage) }
+        case let .mouse(_, _, b, _, _):
+            buttons = b
+        case let .touch(slot, phase, _, _):
+            if phase == 2 { contacts.remove(slot) } else { contacts.insert(slot) }
+        case .touchCancel:
+            contacts.removeAll()
+        case .touchFrame:
+            break
+        }
+        return [.input(i)]
+    }
+
+    // MARK: pieces
+
+    private mutating func listenChange() -> [Command] {
+        guard listening != wantsListen else { return [] }
+        listening = wantsListen
+        return [.listen(listening)]
+    }
+
+    private var desiredState: LinkState {
+        if !machineRunning { return .stopped }
+        if guestHidden { return .hidden }
+        if !appActive || !routed { return .paused }
+        return .running
+    }
+
+    /// Brings media, gate and the iPad's state in line with the flags. Only while a link is active.
+    private mutating func sync() -> [Command] {
+        guard phase == .active else { return [] }
+        var c: [Command] = []
+        if routed, !mediaOn {
+            mediaOn = true
+            c.append(.startMedia)
+        } else if !routed, mediaOn {
+            mediaOn = false
+            c.append(.stopMedia)
+        }
+        let want = desiredState
+        guard want != sentState else { return c }
+        sentState = want
+        switch want {
+        case .running:
+            c += [.sending(true), .send(.state(.running)), .keyframe]
+        case .hidden:
+            c += [.sending(false), .send(.state(.hidden))] + releaseInput()
+        case .paused:
+            c += [.sending(false), .send(.state(.paused))]
+            if !routed { c += releaseInput() }
+        case .stopped:
+            c += [.sending(false), .send(.state(.stopped))]
+        }
+        return c
+    }
+
+    /// Keys up, buttons off, contacts cancelled: nothing the iPad pressed stays down in the guest.
+    private mutating func releaseInput() -> [Command] {
+        var c: [Command] = heldKeys.sorted().map { .input(.key(usage: $0, down: false)) }
+        if buttons != 0 { c.append(.input(.mouse(dx: 0, dy: 0, buttons: 0, wheel: 0, pan: 0))) }
+        if !contacts.isEmpty { c.append(.input(.touchCancel)) }
+        heldKeys.removeAll()
+        buttons = 0
+        contacts.removeAll()
+        return c
+    }
+
+    /// Ends a link, in this order: input released, USB unplugged, sinks cleared, encoder destroyed, target removed.
+    private mutating func disconnect(machineStopped: Bool, now: TimeInterval) -> [Command] {
+        guard phase != .idle else { return [] }
+        var c: [Command] = []
+        let told = phase == .active
+        if machineStopped, told { c.append(.send(.state(.stopped))) }
+        c += releaseInput()
+        if plugged {
+            c.append(.plug(false))
+            lastUnplug = now
+        }
+        if mediaOn { c.append(.stopMedia) }
+        if targetAdded { c.append(.removeTarget) }
+        c.append(.closeConnection(flush: machineStopped && told))
+        phase = .idle
+        routed = false
+        plugged = false
+        plugPending = false
+        mediaOn = false
+        targetAdded = false
+        pixels = nil
+        sentState = nil
+        inactiveSince = nil
+        return c
+    }
+}

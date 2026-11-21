@@ -604,6 +604,14 @@ test-screen-logic: $(B)/test_screen_logic
 	$(B)/test_screen_logic
 .PHONY: test-screen-logic
 
+# The phone's side of the screen link: what to do on each event. Pure, no network and no engine.
+$(B)/test_screen_link_policy: ios/Link/LinkMessage.swift ios/Tuxedo/ScreenLinkPolicy.swift tests/test_screen_link_policy.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-screen-link-policy: $(B)/test_screen_link_policy
+	$<
+.PHONY: test-screen-link-policy
+
 test-link: test-link-codec test-link-pairing test-link-transport
 .PHONY: test-link test-link-codec test-link-pairing test-link-transport
 
