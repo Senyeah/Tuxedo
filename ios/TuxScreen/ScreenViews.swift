@@ -175,7 +175,7 @@ struct PictureScreen: View {
     var body: some View {
         ZStack {
             Color.black
-            PictureRepresentable(model: model)
+            PictureRepresentable(model: model, videoSize: model.videoSize, phoneState: model.phoneState, showsDisconnect: model.showsDisconnect)
             switch model.phoneState {
             case .paused:
                 Color.black.opacity(0.55).allowsHitTesting(false)

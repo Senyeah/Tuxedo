@@ -5,15 +5,19 @@ import UIKit
 /// The picture, its finger touches, the pointer position for the fallback, and the key presses for no GCKeyboard.
 struct PictureRepresentable: UIViewRepresentable {
     let model: ScreenModel
+    // Values, not only the model: SwiftUI skips the update when no stored value changed.
+    var videoSize: CGSize
+    var phoneState: LinkState
+    var showsDisconnect: Bool
 
     func makeUIView(context: Context) -> PictureUIView {
         PictureUIView(model: model)
     }
 
     func updateUIView(_ view: PictureUIView, context: Context) {
-        view.videoSize = model.videoSize
+        view.videoSize = videoSize
         view.refreshCursor()
-        view.checkHitTest(why: "phone state \(model.phoneState), disconnect shown \(model.showsDisconnect)")
+        view.checkHitTest(why: "phone state \(phoneState), disconnect shown \(showsDisconnect)")
     }
 
     static func dismantleUIView(_ view: PictureUIView, coordinator: ()) { view.surface.cancelAll() }
