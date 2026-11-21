@@ -21,6 +21,8 @@ enum LinkMessage: Equatable {
     case needKeyframe
     /// The video bitrate the iPad wants, in bit/s. The phone clamps it.
     case videoBitrate(bps: UInt32)
+    /// The colour mode the iPad wants: 0 is 4:2:0, 1 is 4:2:2. The phone goes back to 0 if its encoder cannot make 1.
+    case videoChroma(mode: UInt8)
 
     // Phone to iPad
     /// parameterSets: HEVC VPS, SPS, PPS in this order.

@@ -15,6 +15,7 @@ struct LinkCodecTests {
         .mouse(dx: -32768, dy: 32767, buttons: 0b11111, wheel: -120, pan: 240),
         .key(usage: 0x2C, down: true), .key(usage: 0xE7, down: false),
         .needKeyframe, .videoBitrate(bps: 12_000_000), .videoBitrate(bps: 0), .videoBitrate(bps: UInt32.max),
+        .videoChroma(mode: 0), .videoChroma(mode: 1), .videoChroma(mode: 255),
         .videoFormat(width: 1920, height: 1080, parameterSets: [Data([1, 2, 3]), Data([4]), Data(repeating: 9, count: 300)]),
         .videoFormat(width: 1, height: 1, parameterSets: []),
         .videoFrame(ptsNanos: UInt64.max - 5, keyframe: true, data: Data(repeating: 7, count: 5000)),
@@ -59,6 +60,9 @@ struct LinkCodecTests {
         check(LinkCodec.encode(.videoBitrate(bps: 0x01020304)) == Data([8, 0, 0, 0, 4, 1, 2, 3, 4]), "videoBitrate layout")
         check(throwsError(raw(8, [0, 0, 1])), "short videoBitrate")
         check(throwsError(raw(8, [0, 0, 0, 0, 0])), "long videoBitrate")
+        check(LinkCodec.encode(.videoChroma(mode: 1)) == Data([9, 0, 0, 0, 1, 1]), "videoChroma layout")
+        check(throwsError(raw(9, [])), "short videoChroma")
+        check(throwsError(raw(9, [0, 1])), "long videoChroma")
         keyExchange()
 
         check(LinkCodec.encode(.cursorMove(x: 0x0102, y: -1, visible: true, serial: 3))
