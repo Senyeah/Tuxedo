@@ -2,11 +2,21 @@
 import Foundation
 import QuartzCore
 
-/// What the engine was last told to draw into.
+/// What the engine was last told to draw into, and the order of engine calls and sink-owner calls.
 nonisolated(unsafe) var engineLayer: UnsafeMutableRawPointer?
+nonisolated(unsafe) var events: [String] = []
 
 @_cdecl("tux_vm_set_display_layer")
-func recordDisplayLayer(_ layer: UnsafeMutableRawPointer?) { engineLayer = layer }
+func recordDisplayLayer(_ layer: UnsafeMutableRawPointer?) {
+    engineLayer = layer
+    events.append(layer == nil ? "layer nil" : "layer set")
+}
+
+@MainActor
+final class FakeSinkOwner: RemoteSinkOwner {
+    func remotePictureLeft() { events.append("sink cleared") }
+    func remotePictureBack() { events.append("sink set") }
+}
 
 @main
 struct DisplayRouterTests {
@@ -47,6 +57,44 @@ struct DisplayRouterTests {
         precondition(router.externalPixels == tv)
         router.disconnect(monitor)
         precondition(router.externalPixels == nil && !router.isExternal)
+
+        // A remote screen: no layer, the sink owner draws, and its pixels become the external pixels.
+        let owner = FakeSinkOwner()
+        router.remoteSink = owner
+        let phoneBack = UUID(), ipad = UUID(), wired = UUID()
+        router.connect(phoneBack, layer: phoneLayer, role: .device)
+        events = []
+        let mini = CGSize(width: 2266, height: 1488)
+        router.connectRemote(ipad, pixels: mini)
+        precondition(engineLayer == nil && router.isRemote && router.isExternal && router.externalPixels == mini)
+        precondition(events == ["layer nil", "sink set"], "\(events)")
+        let rotated = CGSize(width: 1488, height: 2266)
+        router.updateRemote(ipad, pixels: rotated)
+        precondition(router.externalPixels == rotated && router.isRemote)
+        router.refresh()
+        precondition(engineLayer == nil)
+
+        // A wired monitor takes over: the sink is cleared before the layer is set. Its pixels win.
+        events = []
+        router.connect(wired, layer: monitorLayer, role: .external, screenPixels: tv)
+        precondition(events.suffix(2) == ["sink cleared", "layer set"], "\(events)")
+        precondition(engineShows(monitorLayer) && !router.isRemote && router.isExternal && router.externalPixels == tv)
+
+        // The wire goes: the iPad has the picture again, with its own pixels.
+        events = []
+        router.disconnect(wired)
+        precondition(engineLayer == nil && router.isRemote && router.externalPixels == rotated)
+        precondition(events == ["layer nil", "sink set"], "\(events)")
+
+        // The remote goes away: the sink is cleared before the layer comes back, and the phone shows the picture.
+        events = []
+        router.disconnect(ipad)
+        precondition(events == ["sink cleared", "layer set"], "\(events)")
+        precondition(engineShows(phoneLayer) && !router.isRemote && !router.isExternal && router.externalPixels == nil)
+        router.disconnect(ipad) // a repeat changes nothing
+        precondition(engineShows(phoneLayer))
+        router.updateRemote(ipad, pixels: mini) // a late size for a gone screen is ignored
+        precondition(router.externalPixels == nil)
         print("Display router: all checks passed")
     }
 }

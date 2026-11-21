@@ -2,25 +2,52 @@
 import SwiftUI
 import QuartzCore
 
+/// Owns the engine's frame sink while a remote screen has the picture (ScreenLink).
+@MainActor
+protocol RemoteSinkOwner: AnyObject {
+    /// The picture goes elsewhere. Clear every sink before this returns: the router sets a layer next.
+    func remotePictureLeft()
+    /// The remote screen has the picture again.
+    func remotePictureBack()
+}
+
 /// Owned by SessionView, and shared with its display accessory. Only one layer
 /// receives frames; the phone's input views stay alive when the monitor takes over.
 @MainActor
 final class DisplayRouter: ObservableObject {
     @Published private(set) var isExternal = false
+    /// A remote screen (an iPad) has the picture. The phone's behaviour is the same as for a wired monitor.
+    @Published private(set) var isRemote = false
     /// The pixels of the external screen that shows the guest; nil on the phone or when the screen did not say.
     @Published private(set) var externalPixels: CGSize?
     /// The session hides the guest (SessionGate.blanksExternal): every external screen shows black.
     @Published var guestHidden = false
+    weak var remoteSink: RemoteSinkOwner?
 
     private var targets = DisplayTargetSelection()
     private var layers: [UUID: CAMetalLayer] = [:]
     private var screens: [UUID: CGSize] = [:]
     private var selected: UUID?
+    private var sinkOwned = false
 
     func connect(_ id: UUID, layer: CAMetalLayer, role: DisplayTargetSelection.Role, screenPixels: CGSize? = nil) {
         layers[id] = layer
         screens[id] = screenPixels
         targets.connect(id, role: role)
+        updateTarget()
+    }
+
+    /// A remote screen has no layer: the engine's layer is cleared, and the sink owner draws.
+    func connectRemote(_ id: UUID, pixels: CGSize) {
+        screens[id] = pixels
+        targets.connect(id, role: .remote)
+        updateTarget()
+    }
+
+    /// The remote screen changed its size.
+    func updateRemote(_ id: UUID, pixels: CGSize) {
+        guard screens[id] != nil else { return }
+        screens[id] = pixels
         updateTarget()
     }
 
@@ -45,11 +72,25 @@ final class DisplayRouter: ObservableObject {
             sendTarget()
         }
         if isExternal != targets.isExternal { isExternal = targets.isExternal }
+        if isRemote != targets.isRemote { isRemote = targets.isRemote }
         let pixels = targets.isExternal ? selected.flatMap { screens[$0] } : nil
         if externalPixels != pixels { externalPixels = pixels }
     }
 
     private func sendTarget() {
+        if targets.isRemote && selected != nil {
+            tux_vm_set_display_layer(nil)
+            if !sinkOwned {
+                sinkOwned = true
+                remoteSink?.remotePictureBack()
+            }
+            return
+        }
+        // The sink goes first: a layer and a sink must not both be set.
+        if sinkOwned {
+            sinkOwned = false
+            remoteSink?.remotePictureLeft()
+        }
         let layer = selected.flatMap { layers[$0] }
         tux_vm_set_display_layer(layer.map { Unmanaged.passUnretained($0).toOpaque() })
     }

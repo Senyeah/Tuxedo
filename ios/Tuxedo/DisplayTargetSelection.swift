@@ -3,8 +3,9 @@ import Foundation
 
 /// Chooses one presentation surface for the running guest. An external accessory
 /// cannot keep presenting after its owning session's device surface has gone.
+/// Order: a wired external screen, then a remote screen (an iPad over the link), then the device.
 struct DisplayTargetSelection {
-    enum Role { case device, external }
+    enum Role { case device, external, remote }
 
     private struct Target {
         let id: UUID
@@ -15,13 +16,23 @@ struct DisplayTargetSelection {
 
     var selected: UUID? {
         guard let device = targets.last(where: { $0.role == .device }) else { return nil }
-        return targets.last(where: { $0.role == .external })?.id ?? device.id
+        return targets.last(where: { $0.role == .external })?.id
+            ?? targets.last(where: { $0.role == .remote })?.id
+            ?? device.id
     }
 
-    var isExternal: Bool {
-        guard let selected else { return false }
-        return targets.first(where: { $0.id == selected })?.role == .external
+    var selectedRole: Role? {
+        guard let selected else { return nil }
+        return targets.first(where: { $0.id == selected })?.role
     }
+
+    /// The phone shows no picture and acts as the pad: for a wired screen and for a remote one.
+    var isExternal: Bool {
+        guard let role = selectedRole else { return false }
+        return role != .device
+    }
+
+    var isRemote: Bool { selectedRole == .remote }
 
     mutating func connect(_ id: UUID, role: Role) {
         // A layout refresh must not change which of two overlapping surfaces wins.
