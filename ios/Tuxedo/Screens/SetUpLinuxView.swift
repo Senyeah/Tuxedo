@@ -286,7 +286,7 @@ struct SetUpLinuxRowView: View {
 
     private func codeBlock(_ code: String) -> some View {
         Text(code)
-            .font(.system(size: 40, weight: .bold, design: .monospaced))
+            .font(.system(.largeTitle, design: .monospaced).weight(.bold))
             .kerning(6)
             .minimumScaleFactor(0.5)
             .lineLimit(1)
@@ -308,9 +308,19 @@ struct SetUpLinuxRowView: View {
 }
 
 extension View {
-    /// A form sheet on the iPad (design 3.1e), the system size elsewhere.
-    @ViewBuilder func setUpLinuxSheetSize() -> some View {
-        if #available(iOS 18.0, *) { presentationSizing(.form) } else { self }
+    /// A form sheet on the iPad (design 3.1e), the system size elsewhere; the whole page at accessibility sizes.
+    func setUpLinuxSheetSize() -> some View { modifier(SetUpLinuxSheetSize()) }
+}
+
+private struct SetUpLinuxSheetSize: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var type
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            if type.isAccessibilitySize { content.presentationSizing(.page) } else { content.presentationSizing(.form) }
+        } else {
+            content
+        }
     }
 }
 
