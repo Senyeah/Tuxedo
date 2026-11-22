@@ -2,7 +2,7 @@
 import Foundation
 
 /// A cancel request that a worker thread reads.
-final class CancelFlag: @unchecked Sendable {
+final class JobCancel: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
     var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }

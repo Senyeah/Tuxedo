@@ -129,7 +129,7 @@ struct MachineDuplicateTests {
             check("a cancelled copy leaves nothing (\(stop))", folders(root) == [source.id.uuidString])
             check("the original is whole after cancel (\(stop))", read(dir.appendingPathComponent("disk.img")) == "ORIGINAL-DISK")
         }
-        let flag = CancelFlag()
+        let flag = JobCancel()
         check("the flag starts clear", !flag.isSet)
         flag.set()
         check("it sets", flag.isSet)

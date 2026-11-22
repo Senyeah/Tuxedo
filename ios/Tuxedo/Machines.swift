@@ -78,7 +78,7 @@ final class Machines: ObservableObject {
 
     /// Machines with an export or a duplicate running: Remove, Export and Duplicate refuse them.
     private var busy: Set<UUID> = []
-    private let duplicateCancel = CancelFlag()
+    private let duplicateCancel = JobCancel()
 
     private let store = MachineListStore(root: MachinePaths.root)
 
