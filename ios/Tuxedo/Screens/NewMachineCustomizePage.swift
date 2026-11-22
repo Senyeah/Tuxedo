@@ -13,7 +13,7 @@ struct NewMachineCustomizePage: View {
         Form {
             if m.differsFromRecommended {
                 Section {
-                    Button { store.model.useRecommended() } label: { Text("Use Recommended Settings").minimumScaleFactor(0.7) }
+                    Button { store.model.useRecommended() } label: { Text("Use Recommended Settings").lineLimit(2).minimumScaleFactor(0.5) }
                         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 }
             }
