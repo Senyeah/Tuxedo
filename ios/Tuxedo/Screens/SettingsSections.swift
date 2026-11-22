@@ -73,7 +73,7 @@ struct WalkthroughSheet: ViewModifier {
         content.sheet(isPresented: Binding(
             get: { jit.showSetup && (inSettings ? presenter.settingsUp : !presenter.settingsUp) },
             set: { jit.showSetup = $0 }
-        )) { JITSetupFlow() }
+        )) { SetUpLinuxView().setUpLinuxSheetSize() }
     }
 }
 

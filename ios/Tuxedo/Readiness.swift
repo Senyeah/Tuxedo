@@ -11,6 +11,8 @@ final class Readiness: ObservableObject {
 
     /// `tux.jit.checked`: the setup check passed for the pairing file on disk.
     static let checkedKey = "tux.jit.checked"
+    /// `tux.jit.distrusted`: Pair Again was chosen; cleared when a new pairing is saved.
+    static let distrustedKey = "tux.jit.distrusted"
 
     @Published private(set) var machine = ReadinessMachine()
     /// A connect is about to begin (the facts are being read off the main thread).
@@ -97,7 +99,10 @@ final class Readiness: ObservableObject {
     func runCheck(connectVPN: Bool) { send(.runCheck(connectVPN: connectVPN)) }
     func startPairing() { send(.startPairing) }
     func cancelPairing() { send(.cancelPairing) }
-    func pairAgain() { send(.pairAgain) }
+    func pairAgain() {
+        pairingEpoch += 1   // a refresh that read the disk before must not write the old flag back
+        send(.pairAgain)
+    }
     func resetSupport() { send(.resetSupport) }
     func setupOpened() { send(.setupOpened); Task { await refresh(includeVPN: true) } }
     func setupClosed() { send(.setupClosed) }
@@ -156,6 +161,7 @@ final class Readiness: ObservableObject {
         if epoch == pairingEpoch {
             f.hasPairing = sampled.hasPairing
             f.checked = sampled.hasPairing && UserDefaults.standard.bool(forKey: Self.checkedKey)
+            f.distrusted = sampled.hasPairing && UserDefaults.standard.bool(forKey: Self.distrustedKey)
         }
         f.regionHeld = f.regionHeld || sampled.held
         if let connected = sampled.vpnConnected { f.vpnConnected = connected }
@@ -216,6 +222,7 @@ final class Readiness: ObservableObject {
             waitStartedAt = nil
         case .claimRegion: runClaim()
         case .persistChecked(let value): UserDefaults.standard.set(value, forKey: Self.checkedKey)
+        case .persistDistrusted(let value): UserDefaults.standard.set(value, forKey: Self.distrustedKey)
         case .resetSupportFiles: runReset()
         }
     }

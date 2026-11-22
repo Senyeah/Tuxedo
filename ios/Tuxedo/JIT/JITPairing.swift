@@ -163,7 +163,7 @@ import UserNotifications
                 phase = .paired(device: device ?? "this \(Self.deviceKind)")
                 log("paired")
                 if UIApplication.shared.applicationState != .active {
-                    notify("Paired with Tuxedo", body: "Return to Tuxedo to finish setting up JIT.")
+                    notify("Paired with Tuxedo", body: "Return to Tuxedo to continue.")
                 }
                 endBackground(success: true)
             } catch {

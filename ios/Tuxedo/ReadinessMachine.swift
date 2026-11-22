@@ -29,6 +29,8 @@ struct ReadinessFacts: Equatable {
     /// Why the built-in helper cannot run here, or nil.
     var helperUnavailable: String?
     var network = NetworkSituation.wifi
+    /// `tux.jit.distrusted`: Pair Again was chosen and no new pairing is saved yet.
+    var distrusted = false
 }
 
 enum SilentCheck: Equatable {
@@ -63,6 +65,10 @@ enum ConnectFailure: Equatable {
     case externalMissing(ExternalHelper)
     case jailbreakNotAllowed
     case regionNotHeld(String?)
+    /// The helper request never started (no `helperStarted` in `helperStartSeconds`).
+    case helperNotStarted
+    /// The setup check never answered (`prepareSeconds`).
+    case prepareTimeout
     case other(String)
 
     static func classify(helperMessage: String, situation: NetworkSituation) -> ConnectFailure {
@@ -86,14 +92,14 @@ enum ConnectFailure: Equatable {
     /// A failure of the attach itself: a retry checks the setup first when the check never passed.
     var isAttachFailure: Bool {
         switch self {
-        case .helperTimeout, .unreachable, .cellularOnly, .pairingRefused, .other, .regionNotHeld: return true
+        case .helperTimeout, .helperNotStarted, .prepareTimeout, .unreachable, .cellularOnly, .pairingRefused, .other, .regionNotHeld: return true
         default: return false
         }
     }
 }
 
 enum PairingFailure: Equatable {
-    case localNetworkRefused, cannotAnnounce, timedOut, fileNotSaved, failed
+    case localNetworkRefused, cannotAnnounce, timedOut, backgroundEnded, fileNotSaved, failed
 
     /// From the message `OnDevicePairing` reports.
     static func classify(_ message: String) -> PairingFailure {
@@ -101,13 +107,14 @@ enum PairingFailure: Equatable {
         if text.contains("announce") { return .cannotAnnounce }
         if text.contains("local network") { return .localNetworkRefused }
         if text.contains("timed out") { return .timedOut }
+        if text.contains("ios stopped") { return .backgroundEnded }
         if text.contains("could not save") { return .fileNotSaved }
         return .failed
     }
 }
 
 enum ReadinessTimer: Hashable {
-    case vpnReturn, vpnConnect, retry, checkRetry
+    case vpnReturn, vpnConnect, retry, checkRetry, helperStart, prepareStall, prepareNotice
 }
 
 enum ReadinessEffect: Equatable {
@@ -123,8 +130,19 @@ enum ReadinessEffect: Equatable {
     case stopWatch
     case claimRegion
     case persistChecked(Bool)
+    case persistDistrusted(Bool)
     case resetSupportFiles
     case pollSetupFacts(Bool)
+}
+
+extension ReadinessEffect {
+    /// The effect starts work outside the machine: a Try Again that starts none is not a try.
+    var sendsRequest: Bool {
+        switch self {
+        case .enableHelper, .prepare, .requestExternal, .openLocalDevVPN, .claimRegion: return true
+        default: return false
+        }
+    }
 }
 
 enum ConnectOrigin: Equatable {
@@ -240,6 +258,11 @@ struct ReadinessMachine: Equatable {
     static let externalSeconds = 60.0
     static let vpnReturnSeconds = 20.0
     static let vpnConnectSeconds = 60.0
+    /// No `helperStarted` in this time: the request is late or lost.
+    static let helperStartSeconds = 30.0
+    /// The check was never timed: the page says it is slow at 90 s and stops waiting at 600 s.
+    static let prepareSeconds = 600.0
+    static let prepareNoticeSeconds = 90.0
     /// Try Again taps after which Set Up Linux offers "Reset Support Files".
     static let resetAfterTries = 2
 
@@ -265,15 +288,25 @@ struct ReadinessMachine: Equatable {
     private var lastAttachFailed = false
     /// A helper request was sent and has not answered: a retry must not start a second one.
     private var helperAlive = false
-    /// A check was started and has not answered: a late answer for an older pairing is dropped.
-    private var prepareInFlight = false
+    /// The helper reported `started` for the request that is out.
+    private var helperStartedSeen = false
+    /// A check request is out. Only one is ever out, and its answer, however late, counts.
+    private var prepareOut = false
+    /// The request out belongs to an older pairing.
+    private var prepareStale = false
+    /// The check is slow: the page says "this can take a few minutes".
+    private(set) var prepareSlow = false
+    /// A connect asked while the check ran: it goes on when the check ends.
+    private var deferredConnect = false
+    /// Stall timers that run now (see `handle`).
+    private var stallTimers = Set<ReadinessTimer>()
 
     // Setup.
     private(set) var setupOpen = false
     private(set) var pairing = PairingActivity.idle
     private(set) var check = CheckActivity.idle
-    /// "Pair Again": the file on disk is no longer trusted until a new pairing finishes.
-    private(set) var pairingDistrusted = false
+    /// "Pair Again": the file on disk is no longer trusted until a new pairing finishes (saved: `tux.jit.distrusted`).
+    var pairingDistrusted: Bool { facts.distrusted }
     private var checkRetryAttempt = 1
 
     private enum RetryTarget { case attach, prepare, check }
@@ -326,7 +359,39 @@ struct ReadinessMachine: Equatable {
 
     // MARK: Events
 
+    /// Runs the event, then keeps the stall timers and a deferred connect in step with the state.
     mutating func handle(_ event: ReadinessEvent) -> [ReadinessEffect] {
+        if case .timerFired(let timer) = event { stallTimers.remove(timer) }
+        var out = handleCore(event)
+        // A connect that waited for the check goes on, or fails with the check's failure.
+        if deferredConnect, !checkBusy {
+            deferredConnect = false
+            if connect == .checking {
+                if case .failed(let failure) = check { out += fail(failure) } else { out += startFlow() }
+            }
+        }
+        let waiting = prepareOut && (connect == .preparing || check == .preparing)
+        if waiting, !stallTimers.contains(.prepareStall) {
+            stallTimers.formUnion([.prepareStall, .prepareNotice])
+            prepareSlow = false
+            out += [.startTimer(.prepareStall, seconds: Self.prepareSeconds), .startTimer(.prepareNotice, seconds: Self.prepareNoticeSeconds)]
+        } else if !waiting, stallTimers.contains(.prepareStall) || stallTimers.contains(.prepareNotice) || prepareSlow {
+            stallTimers.subtract([.prepareStall, .prepareNotice])
+            prepareSlow = false
+            out += [.cancelTimer(.prepareStall), .cancelTimer(.prepareNotice)]
+        }
+        let helperWaiting = connect == .startingHelper && helperAlive
+        if helperWaiting, !stallTimers.contains(.helperStart) {
+            stallTimers.insert(.helperStart)
+            out.append(.startTimer(.helperStart, seconds: Self.helperStartSeconds))
+        } else if !helperWaiting, stallTimers.contains(.helperStart) {
+            stallTimers.remove(.helperStart)
+            out.append(.cancelTimer(.helperStart))
+        }
+        return out
+    }
+
+    private mutating func handleCore(_ event: ReadinessEvent) -> [ReadinessEffect] {
         var out: [ReadinessEffect] = []
         switch event {
         case .facts(let new):
@@ -366,9 +431,13 @@ struct ReadinessMachine: Equatable {
         case .attachRefused(let failure):
             if connect == .startingHelper { out += fail(failure) }
         case .helperStarted:
-            if connect == .startingHelper {
+            // A late start after the timer gave up is taken.
+            if helperAlive, connect == .startingHelper || connect == .failed(.helperNotStarted) {
+                helperStartedSeen = true
                 connect = .waitingHelper
                 out.append(.watchAttach(seconds: Self.helperSeconds))
+            } else if helperAlive {
+                helperStartedSeen = true
             }
         case .helperReply(let success, let message):
             helperAlive = false
@@ -390,6 +459,16 @@ struct ReadinessMachine: Equatable {
             out += regionResult(held: held, failure: failure)
         case .setupOpened:
             setupOpen = true
+            // A dismiss does not cancel pairing or the check: work stays, finished failures go.
+            if case .failed = pairing { pairing = .idle }
+            if case .failed = check { check = .idle }
+            if !connectPending {
+                switch connect {
+                case .failed, .cancelled: connect = .idle
+                default: break
+                }
+            }
+            tries = 0
             out.append(.pollSetupFacts(true))
             out += autoAdvance()
         case .setupClosed:
@@ -409,23 +488,23 @@ struct ReadinessMachine: Equatable {
         case .pairingFinished:
             out += quiesceCheck()
             pairing = .idle
-            pairingDistrusted = false
+            facts.distrusted = false
             facts.hasPairing = true
             facts.checked = false
             check = .idle
-            out.append(.persistChecked(false))
+            out += [.persistChecked(false), .persistDistrusted(false)]
             out += autoAdvance()
         case .pairingFailed(let kind):
             if pairing == .working { pairing = .failed(kind) }
         case .pairAgain:
             out += quiesceCheck()
             if connect.isActive { out += [.stopWatch, .cancelTimer(.retry), .cancelTimer(.vpnReturn)] }
-            pairingDistrusted = true
+            facts.distrusted = true
             pairing = .idle
             facts.checked = false
             check = .idle
             if connect != .ready { connect = .idle }
-            out.append(.persistChecked(false))
+            out += [.persistChecked(false), .persistDistrusted(true)]
         case .runCheck(let connectVPN):
             out += runCheck(connectVPN: connectVPN)
         case .prepareDone(let outcome):
@@ -453,9 +532,14 @@ struct ReadinessMachine: Equatable {
     // MARK: Connect
 
     private mutating func begin(_ opts: ConnectOptions) -> [ReadinessEffect] {
-        // A second helper would stay attached and slow the machine; a check and a connect do not run together.
-        guard !connect.isActive, !checkBusy else { return [] }
+        guard !connect.isActive else { return [] }
         options = opts
+        // A connect waits for a running check and goes on when it ends (see `handle`).
+        if checkBusy {
+            connect = .checking
+            deferredConnect = true
+            return []
+        }
         return startFlow()
     }
 
@@ -518,12 +602,22 @@ struct ReadinessMachine: Equatable {
             lastAttachFailed = false
             connect = .preparing
             retryTarget = .attach
-            prepareInFlight = true
-            return [.prepare]
+            return beginPrepare()
+        }
+        if helperAlive, (options.method ?? facts.method) == .builtIn {
+            // The first request is still out: join it, never send a second helper.
+            attachSent = true
+            if helperStartedSeen {
+                connect = .waitingHelper
+                return [.watchAttach(seconds: Self.helperSeconds)]
+            }
+            connect = .startingHelper
+            return []
         }
         connect = .startingHelper
         attachSent = true
         helperAlive = true
+        helperStartedSeen = false
         return [.enableHelper(attempt: attempt)]
     }
 
@@ -541,6 +635,7 @@ struct ReadinessMachine: Equatable {
     private mutating func cancel() -> [ReadinessEffect] {
         guard connect.isActive else { return [] }
         let wasClaiming = connect == .claimingRegion
+        deferredConnect = false
         connect = .cancelled
         // A late attach still reaches `debuggerSeen` and makes the launch ready; a claim in flight cannot be stopped.
         debuggerClaimTried = wasClaiming
@@ -551,15 +646,10 @@ struct ReadinessMachine: Equatable {
         switch connect {
         case .failed, .cancelled:
             guard !checkBusy else { return [] }
-            tries += 1
-            if helperAlive, (options.method ?? facts.method) == .builtIn, !facts.launchReady {
-                // The first request is still out: wait for it instead of starting a second helper.
-                attempt = 1
-                debuggerClaimTried = false
-                connect = .waitingHelper
-                return [.watchAttach(seconds: Self.helperSeconds)]
-            }
-            return startFlow()
+            let out = startFlow()
+            // A tap that joined a request already out sent nothing: not a try.
+            if out.contains(where: { $0.sendsRequest }) { tries += 1 }
+            return out
         default:
             return []
         }
@@ -576,8 +666,7 @@ struct ReadinessMachine: Equatable {
         if case .connecting = check, vpnLeft {
             check = .preparing
             retryTarget = .check
-            prepareInFlight = true
-            return [.pollVPN(false), .cancelTimer(.vpnConnect), .prepare]
+            return [.pollVPN(false), .cancelTimer(.vpnConnect)] + beginPrepare()
         }
         return []
     }
@@ -593,20 +682,28 @@ struct ReadinessMachine: Equatable {
                 attempt += 1
                 if retryTarget == .prepare {
                     connect = .preparing
-                    prepareInFlight = true
-                    return [.prepare]
+                    return beginPrepare()
                 }
                 connect = .startingHelper
                 attachSent = true
                 helperAlive = true
+                helperStartedSeen = false
                 return [.enableHelper(attempt: attempt)]
             }
         case .checkRetry:
             if case .retrying = check {
                 check = .preparing
-                prepareInFlight = true
-                return [.prepare]
+                return beginPrepare()
             }
+        case .helperStart:
+            // The request may still be out: Try Again joins it.
+            if connect == .startingHelper { return fail(.helperNotStarted) }
+        case .prepareStall:
+            // The request stays out: Try Again joins it and its late answer counts.
+            if connect == .preparing { return fail(.prepareTimeout) }
+            if check == .preparing { check = .failed(.prepareTimeout) }
+        case .prepareNotice:
+            if connect == .preparing || check == .preparing { prepareSlow = true }
         }
         return []
     }
@@ -682,6 +779,7 @@ struct ReadinessMachine: Equatable {
         // The machine owns what its own events set until the disk and the process say the same.
         merged.launchReady = new.launchReady || wasLive
         merged.regionHeld = new.regionHeld || facts.regionHeld
+        merged.distrusted = new.distrusted || facts.distrusted   // only a saved pairing clears it
         facts = merged
         var out: [ReadinessEffect] = []
         // After the app left for LocalDevVPN, the return (`appActive`) goes on; a helper started from the background would fail.
@@ -691,8 +789,7 @@ struct ReadinessMachine: Equatable {
         if case .connecting = check, facts.vpnConnected, !vpnLeft {
             check = .preparing
             retryTarget = .check
-            prepareInFlight = true
-            out += [.pollVPN(false), .cancelTimer(.vpnConnect), .prepare]
+            out += [.pollVPN(false), .cancelTimer(.vpnConnect)] + beginPrepare()
         }
         if facts.launchReady, !facts.regionHeld, connect.isActive {
             out += debuggerSeen()   // a debugger seen by any path leads to one claim
@@ -717,27 +814,47 @@ struct ReadinessMachine: Equatable {
         }
         check = .preparing
         retryTarget = .check
-        prepareInFlight = true
+        return beginPrepare()
+    }
+
+    /// Sends the check, unless one is out already: then the state waits for that one's answer.
+    private mutating func beginPrepare() -> [ReadinessEffect] {
+        if prepareOut { return [] }
+        prepareOut = true
+        prepareStale = false
         return [.prepare]
     }
 
     private mutating func prepareDone(_ outcome: PrepareOutcome) -> [ReadinessEffect] {
-        guard prepareInFlight else { return [] }
-        prepareInFlight = false
+        guard prepareOut else { return [] }
+        prepareOut = false
+        if prepareStale {
+            // An answer for an older pairing is dropped; a waiting state asks again.
+            prepareStale = false
+            return connect == .preparing || check == .preparing ? beginPrepare() : []
+        }
         let forConnect = connect == .preparing
         let forCheck = check == .preparing
+        let lateConnect = connect == .failed(.prepareTimeout)
+        let lateCheck = check == .failed(.prepareTimeout)
         switch outcome {
         case .passed:
             facts.checked = true
             var out: [ReadinessEffect] = [.persistChecked(true)]
-            if forCheck { check = .idle }
-            if forConnect { out += attach() }
+            if forCheck || lateCheck { check = .idle }
+            if forConnect || lateConnect { out += attach() }
             return out + autoAdvance()
         case .failed(let message):
-            guard forConnect || forCheck else { return [] }
+            guard forConnect || forCheck || lateConnect || lateCheck else { return [] }
             let failure = ConnectFailure.classify(helperMessage: message, situation: facts.network)
+            if lateConnect || lateCheck {
+                // A late failure is the answer of the request the timeout left out.
+                if lateCheck { check = .failed(failure) }
+                if lateConnect { connect = .failed(failure); lastAttachFailed = failure.isAttachFailure }
+                return []
+            }
             let try_ = forConnect ? attempt : checkRetryAttempt
-            if let problem = JITConnectionProblem(helperMessage: message),
+            if !(forConnect && forCheck), let problem = JITConnectionProblem(helperMessage: message),
                case .retry(let wait) = JITRetryPolicy.decision(situation: facts.network, problem: problem, attempt: try_) {
                 if forConnect {
                     connect = .retrying(next: attempt + 1)
@@ -749,8 +866,8 @@ struct ReadinessMachine: Equatable {
                 }
                 return [.startTimer(.retry, seconds: wait)]
             }
+            if forCheck { check = .failed(failure) }
             if forConnect { return fail(failure) }
-            check = .failed(failure)
             return []
         }
     }
@@ -764,7 +881,7 @@ struct ReadinessMachine: Equatable {
         default: break
         }
         if check != .idle { check = .idle }
-        prepareInFlight = false
+        if prepareOut { prepareStale = true }
         return out
     }
 

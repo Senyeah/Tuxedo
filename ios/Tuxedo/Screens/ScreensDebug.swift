@@ -43,6 +43,7 @@ enum ScreensDebug {
 
     /// Seeds files, then opens the screen. Called from `TuxApp.init`, before `collectImports` adopts the seeded machine.
     static func start() {
+        SetUpLinuxDebug.start()
         if let seed = value("--tux-seed") { Seed.write(seed) }
         if let drive = value("--tux-drive") { Task { @MainActor in await Drive.run(drive) } }
         guard value("--tux-open") != nil else { return }

@@ -1054,3 +1054,11 @@ $(B)/test_readiness: ios/Tuxedo/JIT/JITNetworkAdvice.swift ios/Tuxedo/ReadinessM
 test-readiness: $(B)/test_readiness
 	$<
 .PHONY: test-readiness
+
+# Set Up Linux page model: modes, steps, failure texts, kill and return, other ways.
+$(B)/test_set_up_linux: ios/Tuxedo/JIT/JITNetworkAdvice.swift ios/Tuxedo/ReadinessMachine.swift ios/Tuxedo/Screens/SetUpLinuxModel.swift tests/test_set_up_linux.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-set-up-linux: $(B)/test_set_up_linux
+	$<
+.PHONY: test-set-up-linux
