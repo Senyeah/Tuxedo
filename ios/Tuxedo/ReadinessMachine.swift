@@ -221,6 +221,8 @@ enum ReadinessEvent: Equatable {
     // Set Up Linux.
     case setupOpened, setupClosed
     case startPairing, cancelPairing
+    /// `OnDevicePairing` started or stopped by itself (the walkthrough drives it directly): no effect.
+    case pairingStarted, pairingStopped
     case pairingFinished
     case pairingFailed(PairingFailure)
     case pairAgain
@@ -370,6 +372,10 @@ struct ReadinessMachine: Equatable {
             }
         case .cancelPairing:
             if pairing == .working { pairing = .idle; out.append(.cancelPairing) }
+        case .pairingStarted:
+            if pairing != .working { pairing = .working }
+        case .pairingStopped:
+            if pairing == .working { pairing = .idle }
         case .pairingFinished:
             pairing = .idle
             pairingDistrusted = false
@@ -604,12 +610,7 @@ struct ReadinessMachine: Equatable {
         }
         guard connect == .claimingRegion else { return [] }
         if claimReason == .ownGrant { return dispatchMethod() }
-        // No failure text: the device runs code without the region (MAP_JIT works); the engine maps its own.
-        if failure == nil {
-            facts.launchReady = true
-            connect = .ready
-            return autoAdvance()
-        }
+        // `held` already counts a device that runs code without the region (MAP_JIT works), so this is a real refusal.
         return fail(.regionNotHeld(failure))
     }
 

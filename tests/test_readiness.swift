@@ -380,8 +380,8 @@ struct ReadinessTests {
         (m, _) = startMachine(facts(checked: true))
         send(&m, .helperStarted); send(&m, .debuggerSeen)
         send(&m, .regionResult(held: false, failure: nil))
-        eq(m.connect, .ready)
-        expect(m.launchReady, "MAP_JIT case is ready")
+        eq(m.connect, .failed(.regionNotHeld(nil)), "a claim that did nothing is not ready")
+        expect(!m.launchReady, "not ready")
         // The check passes after the cancel: the flag is saved, no attach follows.
         (m, _) = startMachine(facts(checked: false))
         send(&m, .helperStarted)
@@ -527,6 +527,11 @@ struct ReadinessTests {
         eq(m.state(of: .allowPairing), .needsAttention(.pairing(.timedOut)))
         eq(send(&m, .startPairing), [.startPairing], "Start Pairing again")
         eq(send(&m, .cancelPairing), [.cancelPairing])
+        eq(m.state(of: .allowPairing), .waiting)
+        // The walkthrough drives OnDevicePairing itself: the model follows with no effect.
+        eq(send(&m, .pairingStarted), [])
+        eq(m.state(of: .allowPairing), .working)
+        eq(send(&m, .pairingStopped), [])
         eq(m.state(of: .allowPairing), .waiting)
         send(&m, .pairingFailed(.failed))
         eq(m.state(of: .allowPairing), .waiting, "a failure with no pairing running is ignored")
