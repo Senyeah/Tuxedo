@@ -43,11 +43,12 @@ enum FirstBootSecret {
     }
 
     /// The password, or nil; a Face ID rule asks (`reason` is the prompt), a context that just passed avoids a second ask.
-    static func read(machine: UUID, reason: String, context: LAContext? = nil) -> String? {
+    static func read(machine: UUID, reason: String, context: LAContext? = nil, silent: Bool = false) -> String? {
         var q = query(service, machine)
         q[kSecReturnData] = true
         q[kSecMatchLimit] = kSecMatchLimitOne
         let ctx = context ?? LAContext()
+        if silent, context == nil { ctx.interactionNotAllowed = true } // an automatic try never asks
         ctx.localizedReason = reason
         q[kSecUseAuthenticationContext] = ctx
         var result: CFTypeRef?

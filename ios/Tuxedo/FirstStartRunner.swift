@@ -242,6 +242,7 @@ struct FirstStartRunner {
 
     // MARK: Reports and events
 
+    /// `agentReady`: the agent of this insert has reported (the adapter then calls `agentReady(report:...)`).
     mutating func feed(_ events: [AdditionsEvent], agentReady: Bool, now: TimeInterval) -> [Effect] {
         var out: [Effect] = []
         for e in events { out += event(e, agentReady: agentReady, now: now) }
@@ -308,8 +309,6 @@ struct FirstStartRunner {
             out.append(.insertMedia)
             reachedTools = true
             enter(.preparingTools)
-        case .preparingTools:
-            if agentReady { out += buildJob(silent: false) }
         case .attention(.stepFailed) where r.caps.network && wasDown && networkRetryLeft > 0 && canRetryAutomatically:
             networkRetryLeft -= 1
             out += rerun(silent: true)
@@ -542,8 +541,7 @@ struct FirstStartRunner {
 
     /// Change Account Details: a new name, the account step open again. The adapter rewrites the Keychain item.
     mutating func changeAccount(userName: String) -> [Effect] {
-        plan.userName = userName
-        _ = mark(FirstStartPlan.accountStep, .pending)
+        plan.changeAccount(userName: userName)
         secretFound = true
         return [saveEffect]
     }
@@ -551,7 +549,7 @@ struct FirstStartRunner {
     /// Skip These Steps: the unfinished steps are forgotten with the saved password.
     mutating func skipAll(now: TimeInterval) -> [Effect] {
         advance(now)
-        for i in plan.steps.indices where isOpen(plan.steps[i]) { plan.steps[i].status = .skipped }
+        plan.skipOpenSteps()
         job = nil
         enter(.closed)
         return [saveEffect, .deleteSecret, .dismissAccountPrompt, .setIssue(nil), .keepAwake(false)]
@@ -743,5 +741,20 @@ struct SetupSheet: Equatable {
             rows.append(row)
         }
         return SetupSheet(plan: plan, attention: passwordMissing ? .passwordMissing : .stepFailed, rows: rows, machineName: machineName, device: device)
+    }
+}
+
+extension FirstStartPlan {
+    /// Change Account Details: a new name, and the account step is open again.
+    mutating func changeAccount(userName: String) {
+        self.userName = userName
+        guard let i = steps.firstIndex(where: { $0.id == Self.accountStep }) else { return }
+        steps[i].status = .pending
+        steps[i].code = nil
+    }
+
+    /// Skip These Steps: each step that is not done is forgotten.
+    mutating func skipOpenSteps() {
+        for i in steps.indices where steps[i].status != .done && steps[i].status != .skipped { steps[i].status = .skipped }
     }
 }

@@ -36,6 +36,7 @@ struct NewMachineTests {
 
     static func main() throws {
         system()
+        accountStatics()
         names()
         account()
         hardware()
@@ -47,6 +48,15 @@ struct NewMachineTests {
         installing()
         if failures > 0 { exit(1) }
         print("new machine: ok (\(total) checks)")
+    }
+
+    // The rules Change Account Details reuses.
+    static func accountStatics() {
+        check("static user rule", NewMachineModel.userNameProblem("tux", image: desktop) == nil && NewMachineModel.userNameProblem("root", image: desktop) != nil)
+        check("a name the guest refused is blocked for this edit", NewMachineModel.userNameProblem("sam", image: nil, extra: ["sam"]) == "Linux already uses this name. Choose another name.")
+        check("the refused name is not blocked without it", NewMachineModel.userNameProblem("sam", image: nil) == nil)
+        check("static password rules", NewMachineModel.passwordProblem("") == "Enter a password." && NewMachineModel.passwordProblem("abc") == "Use at least 4 characters." && NewMachineModel.passwordProblem("abcd") == nil)
+        check("static confirm rule", NewMachineModel.confirmProblem("abcd", "abce") != nil && NewMachineModel.confirmProblem("abcd", "abcd") == nil && NewMachineModel.confirmProblem("", "x") == nil)
     }
 
     // MARK: System page

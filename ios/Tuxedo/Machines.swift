@@ -520,6 +520,13 @@ final class Machines: ObservableObject {
         persist()
     }
 
+    /// The first-start ledger: only the first-start writer calls this. `update` keeps the plan as it is.
+    func updateFirstStart(of id: UUID, _ plan: FirstStartPlan?) {
+        guard let before = existing(id), before.firstStart != plan else { return }
+        modify(id) { $0.firstStart = plan }
+        persist()
+    }
+
     /// The machine's saved problem. It replaces an older one and shows until it is fixed or dismissed.
     func setIssue(_ reason: MachineIssue.Reason, detail: String? = nil, of id: UUID) {
         guard let m = existing(id), m.issue?.reason != reason || m.issue?.dismissed == true || m.issue?.detail != detail else { return }
