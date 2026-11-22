@@ -147,3 +147,43 @@ final class AudioOutput {
         do { try engine.start() } catch { NSLog("screen audio: restart %@", "\(error)") }
     }
 }
+
+/// The system's audio route in the log. iPadOS moves the sound to a display's speakers by itself; nothing here changes it.
+enum AudioRouteLog {
+    private static var observer: NSObjectProtocol?
+
+    @MainActor
+    static func start() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { n in
+            let raw = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            ScreenLog.log("audio", "route changed (\(raw.map(reasonText) ?? "unknown")): \(routeText())")
+        }
+        ScreenLog.log("audio", "route at start: \(routeText())")
+    }
+
+    /// The route now, and again after a pause (the system moves it a moment after a display is plugged in).
+    @MainActor
+    static func logNow(_ why: String, thenAfter seconds: Double) {
+        ScreenLog.log("audio", "route (\(why)): \(routeText())")
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { ScreenLog.log("audio", "route \(Int(seconds)) s after \(why): \(routeText())") }
+    }
+
+    static func routeText() -> String {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        return outputs.isEmpty ? "no output" : outputs.map { "\($0.portName) [\($0.portType.rawValue)]" }.joined(separator: ", ")
+    }
+
+    private static func reasonText(_ r: AVAudioSession.RouteChangeReason) -> String {
+        switch r {
+        case .newDeviceAvailable: return "new device"
+        case .oldDeviceUnavailable: return "old device gone"
+        case .categoryChange: return "category change"
+        case .override: return "override"
+        case .wakeFromSleep: return "wake from sleep"
+        case .noSuitableRouteForCategory: return "no suitable route"
+        case .routeConfigurationChange: return "route configuration change"
+        default: return "unknown"
+        }
+    }
+}

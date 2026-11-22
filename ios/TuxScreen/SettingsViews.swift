@@ -89,12 +89,17 @@ struct SettingsSheet: View {
             } label: {
                 Label("Picture quality", systemImage: "dial.medium")
             }
-            Picker(selection: bind({ model.settings.resolution }, { model.setResolution($0) })) {
+            LabeledContent {
+                Text(model.targetText)
+            } label: {
+                Label("Showing on", systemImage: model.target == .externalDisplay ? "display" : "ipad")
+            }
+            Picker(selection: bind({ model.settings.resolution(for: model.target) }, { model.setResolution($0) })) {
                 ForEach(ResolutionChoice.allCases, id: \.self) { Text($0.title).tag($0) }
             } label: {
                 Label("Resolution", systemImage: "rectangle.dashed")
             }
-            Picker(selection: bind({ model.settings.guestScale }, { model.setGuestScale($0) })) {
+            Picker(selection: bind({ model.settings.guestScale(for: model.target) }, { model.setGuestScale($0) })) {
                 Text("Automatic (\(Self.scaleText(model.effectiveGuestScale)))").tag(Double?.none)
                 ForEach(GuestScaleChoice.choices, id: \.self) { Text(Self.scaleText($0)).tag(Double?.some($0)) }
             } label: {
@@ -106,7 +111,7 @@ struct SettingsSheet: View {
         } header: {
             Text("Picture")
         } footer: {
-            Text("Sharper colour uses 4:2:2 colour. It goes back to standard colour if this iPad cannot decode it.")
+            Text("Resolution and Scale are for where the picture is now. This iPad and a display each keep their own.\nSharper colour uses 4:2:2 colour. It goes back to standard colour if this iPad cannot decode it.")
         }
     }
 

@@ -67,6 +67,15 @@ final class VideoOutput {
         onNeedKeyframe?("the decoder failed: \(why)")
     }
 
+    /// The layer went to another view (and so maybe to another screen). A layer that lost its decoder needs a flush and a key frame.
+    func layerMoved() {
+        ScreenLog.log("video", "layer moved: status=\(layer.status.rawValue) requiresFlush=\(layer.requiresFlushToResumeDecoding)")
+        guard layer.status == .failed || layer.requiresFlushToResumeDecoding else { return }
+        layer.flush()
+        gate.reset()
+        onNeedKeyframe?("the layer moved to another screen and needed a flush")
+    }
+
     /// The app came back, or the owner changed something that kills sessions.
     func invalidateDecoder() { decoder.invalidateSession() }
 

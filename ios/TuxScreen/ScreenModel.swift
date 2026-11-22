@@ -30,14 +30,23 @@ final class ScreenModel: ObservableObject {
     @Published private(set) var linkStatus = LinkStatus()
     /// The guest's sound outputs and its default, as the phone last said. "Play sound on" shows these.
     @Published private(set) var soundDevices = SoundDevicesState()
-    /// A display is connected to this iPad. Nothing sets it yet: the iPad's own display is a later task.
-    @Published private(set) var displayConnected = false
+    /// The display that has the picture's place, when one is connected to this iPad (see DisplaySet).
+    @Published private(set) var display: ExternalDisplayInfo?
+    /// Where the picture is shown. A display takes it at once and gives it back when it goes.
+    @Published private(set) var target = PictureTarget.padScreen
     /// The system keyboard shows over the picture.
     @Published private(set) var padKeyboardOpen = false
     /// A hardware keyboard is connected to this iPad.
     @Published private(set) var padHardware = GCKeyboard.coalesced != nil
     /// What iPadOS does to the wheel, learned from its scroll gestures (nil until then).
     @Published private(set) var learnedScrollReverse: Bool? = ScrollLearning.load()
+
+    /// A display is connected to this iPad. The phone adds or drops the "iPad display" sound output with it.
+    var displayConnected: Bool { display != nil }
+    /// The picture runs and it is on the display: this iPad's screen is a trackpad.
+    var relayActive: Bool { RelayLogic.trackpadMode(target: target, pictureShown: screen == .picture) }
+    /// A finger is down on the picture's touch surface (the iPad's own screen).
+    var contactDown = false
 
     var bitrateMbit: Int { settings.bitrateMbit }
     var chroma422: Bool { settings.chroma422 }
@@ -53,6 +62,7 @@ final class ScreenModel: ObservableObject {
     let video = VideoOutput()
     let cursor = CursorOverlay()
     let audio = AudioOutput()
+    private let dimmer = ScreenDimmer()
     private(set) var input: InputHub!
 
     private let store: LinkKeyStoring
@@ -81,7 +91,10 @@ final class ScreenModel: ObservableObject {
     private var metricsTask: Task<Void, Never>?
     private var points = CGSize(width: 1024, height: 768)
     private var scale: CGFloat = 2
-    private var sentHello: (width: UInt32, height: UInt32, scale: Float)?
+    private var sentHello: RelayLogic.Hello?
+    private var displays = DisplaySet()
+    private var relayWas = false
+    private var padCounts = PadCounts()
     private(set) weak var scene: UIWindowScene?
     private var sent = SentCounts()
     private var statsTask: Task<Void, Never>?
@@ -101,6 +114,11 @@ final class ScreenModel: ObservableObject {
         var value: Int { lock.lock(); defer { lock.unlock() }; return n }
     }
 
+    /// What the trackpad did, for the first few log lines of each kind and the stats line.
+    private struct PadCounts {
+        var move = 0, scroll = 0, left = 0, right = 0, reveal = 0
+    }
+
     /// Messages this side sent over the link, for the stats line.
     private struct SentCounts {
         var down = 0, move = 0, up = 0, touchFrame = 0, touchCancel = 0, mouse = 0, key = 0, needKey = 0, acks = 0, notSent = 0
@@ -117,6 +135,8 @@ final class ScreenModel: ObservableObject {
         ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s (stored \(UserDefaults.standard.object(forKey: BitrateChoice.defaultsKey) == nil ? "none, default" : "yes")) edgeInset=\(edgeInset)pt transport=\(transport.override.rawValue) decode=\(video.usesDecoder ? "VTDecompressionSession" : "direct")")
         ScreenLog.log("config", "settings \(Self.text(settings)) learnedScrollReverse=\(learnedScrollReverse.map(String.init) ?? "none")")
         audio.setGain(SoundSettings.gain(on: settings.soundOn, volume: settings.volume))
+        dimmer.screen = { [weak self] in self?.scene?.screen }
+        AudioRouteLog.start()
         input.onVerticalScroll = { [weak self] v in self?.scrollRaw(v) }
         applyInput()
         let center = NotificationCenter.default
@@ -166,6 +186,7 @@ final class ScreenModel: ObservableObject {
     func use(scene: UIWindowScene?) {
         self.scene = scene
         input.use(scene: scene)
+        dimmer.sceneReady()
     }
 
     // MARK: foreground
@@ -173,7 +194,8 @@ final class ScreenModel: ObservableObject {
     func setActive(_ on: Bool) {
         guard active != on else { return }
         active = on
-        ScreenLog.log("app", "active=\(on) screen=\(screen)")
+        ScreenLog.log("app", "active=\(on) screen=\(screen) target=\(target)")
+        updateDim(why: on ? "app active" : "app inactive")
         if on {
             startBrowsing()
         } else {
@@ -404,6 +426,7 @@ final class ScreenModel: ObservableObject {
         debounceTask?.cancel()
         metricsTask?.cancel()
         intent.reset()
+        contactDown = false
         phoneKeyboard = (false, false)
         linkStatus = LinkStatus()
         if soundDevices != SoundDevicesState() { ScreenLog.log("sound", "the link ended: the guest's outputs are unknown again") }
@@ -577,10 +600,11 @@ final class ScreenModel: ObservableObject {
         line += " | \(audio.statsText) chunks=\(audio.chunks)"
         line += " | rtt=\(c.rtt.text)"
         line += " | sent down=\(sent.down) move=\(sent.move) up=\(sent.up) frame=\(sent.touchFrame) cancel=\(sent.touchCancel) notSent=\(sent.notSent) mouse=\(sent.mouse) key=\(sent.key) needKey=\(sent.needKey) acks=\(acks.value)"
-        line += " | target=\(bitrateMbit)Mbit/s edgeInset=\(Int(edgeInset))pt resolution=\(settings.resolution.rawValue)% scale=\(sentHello.map { "\($0.scale)" } ?? "-")"
+        line += " | target=\(bitrateMbit)Mbit/s edgeInset=\(Int(edgeInset))pt target=\(target) resolution=\(settings.resolution(for: target).rawValue)% scale=\(sentHello.map { "\($0.scale)" } ?? "-")"
         line += " | transport=\(connection?.transport.rawValue ?? "-")"
         line += " | cancelled=\(cancelled) nearCorner=\(cancelledNearCorner)"
         line += " | pointerLock=\(input.lockHeld ? "held" : "not held") phone=\(phoneState)"
+        if relayActive { line += " | trackpad move=\(padCounts.move) scroll=\(padCounts.scroll) left=\(padCounts.left) right=\(padCounts.right)" }
         ScreenLog.log("stats", line)
         let colour = video.facts.map { "\($0.chromaText) \($0.bitDepth) bit" }
         let status = LinkStatus(transport: connection?.transport == .aware ? "Wi-Fi Aware" : "Network", signalDbm: signalDbm,
@@ -602,27 +626,41 @@ final class ScreenModel: ObservableObject {
     // MARK: size
 
     /// The window's size in points and the screen's scale. Sends hello again when the pixel size changes.
+    /// In trackpad mode the iPad's size does not matter: the display's does.
     func updateMetrics(points: CGSize, scale: CGFloat) {
         guard points.width > 0, points.height > 0 else { return }
         self.points = points
         self.scale = scale
-        guard connection != nil, let sent = sentHello else { return }
-        let now = settings.helloValues(area: pictureArea.size, screenScale: scale)
-        guard now.width != sent.width || now.height != sent.height || now.scale != sent.scale else { return }
+        guard connection != nil, sentHello != nil, RelayLogic.needsHello(sent: sentHello, next: currentHello()) else { return }
         noteSend(.hello) // a rotation sends several sizes: the wait covers them
     }
 
     /// The window minus the margin: the guest's picture area, in points.
     var pictureArea: CGRect { PictureInset.area(in: points, inset: edgeInset) }
 
+    /// The size and scale the guest gets for the target now.
+    func currentHello() -> RelayLogic.Hello {
+        RelayLogic.hello(target: target, settings: settings, padArea: pictureArea.size, padScale: scale, display: display)
+    }
+
     /// The size and scale the guest gets. The first one starts the link; a later one changes the running guest screen.
     private func sendHello(_ why: String) {
         guard let connection else { return }
         let area = pictureArea
-        let v = settings.helloValues(area: area.size, screenScale: scale)
+        let v = currentHello()
         sentHello = v
-        ScreenLog.log("connect", "hello sent \(v.width)x\(v.height) scale=\(v.scale) resolution=\(settings.resolution.rawValue)% scaleChoice=\(settings.guestScale.map { "\($0)" } ?? "auto") window=\(Self.text(CGPoint(x: points.width, y: points.height))) picture=\(Self.text(area)) inset=\(edgeInset)pt (\(why))")
+        let shown = target == .externalDisplay ? "display=\(display.map { "\(Int($0.pixels.width))x\(Int($0.pixels.height))" } ?? "-")" : "picture=\(Self.text(area)) inset=\(edgeInset)pt"
+        ScreenLog.log("connect", "hello sent \(v.width)x\(v.height) scale=\(v.scale) target=\(target) resolution=\(settings.resolution(for: target).rawValue)% scaleChoice=\(settings.guestScale(for: target).map { "\($0)" } ?? "auto") window=\(Self.text(CGPoint(x: points.width, y: points.height))) \(shown) (\(why))")
         connection.send(.hello(version: LinkMessage.protocolVersion, width: v.width, height: v.height, scale: v.scale, hevc: true))
+    }
+
+    /// A second hello at once, when the target's size or scale is not the one the guest has. True when sent.
+    @discardableResult
+    private func resendHelloIfNeeded(_ why: String) -> Bool {
+        guard connection != nil, sentHello != nil, RelayLogic.needsHello(sent: sentHello, next: currentHello()) else { return false }
+        debounce.cancel(.hello)
+        sendHello(why)
+        return true
     }
 
     /// After the first hello: the owner's picture, colour and keyboard wishes.
@@ -717,6 +755,7 @@ final class ScreenModel: ObservableObject {
         settingsOpen = true
         hideControls?.cancel()
         ScreenLog.log("controls", "settings opened (screen=\(screen))")
+        updateDim(why: "settings opened")
         applyInput()
         notifyScreenChanged()
     }
@@ -725,6 +764,7 @@ final class ScreenModel: ObservableObject {
         guard settingsOpen else { return }
         settingsOpen = false
         ScreenLog.log("controls", "settings closed")
+        updateDim(why: "settings closed")
         applyInput()
         notifyScreenChanged()
         keepControls()
@@ -755,12 +795,130 @@ final class ScreenModel: ObservableObject {
         connectAware(e, force: true)
     }
 
+    // MARK: display and trackpad
+
+    /// A display was connected to the iPad. `modes` and `chosen` are for the log.
+    func displayDidConnect(_ id: UUID, _ info: ExternalDisplayInfo, modes: String, chosen: String) {
+        ScreenLog.log("display", "connected id=\(id.uuidString.prefix(8)) \(info.text) modes=\(modes) chosen=\(chosen)")
+        if !displays.connect(id, info) { ScreenLog.log("display", "not used for the picture: another display has it (\(displays.count) connected)") }
+        displayChanged(reason: "display connected", logAudio: true)
+    }
+
+    /// The display's mode changed.
+    func displayDidChange(_ id: UUID, _ info: ExternalDisplayInfo, modes: String, chosen: String) {
+        guard displays.update(id, info) else { return }
+        ScreenLog.log("display", "mode changed id=\(id.uuidString.prefix(8)) \(info.text) modes=\(modes) chosen=\(chosen)")
+        displayChanged(reason: "display mode changed", logAudio: false)
+    }
+
+    func displayDidDisconnect(_ id: UUID) {
+        let changed = displays.disconnect(id)
+        ScreenLog.log("display", "disconnected id=\(id.uuidString.prefix(8)) (\(displays.count) left)")
+        guard changed else { return }
+        displayChanged(reason: "display disconnected", logAudio: true)
+    }
+
+    /// The display that holds the picture's place.
+    func holdsPicture(_ id: UUID) -> Bool { displays.selectedID == id }
+
+    private func displayChanged(reason: String, logAudio: Bool) {
+        let was = display != nil
+        display = displays.selected
+        if (display != nil) != was {
+            ScreenLog.log("sound", "a display is \(display != nil ? "connected to" : "gone from") this iPad (\(reason))")
+            connection?.send(.displayAttached(display != nil))
+        }
+        if logAudio { AudioRouteLog.logNow(reason, thenAfter: 1) }
+        let next = RelayLogic.target(displayPresent: display != nil)
+        guard next != target else {
+            // Same target: a new size of the display needs a new hello.
+            if display != nil { resendHelloIfNeeded(reason) }
+            return
+        }
+        ScreenLog.log("target", "\(target) -> \(next) (\(reason); display \(display?.text ?? "none"), link \(connection == nil ? "none" : "up"), screen \(screen))")
+        target = next
+        let hello = resendHelloIfNeeded("target changed")
+        // The picture goes to another layer. A new hello makes a new format and a key frame; without one, ask for the key frame.
+        if !hello, connection != nil, screen == .picture {
+            ScreenLog.log("keyframe", "needKeyframe sent: the picture moved to \(next)")
+            send(.needKeyframe)
+        }
+        relayStateChanged(why: reason)
+        notifyScreenChanged()
+    }
+
+    /// The trackpad mode starts or ends. It starts with the controls on show for a few seconds.
+    private func relayStateChanged(why: String) {
+        let now = relayActive
+        guard now != relayWas else { return }
+        relayWas = now
+        ScreenLog.log("relay", "trackpad mode \(now ? "on" : "off") (\(why)) pointerLock=\(input.lockHeld ? "held" : "not held")")
+        if now {
+            if contactDown {
+                ScreenLog.log("touch", "a finger was down when the trackpad started: touchCancel sent")
+                send(.touchCancel)
+                contactDown = false
+            }
+            padCounts = PadCounts()
+            if !settingsOpen {
+                controlsVisible = true
+                keepControls()
+            }
+        } else {
+            input.releasePad()
+        }
+        updateDim(why: "trackpad mode \(now ? "on" : "off")")
+    }
+
+    /// The layers of the picture and the cursor go to this view. The old view loses them.
+    func attachPicture(to host: UIView, name: String) {
+        guard video.layer.superlayer !== host.layer else { return }
+        let moved = video.layer.superlayer != nil
+        video.layer.removeFromSuperlayer()
+        cursor.layer.removeFromSuperlayer()
+        host.layer.addSublayer(video.layer)
+        host.layer.addSublayer(cursor.layer)
+        ScreenLog.log("view", "picture layers on \(name)\(moved ? " (moved)" : "")")
+        if moved { video.layerMoved() }
+    }
+
+    /// What the trackpad decided. The first few of each kind go to the log.
+    func trackpad(_ a: TrackpadGesture.Action) {
+        func few(_ n: inout Int, _ text: @autoclosure () -> String) {
+            n += 1
+            if n <= 3 { ScreenLog.log("trackpad", "\(text()) #\(n)") }
+        }
+        switch a {
+        case let .move(dx, dy):
+            few(&padCounts.move, "move dx=\(String(format: "%.1f", dx)) dy=\(String(format: "%.1f", dy))")
+            input.padMove(dx: dx, dy: dy)
+        case let .scroll(wheel, pan):
+            few(&padCounts.scroll, "scroll wheel=\(wheel) pan=\(pan)")
+            input.padScroll(wheel: wheel, pan: pan)
+        case let .button(mask, down):
+            if down, mask == TrackpadGesture.left { few(&padCounts.left, "left button down (tap or hold)") }
+            if down, mask == TrackpadGesture.right { few(&padCounts.right, "right button down (two-finger tap)") }
+            input.padButton(mask: mask, down: down)
+        case .reveal:
+            few(&padCounts.reveal, "four-finger tap")
+            toggleControls()
+        }
+    }
+
+    /// A touch on the window, for the dimming.
+    func noteTouch() { dimmer.touch() }
+
+    private func updateDim(why: String) {
+        dimmer.setEligible(relayActive && active && !settingsOpen && !padKeyboardOpen, why: why)
+    }
+
     // MARK: screen
 
     private func applyScreen() {
         UIApplication.shared.isIdleTimerDisabled = screen == .picture
         if screen == .picture { input.attach() } else { input.detach() }
         if screen != .picture, controlsVisible { controlsVisible = false }
+        relayStateChanged(why: "screen is \(screen)")
         notifyScreenChanged()
     }
 
@@ -776,7 +934,7 @@ extension ScreenModel {
     nonisolated static func text(_ s: ScreenSettings) -> String {
         "mouse=\(s.sendMouse) speed=\(s.pointerSpeed) scroll=\(s.scrollDirection.rawValue) swapAxes=\(s.swapScrollAxes) keyboard=\(s.sendKeyboard) "
             + "keyboardOn=\(s.keyboardWish == .pad ? "ipad" : "iphone") hideWithHardware=\(s.hideKeyboardWithHardware) bitrate=\(s.bitrateMbit) "
-            + "resolution=\(s.resolution.rawValue)% scale=\(s.guestScale.map { "\($0)" } ?? "auto") chroma422=\(s.chroma422) sound=\(s.soundOn) volume=\(s.volume)"
+            + "resolution=\(s.resolution.rawValue)% scale=\(s.guestScale.map { "\($0)" } ?? "auto") displayResolution=\(s.displayResolution.rawValue)% displayScale=\(s.displayGuestScale.map { "\($0)" } ?? "auto") chroma422=\(s.chroma422) sound=\(s.soundOn) volume=\(s.volume)"
     }
 
     /// An optional shows its value, or "auto" when empty.
@@ -807,7 +965,10 @@ extension ScreenModel {
     }
 
     /// The guest scale the panel shows: the owner's pick, else what automatic gives for this screen and resolution.
-    var effectiveGuestScale: Double { Double(settings.helloValues(area: pictureArea.size, screenScale: scale).scale) }
+    var effectiveGuestScale: Double { Double(currentHello().scale) }
+
+    /// The panel's "Showing on" value.
+    var targetText: String { RelayLogic.targetText(target, hello: display == nil ? nil : currentHello()) }
 
     func inputConfig() -> InputConfig {
         InputConfig(sendMouse: settings.sendMouse, sendKeyboard: settings.sendKeyboard, pointerSpeed: settings.pointerSpeed,
@@ -839,8 +1000,16 @@ extension ScreenModel {
 
     /// The owner picks a quality. It is kept, and sent after a short wait when linked.
     func setBitrate(mbit: Int) { if change(\.bitrateMbit, BitrateChoice.clamp(mbit), "bitrate target (Mbit/s)") { noteSend(.bitrate) } }
-    func setResolution(_ r: ResolutionChoice) { if change(\.resolution, r, "resolution (%)") { noteSend(.hello) } }
-    func setGuestScale(_ v: Double?) { if change(\.guestScale, v, "guest scale") { noteSend(.hello) } }
+    /// The choice goes to the target that shows the picture now. The other target keeps its own.
+    func setResolution(_ r: ResolutionChoice) {
+        let changed = target == .externalDisplay ? change(\.displayResolution, r, "display resolution (%)") : change(\.resolution, r, "resolution (%)")
+        if changed { noteSend(.hello) }
+    }
+
+    func setGuestScale(_ v: Double?) {
+        let changed = target == .externalDisplay ? change(\.displayGuestScale, v, "display guest scale") : change(\.guestScale, v, "guest scale")
+        if changed { noteSend(.hello) }
+    }
     func setChroma422(_ on: Bool) { if change(\.chroma422, on, "sharper colour") { noteSend(.chroma) } }
 
     /// "Play sound on": the guest makes this output its default. The panel shows the guest's own default once the phone reports it.
@@ -851,14 +1020,6 @@ extension ScreenModel {
         }
         ScreenLog.log("sound", "asked the guest to play on \(device.title)")
         connection?.send(.soundDefault(device: UInt8(device.rawValue)))
-    }
-
-    /// A display is connected to this iPad, or gone. The phone adds or drops the "iPad display" output.
-    func setDisplayConnected(_ on: Bool) {
-        guard displayConnected != on else { return }
-        displayConnected = on
-        ScreenLog.log("sound", "a display is \(on ? "connected to" : "gone from") this iPad")
-        connection?.send(.displayAttached(on))
     }
 
     func setSoundOn(_ on: Bool) {
@@ -950,7 +1111,10 @@ extension ScreenModel {
             ScreenLog.log("keyboard", "decision \(text) (\(why))")
         }
         let show = venue == .pad
-        if padKeyboardOpen != show { padKeyboardOpen = show }
+        if padKeyboardOpen != show {
+            padKeyboardOpen = show
+            updateDim(why: "keyboard \(show ? "open" : "closed")")
+        }
     }
 }
 

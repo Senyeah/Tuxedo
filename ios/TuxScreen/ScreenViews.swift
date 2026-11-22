@@ -14,7 +14,12 @@ struct RootView: View {
             ZStack {
                 switch model.screen {
                 case .waiting: WaitingView(model: model)
-                case .picture: PictureScreen(model: model, safe: geo.safeAreaInsets)
+                case .picture:
+                    if model.target == .externalDisplay {
+                        RelayScreen(model: model, safe: geo.safeAreaInsets)
+                    } else {
+                        PictureScreen(model: model, safe: geo.safeAreaInsets)
+                    }
                 }
             }
             .sheet(isPresented: Binding(get: { model.settingsOpen }, set: { if !$0 { model.closeSettings() } })) {
@@ -135,19 +140,7 @@ struct PictureScreen: View {
             }
             if model.controlsVisible && !model.settingsOpen {
                 // Only the buttons take touches: the rest of the picture still goes to the guest.
-                VStack {
-                    Spacer()
-                    HStack(spacing: 14) {
-                        Spacer()
-                        if model.settings.keyboardWish == .pad {
-                            ControlButton(symbol: model.padKeyboardOpen ? "keyboard.chevron.compact.down" : "keyboard", label: "Keyboard") { model.toggleKeyboard() }
-                        }
-                        ControlButton(symbol: "gearshape.fill", label: "Settings") { model.openSettings() }
-                    }
-                    .padding(.trailing, max(safe.trailing, 0) + 24)
-                    .padding(.bottom, max(safe.bottom, 0) + 24)
-                }
-                .transition(.opacity)
+                ControlButtons(model: model, safe: safe)
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.controlsVisible)
@@ -163,6 +156,54 @@ struct PictureScreen: View {
             .padding(.horizontal, 26).padding(.vertical, 14)
             .deskGlass(in: Capsule())
             .allowsHitTesting(false)
+    }
+}
+
+/// The cog and the keyboard button, at the bottom right.
+struct ControlButtons: View {
+    @ObservedObject var model: ScreenModel
+    let safe: EdgeInsets
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 14) {
+                Spacer()
+                if model.settings.keyboardWish == .pad {
+                    ControlButton(symbol: model.padKeyboardOpen ? "keyboard.chevron.compact.down" : "keyboard", label: "Keyboard") { model.toggleKeyboard() }
+                }
+                ControlButton(symbol: "gearshape.fill", label: "Settings") { model.openSettings() }
+            }
+            .padding(.trailing, max(safe.trailing, 0) + 24)
+            .padding(.bottom, max(safe.bottom, 0) + 24)
+        }
+        .transition(.opacity)
+    }
+}
+
+/// This iPad's screen while the picture is on a display: a trackpad, a short line, and the buttons for a few seconds.
+struct RelayScreen: View {
+    @ObservedObject var model: ScreenModel
+    let safe: EdgeInsets
+
+    var body: some View {
+        ZStack {
+            Color(TrackpadUIView.ground)
+            TrackpadRepresentable(model: model, settingsOpen: model.settingsOpen, sendsMouse: model.settings.sendMouse, keyboardOpen: model.padKeyboardOpen)
+            Text("The picture is on the display. Use this screen as a trackpad.")
+                .font(.system(size: 17))
+                .foregroundStyle(Desk.dim)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 40)
+                .allowsHitTesting(false)
+            if model.controlsVisible && !model.settingsOpen {
+                ControlButtons(model: model, safe: safe)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.controlsVisible)
+        .persistentSystemOverlays(.hidden)
+        .statusBarHidden(true)
+        .defersSystemGestures(on: .all)
     }
 }
 

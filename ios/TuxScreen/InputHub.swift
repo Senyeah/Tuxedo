@@ -46,6 +46,8 @@ final class InputHub {
     /// GameController's vertical scroll value, for learning iPadOS's direction. Also called while the mouse is not sent.
     var onVerticalScroll: ((Float) -> Void)?
     private var rawButtons: UInt8 = 0
+    /// The buttons that the on-screen trackpad holds (bit 0 left, 1 right). They join the mouse's own.
+    private var padButtons: UInt8 = 0
     private var mice: [GCMouse] = []
     private var moves = 0
     private var scrolls = 0
@@ -137,6 +139,7 @@ final class InputHub {
     func releaseAll() {
         releaseKeys()
         rawButtons = 0
+        padButtons = 0
         releaseMouse()
     }
 
@@ -259,7 +262,8 @@ final class InputHub {
     /// The guest has a USB mouse for this one: every move and button goes to it, with or without the pointer lock.
     private func buttonsChanged() {
         guard attached else { return }
-        for m in mouse.setButtons(config.mouseOn ? rawButtons : 0) { send(m) }
+        let mask = (config.mouseOn ? rawButtons : 0) | (config.paused ? 0 : padButtons)
+        for m in mouse.setButtons(mask) { send(m) }
         if lockHeld != lastLock {
             lastLock = lockHeld
             ScreenLog.log("mouse", "pointer lock \(lockHeld ? "held" : "not held") mice=\(mice.count) moves=\(moves)")
@@ -271,6 +275,35 @@ final class InputHub {
     private func tick() {
         for m in mouse.flush() { send(m) }
         if !mouse.hasPending { link?.isPaused = true }
+    }
+
+    // MARK: the on-screen trackpad
+
+    /// Moves in guest pixels, y down. The trackpad has applied the pointer speed already. It works with the mouse not sent:
+    /// with the picture on a display, it is the only way to point by touch.
+    func padMove(dx: Float, dy: Float) {
+        guard attached, !config.paused else { return }
+        mouse.move(dx: dx, dy: dy)
+        wake()
+    }
+
+    /// 1/120 steps, up and right positive.
+    func padScroll(wheel: Int, pan: Int) {
+        guard attached, !config.paused else { return }
+        mouse.scroll(wheel: wheel, pan: pan)
+        wake()
+    }
+
+    func padButton(mask: UInt8, down: Bool) {
+        if down { padButtons |= mask } else { padButtons &= ~mask }
+        buttonsChanged()
+    }
+
+    /// The trackpad's buttons go up, and with them what the trackpad holds.
+    func releasePad() {
+        guard padButtons != 0 else { return }
+        padButtons = 0
+        buttonsChanged()
     }
 
     /// The system pointer's place in the picture. Not sent: the mouse is relative.

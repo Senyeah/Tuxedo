@@ -713,6 +713,7 @@ test-display-routing: $(B)/test_display_targets $(B)/test_display_router $(B)/te
 	$(B)/test_external_screen_plan
 	$(B)/test_legacy_external_display
 	$(B)/test_scene_manifest ios/Tuxedo/Info.plist ios/Tuxedo/ExternalDisplaySceneDelegate.swift
+	$(B)/test_scene_manifest ios/TuxScreen/Info.plist ios/TuxScreen/ExternalDisplaySceneDelegate.swift
 .PHONY: test-display-routing
 
 # Host renderer smoke test: virglrenderer on ANGLE (Metal) with an IOSurface. Not part of make test.

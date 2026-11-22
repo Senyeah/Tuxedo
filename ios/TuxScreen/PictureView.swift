@@ -29,17 +29,14 @@ struct PictureRepresentable: UIViewRepresentable {
     static func dismantleUIView(_ view: PictureUIView, coordinator: ()) { view.surface.cancelAll() }
 }
 
-final class PictureUIView: UIView {
+final class PictureUIView: InputHostView {
     let surface: TouchSurface
-    private let model: ScreenModel
     private let hover = UIHoverGestureRecognizer()
     private let drag = UIPanGestureRecognizer()
     /// Sees the wheel and trackpad scrolls as iPadOS turns them, to learn its direction. It takes no finger.
     private let scrollPan = UIPanGestureRecognizer()
     private var pointerInteraction: UIPointerInteraction!
-    private let typer = KeyTypeView()
-    private var ignoringHide = 0
-    private var hideObserver: NSObjectProtocol?
+    private var changes: NSObjectProtocol?
 
     private var lastFrame: CGRect?
     private var lastPicture: CGRect?
@@ -67,30 +64,19 @@ final class PictureUIView: UIView {
         didSet { if settingsOpen, !oldValue { surface.cancelAll() } }
     }
 
-    var keyboardOpen = false {
-        didSet {
-            guard oldValue != keyboardOpen else { return }
-            if keyboardOpen {
-                typer.becomeFirstResponder()
-            } else if typer.isFirstResponder {
-                ignoringHide += 1
-                typer.resignFirstResponder()
-                becomeFirstResponder()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.ignoringHide -= 1 }
-            }
-        }
-    }
-
     @MainActor
-    init(model: ScreenModel) {
-        self.model = model
+    override init(model: ScreenModel) {
         surface = TouchSurface(sink: LinkTouchSink { [weak model] in model?.send($0) })
-        super.init(frame: .zero)
+        super.init(model: model)
         backgroundColor = .black
-        layer.addSublayer(model.video.layer)
-        layer.addSublayer(model.cursor.layer)
+        claimPicture()
+        changes = NotificationCenter.default.addObserver(forName: .tuxScreenChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.claimPicture() }
+        }
         addSubview(surface)
         surface.onReveal = { [weak model] in model?.toggleControls() }
+        surface.onContactDown = { [weak model] _, _, _ in MainActor.assumeIsolated { model?.contactDown = true } }
+        surface.onAllLifted = { [weak model] in MainActor.assumeIsolated { model?.contactDown = false } }
         surface.onTrace = { [weak model] t in MainActor.assumeIsolated { model?.touchTrace(t) } }
         surface.onCancelled = { [weak model] p, size in MainActor.assumeIsolated { model?.touchCancelled(at: p, in: size) } }
         pointerInteraction = UIPointerInteraction(delegate: self)
@@ -112,23 +98,27 @@ final class PictureUIView: UIView {
         scrollPan.delaysTouchesEnded = false
         scrollPan.addTarget(self, action: #selector(scrolled(_:)))
         addGestureRecognizer(scrollPan)
-        typer.onText = { [weak model] t in MainActor.assumeIsolated { model?.typeText(t) } }
-        typer.onDelete = { [weak model] in MainActor.assumeIsolated { model?.typeBackspace() } }
-        addSubview(typer)
     }
-
-
 
     required init?(coder: NSCoder) { fatalError("made in code") }
 
-    override var canBecomeFirstResponder: Bool { true }
+    deinit { if let changes { NotificationCenter.default.removeObserver(changes) } }
+
+    /// The picture is on this screen only while the target is the iPad's own.
+    @MainActor private func claimPicture() {
+        guard model.target == .padScreen else { return }
+        model.attachPicture(to: self, name: "iPad screen")
+        setNeedsLayout()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        model.video.layer.frame = pictureArea
-        CATransaction.commit()
+        if model.video.layer.superlayer === layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            model.video.layer.frame = pictureArea
+            CATransaction.commit()
+        }
         surface.frame = bounds
         surface.picture = videoRect
         refreshCursor()
@@ -142,6 +132,7 @@ final class PictureUIView: UIView {
 
     /// The cursor layer follows the picture, and shows only while the picture runs.
     func refreshCursor() {
+        guard model.video.layer.superlayer === layer else { return }
         let active = model.screen == .picture && model.phoneState == .running && videoSize.width > 0
         model.cursor.setPicture(active: active, scanout: videoSize, picture: videoRect, screenScale: window?.screen.scale ?? traitCollection.displayScale)
     }
@@ -169,27 +160,6 @@ final class PictureUIView: UIView {
     /// The picture inside the view, as the layer's aspect fit draws it.
     var videoRect: CGRect { TouchMapping.pictureRect(guest: videoSize, in: pictureArea) }
 
-    @MainActor
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if let window {
-            model.use(scene: window.windowScene)
-            becomeFirstResponder()
-            if hideObserver == nil {
-                hideObserver = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let self, self.ignoringHide == 0, self.keyboardOpen else { return }
-                        self.model.keyboardHidBySystem()
-                    }
-                }
-            }
-        } else {
-            resignFirstResponder()
-            if let hideObserver { NotificationCenter.default.removeObserver(hideObserver) }
-            hideObserver = nil
-        }
-    }
-
     /// A scroll step as iPadOS delivers it: the system's direction is in it. The model compares it with the raw wheel.
     @MainActor @objc private func scrolled(_ g: UIPanGestureRecognizer) {
         guard g.state == .began || g.state == .changed else { return }
@@ -202,48 +172,6 @@ final class PictureUIView: UIView {
         guard g.state == .began || g.state == .changed else { return }
         let p = TouchMapping.position(g.location(in: self), in: videoRect)
         model.input.pointerMoved(x: p.x, y: p.y)
-    }
-
-    // MARK: keys when no GCKeyboard is present
-
-    @MainActor
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var rest = Set<UIPress>()
-        for p in sorted(presses, down: true) {
-            guard let usage = p.key?.keyCode.rawValue else { rest.insert(p); continue }
-            model.input.press(usage: Int(usage), down: true)
-        }
-        if !rest.isEmpty { super.pressesBegan(rest, with: event) }
-    }
-
-    @MainActor
-    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        release(presses, event)
-    }
-
-    @MainActor
-    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        release(presses, event)
-    }
-
-    @MainActor
-    private func release(_ presses: Set<UIPress>, _ event: UIPressesEvent?) {
-        var rest = Set<UIPress>()
-        for p in sorted(presses, down: false) {
-            guard let usage = p.key?.keyCode.rawValue else { rest.insert(p); continue }
-            model.input.press(usage: Int(usage), down: false)
-        }
-        if !rest.isEmpty { super.pressesEnded(rest, with: event) }
-    }
-
-    /// A chord can come in one unordered set: modifiers go down first and up last.
-    private func sorted(_ presses: Set<UIPress>, down: Bool) -> [UIPress] {
-        presses.sorted { a, b in
-            let x = a.key?.keyCode.rawValue ?? 0, y = b.key?.keyCode.rawValue ?? 0
-            let ax = (0xE0...0xE7).contains(x), bx = (0xE0...0xE7).contains(y)
-            if ax != bx { return down ? ax : !ax }
-            return x < y
-        }
     }
 }
 

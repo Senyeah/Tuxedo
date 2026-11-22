@@ -23,7 +23,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let model = AppDelegate.model
         model.use(scene: windowScene)
         Self.pinSize(windowScene, to: windowScene.screen.bounds.size)
-        let window = UIWindow(windowScene: windowScene)
+        let window = ScreenWindow(windowScene: windowScene)
         window.rootViewController = ScreenHostingController(model: model)
         window.makeKeyAndVisible()
         self.window = window
@@ -56,6 +56,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard UserDefaults.standard.object(forKey: "screen.pinWindow") == nil || UserDefaults.standard.bool(forKey: "screen.pinWindow") else { return }
         scene.sizeRestrictions?.minimumSize = size
         ScreenLog.log("window", "minimum size asked: \(Int(size.width))x\(Int(size.height)) restrictions=\(scene.sizeRestrictions == nil ? "nil (not honoured here)" : "set")")
+    }
+}
+
+/// Every touch on the iPad's window wakes the screen from its dimming, whichever view takes it.
+final class ScreenWindow: UIWindow {
+    override func sendEvent(_ event: UIEvent) {
+        if event.type == .touches { MainActor.assumeIsolated { AppDelegate.model.noteTouch() } }
+        super.sendEvent(event)
     }
 }
 
