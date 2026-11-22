@@ -7,7 +7,8 @@ struct InstallView: View {
     var start: (VirtualMachine) -> Void = { _ in }
     @ObservedObject private var linux = LinuxInstaller.shared
     @ObservedObject private var jit = JITCoordinator.shared
-    @State private var jitReady = JITBootstrap.ready
+    @ObservedObject private var readiness = Readiness.shared
+    private var jitReady: Bool { readiness.isLive }
     @State private var offeredFor: UUID? // the machine the setup prompt came up for, once
     @State private var promptShown = false
 
@@ -27,12 +28,6 @@ struct InstallView: View {
             .onAppear { offerSetup(linux.phase) }
             .sensoryFeedback(.impact(weight: .light), trigger: promptShown) { _, shown in shown }
             .navigationTitle(linux.busy ? "Installing" : "Install Linux")
-            .task {
-                while !Task.isCancelled { // the region may be claimed after a hand-off to StikDebug
-                    jitReady = JITBootstrap.ready
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                }
-            }
         }
     }
 }

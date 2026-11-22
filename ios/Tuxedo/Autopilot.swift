@@ -80,8 +80,8 @@ enum Autopilot {
         let arg = parts.count > 1 ? parts[1] : ""
         switch parts[0] {
         case "start":
-            for _ in 0..<240 where !JITBootstrap.ready { try? await Task.sleep(nanoseconds: 500_000_000) }
-            guard JITBootstrap.ready else { TuxLog.log("autopilot", "JIT is not on; not starting a machine"); return }
+            for _ in 0..<240 where !Readiness.shared.isLive { try? await Task.sleep(nanoseconds: 500_000_000) }
+            guard Readiness.shared.isLive else { TuxLog.log("autopilot", "JIT is not on; not starting a machine"); return }
             let all: [VirtualMachine] = Machines.shared.all
             var machine: VirtualMachine?
             if arg.isEmpty {

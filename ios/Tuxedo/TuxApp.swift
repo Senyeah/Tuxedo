@@ -16,6 +16,7 @@ struct TuxApp: App {
         EngineTuning.apply()
         TuxLog.logFootprint("app-launch")
         JITBootstrap.noteLaunchState()
+        Readiness.shared.start()
         TuxLog.log("app", "increased memory limit: \(Entitlements.increasedMemory ? "yes" : "no"); extended addressing: \(Entitlements.extendedAddressing ? "yes" : "no"); limit \(Entitlements.memoryLimitAtLaunch >> 20) MB")
         // Without the guard, a brk no debugger answers kills the app instead of failing.
         JITBootstrap.installTrapGuard()
@@ -78,28 +79,13 @@ struct RootView: View {
             }
         }
         .task(id: scenePhase) {
+            // Readiness follows the app out to LocalDevVPN and back. It also watches for a debugger (StikDebug can launch
+            // Tuxedo before it attaches) and claims the region off the main thread.
+            Readiness.shared.scenePhase(scenePhase)
             guard scenePhase == .active else { return }
             machines.collectImports()
             jit.enableAtLaunchIfAsked()
-            // StikDebug can launch Tuxedo before it attaches. A task also runs
-            // on the first appearance, when there may be no phase change.
-            for _ in 0..<100 {
-                guard !Task.isCancelled else { return }
-                if JITBootstrap.prewarmed || JITBootstrap.isLive {
-                    jit.objectWillChange.send()
-                    return
-                }
-                if JITBootstrap.debuggedFlag || JITBootstrap.canGrantOwnJIT {
-                    JITBootstrap.prewarm()
-                    // Readiness lives outside the observable coordinator.
-                    jit.objectWillChange.send()
-                    return
-                }
-                do { try await Task.sleep(nanoseconds: 100_000_000) }
-                catch { return } // going into the background cancels this wait
-            }
         }
-        .onChange(of: jit.attachGeneration) { _ in JITBootstrap.prewarm() } // the built-in helper attached
         .task { // testing only: TUX_AUTOPILOT
             await Autopilot.run { machine in
                 // A session still on screen (its machine stopped) is closed first: the same value again would start nothing.

@@ -85,7 +85,7 @@ struct JITSetupFlow: View {
                         : "Enable JIT through the StikDebug app.",
                     done: jit.method == .stikDebug) { path.append(.stikDebug) }
                 way("Use TrollStore", symbol: "sparkles",
-                    detail: JITBootstrap.isTrollStoreInstalled ? "TrollStore is installed."
+                    detail: Readiness.shared.trollStoreInstalled ? "TrollStore is installed."
                         : "For a Tuxedo installed through TrollStore.",
                     done: jit.method == .trollStore) { path.append(.trollStore) }
                 way("Use a jailbreak", symbol: "lock.open",
@@ -374,7 +374,7 @@ struct JITSetupFlow: View {
                        + "attaches to it for a moment and lets go, which leaves it allowed to run code it wrote.")
             }
             .padding(16).tuxCard()
-            if !JITBootstrap.isTrollStoreInstalled {
+            if !Readiness.shared.trollStoreInstalled {
                 Label("TrollStore was not found on this \(device). It installs on iOS 14.0 to 17.0.", systemImage: "info.circle")
                     .font(.system(size: 13)).foregroundStyle(Theme.textDim)
                     .fixedSize(horizontal: false, vertical: true)

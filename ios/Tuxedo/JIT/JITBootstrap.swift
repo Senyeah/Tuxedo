@@ -80,8 +80,11 @@ enum JITBootstrap {
     /// recovering from that in-process -- without a debugger there is no
     /// executable memory at all, and asking again later is precisely what does
     /// not work. So claim it first and hold it.
+    ///
+    /// Blocks (the claim takes seconds). Only Readiness's worker queue calls it; never the main thread.
     @discardableResult
     static func prewarm() -> Bool {
+        assert(!Thread.isMainThread, "JITBootstrap.prewarm blocks; run it off the main thread")
         if prewarmed { return true }
         #if targetEnvironment(simulator)
         // The simulator runs the app as a macOS process: no debugger, no TXM; the region is made in-process.
@@ -183,20 +186,30 @@ enum JITBootstrap {
     /// The one try at making the region without a debugger has been made (it is not repeated: the answer will not change).
     nonisolated(unsafe) static private var selfGrantTried = false
 
-    /// Whether Tuxedo has JIT now: a debugger marked it, or the region is already held. Before iOS 26 this tries, once, to make
-    /// the region itself, which is all TrollStore and jailbroken devices need. Cheap after the first call, and logs nothing.
+    /// Whether Tuxedo has JIT now: a debugger marked it, or the region is already held. Reads only (one csops call, one atomic):
+    /// it claims nothing. `claimRegion()` does the claiming.
     static var ready: Bool {
         if prewarmed || isLive { return true }
         #if targetEnvironment(simulator)
-        return !selfGrantTried && prewarm()
+        return false
         #else
         // On a TXM device the debugger must also answer the brk that claims the region. CS_DEBUGGED alone is what opening
         // Tuxedo from StikDebug's app list gives (no Tuxedo script) or LiveContainer, and an install then stops at
         // "Tuxedo has no JIT region" (#23).
-        if debuggedFlag { return !deviceEnforcesTXM }
-        guard canGrantOwnJIT, !selfGrantTried else { return false }
-        return prewarm()
+        return debuggedFlag && !deviceEnforcesTXM
         #endif
+    }
+
+    /// Takes the region when a debugger is attached or the device can make it itself, then reports `ready`.
+    /// Blocks: off the main thread only.
+    static func claimRegion() -> Bool {
+        assert(!Thread.isMainThread, "JITBootstrap.claimRegion blocks; run it off the main thread")
+        if prewarmed || isLive { return true }
+        #if !targetEnvironment(simulator)
+        guard debuggedFlag || canGrantOwnJIT else { return ready }
+        #endif
+        _ = prewarm()
+        return ready
     }
 
     /// True once this process has told StikDebug to let go.
@@ -214,9 +227,13 @@ enum JITBootstrap {
         guard detached, !keepDebuggerAttached, helperMayBeAttached, lingeringTries < 3, isTraced else { return }
         lingeringTries += 1
         TuxLog.log("jit", "a debugger is still attached after the JIT region was held (a second helper?); detaching it")
-        tux_ios_jit_detach()
-        TuxLog.log("jit", isTraced ? "still traced after the detach request" : "debugger detached")
+        // The detach is a brk that waits for the debugger's answer: never on the caller's (main) thread.
+        detachQueue.async {
+            tux_ios_jit_detach()
+            TuxLog.log("jit", isTraced ? "still traced after the detach request" : "debugger detached")
+        }
     }
+    private static let detachQueue = DispatchQueue(label: "nz.jackgreenhill.tuxedo.jit-detach", qos: .utility)
 
     /// Whether a debugger traces this process right now (P_TRACED; CS_DEBUGGED stays set after a detach).
     static var isTraced: Bool {
@@ -251,7 +268,12 @@ enum JITBootstrap {
     /// which segfaulted inside qemu_init() with a perfectly healthy 4 GB of
     /// headroom. The crash looked like memory pressure and was nothing of the
     /// kind.
-    nonisolated(unsafe) static var lastFailure: String?
+    static var lastFailure: String? {
+        get { failureLock.lock(); defer { failureLock.unlock() }; return failureText }
+        set { failureLock.lock(); failureText = newValue; failureLock.unlock() }
+    }
+    private static let failureLock = NSLock()
+    nonisolated(unsafe) private static var failureText: String?
 
     /// Whether a plain MAP_JIT mapping executes in this process.
     ///
@@ -262,6 +284,7 @@ enum JITBootstrap {
     /// directly.
     static var mapJITWorks: Bool {
         if let known = mapJITResult { return known }
+        assert(!Thread.isMainThread, "the MAP_JIT probe blocks; run it off the main thread")
         let result: Bool
         if deviceEnforcesTXM {
             TuxLog.log("jit", "TXM device: MAP_JIT cannot execute here, not probing")
@@ -315,9 +338,14 @@ enum JITBootstrap {
         return rc == 0 ? flags : nil
     }
 
+    /// `canOpenURL` is main-thread API. Off the main thread (the region claim reads this) the last answer from the main thread counts.
     static var isStikDebugInstalled: Bool {
-        URL(string: "stikjit://").map(UIApplication.shared.canOpenURL) ?? false
+        guard Thread.isMainThread else { return stikDebugSeen }
+        let installed = URL(string: "stikjit://").map(UIApplication.shared.canOpenURL) ?? false
+        stikDebugSeen = installed
+        return installed
     }
+    nonisolated(unsafe) private static var stikDebugSeen = false
 
     /// Whether TrollStore is on this device. It answers enable-jit on the `apple-magnifier` scheme, but that scheme is also the
     /// Magnifier app's, on every iPhone, so whether it opens says nothing. A Tuxedo TrollStore installed knows from its marker file;
@@ -325,6 +353,7 @@ enum JITBootstrap {
     /// it does not (7) when it does not. TrollStore installs on iOS 14.0 to 17.0 only.
     static let isTrollStoreInstalled: Bool = {
         if isInstalledWithTrollStore { return true }
+        assert(!Thread.isMainThread, "the SpringBoard probe blocks; first read it off the main thread (Readiness does)")
         if #available(iOS 17.0.1, *) { return false }
         typealias Launch = @convention(c) (NSString, NSURL?, NSDictionary?, NSDictionary?, Bool) -> Int32
         guard let lib = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW),
@@ -378,13 +407,14 @@ enum JITBootstrap {
     /// This backgrounds Tuxedo — iOS switches to StikDebug, which attaches over the
     /// debugserver protocol, runs the script, and relaunches us. Everything after
     /// this point happens in a *new* foreground pass of the app.
+    /// `installed` is the answer Readiness got off the main thread: reading `isTrollStoreInstalled` here would block.
     @MainActor
-    static func requestTrollStoreAttach() -> Bool {
+    static func requestTrollStoreAttach(installed: Bool) -> Bool {
         TuxLog.log("jit", "requestTrollStoreAttach() -- handing off to TrollStore")
         guard let bundleID = Bundle.main.bundleIdentifier else { return false }
         
         let url = "apple-magnifier://enable-jit?bundle-id=\(bundleID)"
-        guard isTrollStoreInstalled, let launchURL = URL(string: url) else {
+        guard installed, let launchURL = URL(string: url) else {
             TuxLog.log("jit", "FAIL: TrollStore is not installed")
             return false
         }

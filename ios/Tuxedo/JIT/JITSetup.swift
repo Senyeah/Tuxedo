@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import Combine
 import Foundation
 import Network
 import SwiftUI
@@ -76,6 +77,8 @@ enum JITPairingFileStore {
     }
 }
 
+/// The walkthrough's and Settings' view of the readiness model (Readiness.swift): it keeps their published values
+/// and their texts, and starts every connect through the model. Nothing here blocks or polls.
 @MainActor
 final class JITCoordinator: ObservableObject {
     static let shared = JITCoordinator()
@@ -91,41 +94,46 @@ final class JITCoordinator: ObservableObject {
     @Published private(set) var status: String?
     @Published private(set) var error: String?
     @Published private(set) var txmPresent: Bool?
-    /// The setup check passed for the current pairing file.
+    /// The setup check passed for the current pairing file (saved: `tux.jit.checked`).
     @Published private(set) var prepared = false
     @Published private(set) var pairingSource = JITPairingFileStore.source
-    /// Bumped each time the built-in helper attaches. Tuxedo stays in the
-    /// foreground for that, so nothing else tells ContentView to claim the region.
+    /// Bumped each time the launch gets JIT, by the built-in helper or another way. Tuxedo stays in the foreground
+    /// for that, so nothing else tells a view the region is held.
     @Published private(set) var attachGeneration = 0
 
     var hasPairing: Bool { pairingSource != nil }
 
-    /// The network path right now. The helper reaches this device through LocalDevVPN, but iOS may send that
-    /// connection over cellular instead; knowing which network is in use decides the advice and the retries.
-    private let pathMonitor = NWPathMonitor()
+    var networkSituation: NetworkSituation { Readiness.shared.networkSituation }
 
-    var networkSituation: NetworkSituation {
-        let path = pathMonitor.currentPath
-        return NetworkSituation(NetworkPathSnapshot(
-            isSatisfied: path.status == .satisfied,
-            usesWiFi: path.usesInterfaceType(.wifi),
-            usesCellular: path.usesInterfaceType(.cellular),
-            usesWired: path.usesInterfaceType(.wiredEthernet)))
-    }
+    private var mirrored = ReadinessMachine()
+    private var bag = Set<AnyCancellable>()
 
     private init() {
         method = UserDefaults.standard.string(forKey: "tux.jitMethod")
             .flatMap(JITMethod.init(rawValue:)) ?? .automatic
-        pathMonitor.start(queue: DispatchQueue(label: "nz.jackgreenhill.tuxedo.jit-path", qos: .utility))
+        Readiness.shared.$machine.sink { [weak self] machine in
+            MainActor.assumeIsolated { self?.mirror(machine) }
+        }.store(in: &bag)
+        Readiness.shared.$txmPresent.sink { [weak self] value in
+            MainActor.assumeIsolated { self?.txmPresent = value }
+        }.store(in: &bag)
+    }
+
+    /// The method that applies, from what is installed. Pure: the caller passes what it knows, so no view body
+    /// reads SpringBoard (the TrollStore probe blocks).
+    static func resolve(method: JITMethod, trollStore: Bool, jailbroken: Bool, paired: Bool,
+                        helperAvailable: Bool, stikDebug: Bool) -> JITMethod {
+        guard method == .automatic else { return method }
+        if trollStore { return .trollStore }
+        if jailbroken { return .jailbreak }
+        if paired && helperAvailable { return .builtIn }
+        if stikDebug { return .stikDebug }
+        return .builtIn
     }
 
     var resolvedMethod: JITMethod {
-        guard method == .automatic else { return method }
-        if JITBootstrap.isTrollStoreInstalled { return .trollStore }
-        if JITBootstrap.isJailbroken { return .jailbreak }
-        if hasPairing && TuxBuiltInJIT.isAvailable { return .builtIn }
-        if JITBootstrap.isStikDebugInstalled { return .stikDebug }
-        return .builtIn
+        Self.resolve(method: method, trollStore: Readiness.shared.trollStoreInstalled, jailbroken: JITBootstrap.isJailbroken,
+                     paired: hasPairing, helperAvailable: TuxBuiltInJIT.isAvailable, stikDebug: JITBootstrap.isStikDebugInstalled)
     }
 
     var automaticDescription: String {
@@ -145,8 +153,6 @@ final class JITCoordinator: ObservableObject {
 
     private func log(_ line: String) { TuxLog.log("jit", line) }
 
-    /// Get a debugger attached with whichever method applies, or open the setup
-    /// walkthrough when that method is not set up yet.
     /// "Turn on JIT at launch": when Tuxedo opens without JIT, ask the built-in StikJIT for it straight away, once per launch.
     /// Only when StikJIT can do it unattended -- it is available here and already paired -- so opening Tuxedo never lands in
     /// the setup walkthrough by surprise.
@@ -158,48 +164,33 @@ final class JITCoordinator: ObservableObject {
     static let trollStoreAutoKey = "tux.jit.trollStoreAuto"
     static var trollStoreAuto: Bool { UserDefaults.standard.object(forKey: trollStoreAutoKey) as? Bool ?? true }
 
-    /// JIT at launch opened LocalDevVPN to connect it; the next return to the foreground goes on with the built-in helper.
-    private var awaitingVPN = false
-
+    /// Starts JIT at launch when asked. The model opens LocalDevVPN to connect it and goes on at the return to the foreground.
     func enableAtLaunchIfAsked() {
-        if awaitingVPN {
-            awaitingVPN = false
-            guard !JITBootstrap.ready else { return }
-            log("back from LocalDevVPN (\(LocalDevVPN.isConnected ? "connected" : "not connected")): turning JIT on with built-in StikJIT")
-            method = .builtIn
-            enable()
-            return
-        }
-        if !autoTried, JITBootstrap.isInstalledWithTrollStore, Self.trollStoreAuto {
+        guard !autoTried else { return }
+        if JITBootstrap.isInstalledWithTrollStore, Self.trollStoreAuto {
             autoTried = true
-            guard !JITBootstrap.ready else { return }
+            guard !Readiness.shared.isLive else { return }
             log("installed by TrollStore: asking it for JIT at launch")
             method = .trollStore
-            enable()
+            connect(.trollStore, connectVPN: false)
             return
         }
-        guard !autoTried, UserDefaults.standard.bool(forKey: Self.autoEnableKey) else { return }
+        guard UserDefaults.standard.bool(forKey: Self.autoEnableKey) else { return }
         autoTried = true
-        guard !JITBootstrap.ready else { return }
+        guard !Readiness.shared.isLive else { return }
         guard TuxBuiltInJIT.isAvailable, hasPairing else {
             log("JIT at launch is on, but built-in StikJIT is not available or not paired; skipped")
             return
         }
-        // The helper reaches this device through LocalDevVPN. When it is not connected, connect it first: LocalDevVPN
-        // connects and comes back (tux://), and the return to the foreground goes on above.
-        if LocalDevVPN.isInstalled, !LocalDevVPN.isConnected {
-            log("JIT at launch: LocalDevVPN is not connected; opening it to connect")
-            awaitingVPN = true
-            LocalDevVPN.open()
-            return
-        }
         log("turning JIT on at launch with built-in StikJIT")
         method = .builtIn
-        enable()
+        connect(.builtIn, connectVPN: true)
     }
 
+    /// Get a debugger attached with whichever method applies, or open the setup
+    /// walkthrough when that method is not set up yet.
     func enable() {
-        guard !JITBootstrap.ready else { return }
+        guard !Readiness.shared.isLive else { return }
         // Turn On JIT while JIT is already being turned on (at launch, by itself) started a second helper, which attached
         // once the first let go and then stayed: with a debugger on, every trap stops Tuxedo until it answers, and the
         // phone ran process spawns 2x and a shell loop 1.5x slower (2026-11-09).
@@ -207,91 +198,31 @@ final class JITCoordinator: ObservableObject {
             log("Turn On JIT: JIT is being turned on already; nothing more to do")
             return
         }
-        error = nil
-        connectionProblem = nil
-        advice = nil
         switch resolvedMethod {
         case .automatic:
             assertionFailure("Automatic must resolve to a concrete JIT method")
         case .stikDebug:
-            // requestAttach() calls open() on stikjit:// and cannot report failure
-            // synchronously: an unclaimed scheme fails open() silently. Wait for
-            // CS_DEBUGGED so a missing StikDebug still ends in a clear message.
-            if JITBootstrap.requestAttach() {
-                awaitStikDebug()
-            } else if JITBootstrap.requestTrollStoreAttach() {
-                awaitTrollStore()
-            } else {
-                error = "StikDebug is not installed. Install it, or set up Built-in StikJIT."
-                showSetup = true
-            }
+            connect(.stikDebug, connectVPN: false)
         case .trollStore:
-            if JITBootstrap.requestTrollStoreAttach() {
-                awaitTrollStore()
-            } else {
-                error = "TrollStore could not be opened. Install Tuxedo through TrollStore, or choose another method."
-                showSetup = true
-            }
+            connect(.trollStore, connectVPN: false)
         case .jailbreak:
-            // Nothing to ask: a jailbreak marks an app as debugged as it opens, if it has been told to. Say what to turn on.
-            error = "Turn on Allow JIT in Apps in Dopamine's settings, then open Tuxedo again."
-            showSetup = true
+            connect(.jailbreak, connectVPN: false)
         case .builtIn:
             guard TuxBuiltInJIT.isAvailable, hasPairing else {
                 log("built-in JIT is not set up; opening the walkthrough")
+                error = nil
                 showSetup = true
                 return
             }
-            enableBuiltIn()
+            connect(.builtIn, connectVPN: false)
         }
     }
 
-    /// After TrollStore is asked: it opens Tuxedo again and attaches to it for a moment, which marks the process as debugged. Watch for
-    /// that, so the Games tab and the Library notice without waiting for another trip to the foreground, and say what to check if
-    /// it never comes -- TrollStore only answers enable-jit once its URL Scheme setting is on.
-    private func awaitTrollStore() {
-        busy = true
-        status = "Waiting for TrollStore to enable JIT…"
-        log("waiting for TrollStore's attach")
-        _ = Self.waitForDebugger(timeout: 60) { [weak self] attached in
-            guard let self else { return }
-            busy = false
-            if attached {
-                status = "JIT is on."
-                error = nil
-                attachGeneration += 1
-                log("TrollStore enabled JIT")
-            } else {
-                status = nil
-                error = "TrollStore did not enable JIT. In TrollStore's Settings turn on URL Scheme, and make sure Tuxedo was "
-                      + "installed through TrollStore (or is signed with get-task-allow)."
-                log("TrollStore did not enable JIT within a minute")
-                showSetup = true
-            }
-        }
-    }
-
-    /// After StikDebug is asked to attach: open() cannot say whether it found StikDebug,
-    /// so watch CS_DEBUGGED the same way awaitTrollStore does.
-    private func awaitStikDebug() {
-        busy = true
-        status = "Waiting for StikDebug to attach…"
-        log("waiting for StikDebug's attach")
-        _ = Self.waitForDebugger(timeout: 60) { [weak self] attached in
-            guard let self else { return }
-            busy = false
-            if attached {
-                status = "JIT is on."
-                error = nil
-                attachGeneration += 1
-                log("StikDebug attached")
-            } else {
-                status = nil
-                error = "StikDebug did not attach within a minute. Make sure it's installed and try again."
-                log("StikDebug did not attach within a minute")
-                showSetup = true
-            }
-        }
+    private func connect(_ method: ConnectMethod, connectVPN: Bool) {
+        error = nil
+        connectionProblem = nil
+        advice = nil
+        Readiness.shared.connect(ConnectOptions(origin: .walkthrough, connectVPN: connectVPN, method: method))
     }
 
     func importPairingFile(_ source: URL) {
@@ -300,7 +231,7 @@ final class JITCoordinator: ObservableObject {
             OnDevicePairing.shared.cancel()
             refreshPairingStatus()
             method = .builtIn
-            prepared = false
+            Readiness.shared.pairingStored()
             status = "Pairing file imported."
             error = nil
             log("pairing file imported")
@@ -314,185 +245,140 @@ final class JITCoordinator: ObservableObject {
         try JITPairingFileStore.store(data, source: .onDevice)
         refreshPairingStatus()
         method = .builtIn
-        prepared = false
+        Readiness.shared.pairingStored()
         status = "Paired on this device."
         error = nil
     }
 
-    /// Check LocalDevVPN and the Developer Disk Image, mounting it when needed. `attempt` counts tries; see JITRetryPolicy.
-    func prepareBuiltIn(attempt: Int = 1) {
-        guard let pairing = builtInPairing() else { return }
-        busy = true
+    /// Check LocalDevVPN and the Developer Disk Image, mounting it when needed. The model retries on cellular; see JITRetryPolicy.
+    func prepareBuiltIn() {
+        guard checkBuiltInReady() else { return }
         error = nil
         connectionProblem = nil
         advice = nil
-        if attempt == 1 { status = "Checking LocalDevVPN and the Developer Disk Image…" }
-        RemotePairingPortDiscovery.resolve { port in
-            TuxBuiltInJIT.send(.prepare(pairingData: pairing, rsdPort: port)) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success(let response):
-                    log("setup check \(response.success ? "passed" : "failed"): \(response.message)")
-                    if !response.success,
-                       retryIfAdvised(helperMessage: response.message, attempt: attempt, retry: { [weak self] in self?.prepareBuiltIn(attempt: $0) }) {
-                        return
-                    }
-                    busy = false
-                    txmPresent = response.txmPresent
-                    prepared = response.success
-                    status = response.success ? response.message : nil
-                    error = response.success ? nil : helperFailure(response.message)
-                case .failure(let failure):
-                    busy = false
-                    prepared = false
-                    status = nil
-                    error = failure.localizedDescription
-                }
-            }
-        }
+        Readiness.shared.runCheck(connectVPN: false)
     }
 
-    func enableBuiltIn(attempt: Int = 1) {
-        guard let pairing = builtInPairing() else { return }
-        guard let script = JITBootstrap.scriptBase64 else {
-            error = "Tuxedo's JIT script is missing from this installation. Reinstall Tuxedo."
-            return
-        }
-
-        busy = true
-        JITBootstrap.helperMayBeAttached = true
-        error = nil
-        connectionProblem = nil
-        advice = nil
-        if attempt == 1 { status = "Starting Tuxedo's JIT helper…" }
-        log("enabling JIT with the built-in helper" + (attempt > 1 ? " (attempt \(attempt))" : ""))
-        var readiness: Timer?
-        var finished = false
-        let finish: (String?) -> Void = { [weak self] failure in
-            guard let self, !finished else { return }
-            finished = true
-            readiness?.invalidate()
-            busy = false
-            if let failure {
-                status = nil
-                error = failure
-                log("built-in JIT failed: \(failure)")
-                showSetup = true
-            } else {
-                status = "JIT is on."
-                error = nil
-                attachGeneration += 1
-                log("built-in helper attached")
-            }
-        }
-
-        // No lookup first: it took 3 s to fail on an iPhone, and the helper finds the port itself when none is given.
-        do {
-            let port = RemotePairingPortDiscovery.known
-            TuxBuiltInJIT.send(
-                .enable(targetPID: getpid(), pairingData: pairing, scriptBase64: script, rsdPort: port),
-                started: { [weak self] in
-                    if attempt == 1 { self?.status = "Waiting for the helper to attach…" }
-                    readiness = Self.waitForDebugger { attached in
-                        finish(attached ? nil : "The helper did not attach within 90 seconds. "
-                                              + "Check that LocalDevVPN is connected, then try again.")
-                    }
-                },
-                completion: { [weak self] result in
-                    // The helper replies once Tuxedo detaches, or when attaching failed.
-                    switch result {
-                    case .success(let response):
-                        self?.txmPresent = response.txmPresent
-                        TuxLog.log("jit", "helper: \(response.message)")
-                        if !response.success {
-                            guard let self else { return }
-                            // Not finish(): a retry keeps the screen busy and the next attempt starts its own watch.
-                            if !finished,
-                               retryIfAdvised(helperMessage: response.message, attempt: attempt,
-                                              retry: { [weak self] in self?.enableBuiltIn(attempt: $0) }) {
-                                finished = true
-                                readiness?.invalidate()
-                                return
-                            }
-                            finish(helperFailure(response.message))
-                        }
-                    case .failure(let failure):
-                        finish(failure.localizedDescription)
-                    }
-                })
-        }
+    func enableBuiltIn() {
+        guard checkBuiltInReady() else { return }
+        connect(.builtIn, connectVPN: false)   // a missing script is reported by the model, after its off-main read
     }
 
     func resetDDI() {
-        busy = true
         error = nil
-        status = "Resetting the Developer Disk Image cache…"
-        TuxBuiltInJIT.send(.resetDDI) { [weak self] result in
-            guard let self else { return }
-            busy = false
-            prepared = false
-            switch result {
-            case .success(let response):
-                status = response.success ? response.message : nil
-                error = response.success ? nil : response.message
-            case .failure(let failure):
-                status = nil
-                error = failure.localizedDescription
-            }
-        }
+        Readiness.shared.resetSupport()
     }
 
-    private func builtInPairing() -> Data? {
+    private func checkBuiltInReady() -> Bool {
         if let reason = TuxBuiltInJIT.unavailableReason {
             error = reason
-            return nil
+            return false
         }
-        guard let pairing = try? JITPairingFileStore.data() else {
+        guard hasPairing else {
             error = "Pair this device or import its pairing file first."
-            return nil
-        }
-        return pairing
-    }
-
-    /// The helper's failure as shown: a connection problem gets its plain
-    /// explanation for the network in use (the helper's own message is already in the log).
-    private func helperFailure(_ message: String) -> String {
-        connectionProblem = JITConnectionProblem(helperMessage: message)
-        advice = JITNetworkAdvice.advice(forHelperMessage: message, situation: networkSituation)
-        return advice?.message ?? message
-    }
-
-    /// When the policy says the failure is worth another try, say so, wait, and call `retry` with the next attempt number.
-    /// Returns false when it gives up, and the caller shows the advice instead.
-    private func retryIfAdvised(helperMessage: String, attempt: Int, retry: @escaping (Int) -> Void) -> Bool {
-        guard let problem = JITConnectionProblem(helperMessage: helperMessage),
-              case .retry(let wait) = JITRetryPolicy.decision(situation: networkSituation, problem: problem, attempt: attempt)
-        else { return false }
-        status = JITRetryPolicy.statusText(nextAttempt: attempt + 1)
-        log("helper could not connect (attempt \(attempt)); retrying in \(Int(wait))s")
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-            guard self != nil else { return }
-            retry(attempt + 1)
+            return false
         }
         return true
     }
 
-    /// Polls CS_DEBUGGED until it is set or `timeout` passes.
-    private static func waitForDebugger(timeout: TimeInterval = 90,
-                                        completion: @escaping (Bool) -> Void) -> Timer {
-        let deadline = Date().addingTimeInterval(timeout)
-        let timer = Timer(timeInterval: 0.5, repeats: true) { timer in
-            if JITBootstrap.debuggedFlag {
-                timer.invalidate()
-                completion(true)
-            } else if Date() >= deadline {
-                timer.invalidate()
-                completion(false)
+    // MARK: Mirror of the model
+
+    /// Copies the model's state into the values the walkthrough reads, with the texts it always showed.
+    private func mirror(_ m: ReadinessMachine) {
+        let old = mirrored
+        mirrored = m
+        prepared = m.facts.checked
+        let nowBusy = m.connect.isActive || m.checkBusy || Readiness.shared.starting
+        if busy != nowBusy { busy = nowBusy }
+        guard m.connect != old.connect || m.check != old.check else { return }
+
+        switch m.connect {
+        case .idle, .cancelled:
+            break
+        case .checking, .connectingVPN, .startingHelper, .waitingHelper, .waitingExternal, .retrying, .preparing, .claimingRegion:
+            status = connectStatus(m)
+            error = nil
+            connectionProblem = nil
+            advice = nil
+        case .ready:
+            if old.connect != .ready && old.connect != .idle {
+                status = "JIT is on."
+                error = nil
+                attachGeneration += 1
+                log("JIT is on")
+            }
+        case .failed(let failure):
+            guard old.connect != m.connect else { break }
+            status = nil
+            error = text(for: failure)
+            log("JIT failed: \(error ?? "no text")")
+            if m.options.origin == .walkthrough { showSetup = true }
+        }
+
+        switch m.check {
+        case .preparing, .connecting:
+            status = "Checking LocalDevVPN and the Developer Disk Image…"
+            error = nil
+            connectionProblem = nil
+            advice = nil
+        case .retrying(let next):
+            status = JITRetryPolicy.statusText(nextAttempt: next)
+        case .resetting:
+            status = "Resetting the Developer Disk Image cache…"
+            error = nil
+        case .failed(let failure):
+            status = nil
+            error = text(for: failure)
+        case .idle:
+            if case .preparing = old.check, m.facts.checked {
+                status = Readiness.shared.helperNote?.text
+                error = nil
+            } else if case .resetting = old.check {
+                let note = Readiness.shared.helperNote
+                status = note?.ok == true ? note?.text : nil
+                error = note?.ok == false ? note?.text : nil
             }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        return timer
+    }
+
+    private func connectStatus(_ m: ReadinessMachine) -> String? {
+        switch m.connect {
+        case .preparing: return "Checking LocalDevVPN and the Developer Disk Image…"
+        case .startingHelper: return "Starting Tuxedo's JIT helper…"
+        case .waitingHelper: return "Waiting for the helper to attach…"
+        case .waitingExternal(.stikDebug): return "Waiting for StikDebug to attach…"
+        case .waitingExternal(.trollStore): return "Waiting for TrollStore to enable JIT…"
+        case .retrying(let next): return JITRetryPolicy.statusText(nextAttempt: next)
+        default: return nil
+        }
+    }
+
+    /// The failure as shown: a connection problem gets its plain explanation for the network in use (the helper's own
+    /// message is already in the log).
+    private func text(for failure: ConnectFailure) -> String? {
+        switch failure {
+        case .noPairing: return nil
+        case .vpnMissing: return "LocalDevVPN is not installed. Install it, then tap Try Again."
+        case .vpnNotConnected: return "LocalDevVPN is not connected. Open it and tap Connect."
+        case .helperTimeout:
+            return "The helper did not attach within 90 seconds. Check that LocalDevVPN is connected, then try again."
+        case .unreachable(let message), .cellularOnly(let message), .pairingRefused(let message):
+            connectionProblem = JITConnectionProblem(helperMessage: message)
+            advice = JITNetworkAdvice.advice(forHelperMessage: message, situation: networkSituation)
+            return advice?.message ?? message
+        case .helperUnavailable(let reason): return reason
+        case .scriptMissing: return "Tuxedo's JIT script is missing from this installation. Reinstall Tuxedo."
+        case .externalTimeout(.stikDebug): return "StikDebug did not attach within a minute. Make sure it's installed and try again."
+        case .externalTimeout(.trollStore):
+            return "TrollStore did not enable JIT. In TrollStore's Settings turn on URL Scheme, and make sure Tuxedo was "
+                 + "installed through TrollStore (or is signed with get-task-allow)."
+        case .externalMissing(.stikDebug): return "StikDebug is not installed. Install it, or set up Built-in StikJIT."
+        case .externalMissing(.trollStore):
+            return "TrollStore could not be opened. Install Tuxedo through TrollStore, or choose another method."
+        case .jailbreakNotAllowed: return "Turn on Allow JIT in Apps in Dopamine's settings, then open Tuxedo again."
+        case .regionNotHeld(let reason): return reason ?? JITBootstrap.lastFailure ?? "Tuxedo could not claim the JIT region."
+        case .other(let message): return message
+        }
     }
 }
 
@@ -507,7 +393,11 @@ enum LocalDevVPN {
 
     /// Whether its tunnel is up: a tunnel interface that is up with an address in 10.7.0.0/16 (LocalDevVPN's own is
     /// 10.7.1.1), the network it routes to reach this device at 10.7.0.1, StikJIT's default device address.
-    static var isConnected: Bool {
+    static var isConnected: Bool { isConnected(log: true) }
+
+    /// Walks `getifaddrs`: off the main thread only (Readiness reads it on its worker queue).
+    static func isConnected(log: Bool) -> Bool {
+        assert(!Thread.isMainThread, "LocalDevVPN.isConnected walks the interface list; run it off the main thread")
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return false }
         defer { freeifaddrs(list) }
@@ -516,7 +406,7 @@ enum LocalDevVPN {
             guard (ifa.ifa_flags & UInt32(IFF_UP)) != 0, let sa = ifa.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
             let ip = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
             if ip >> 16 == 0x0a07, String(cString: ifa.ifa_name).hasPrefix("utun") {
-                TuxLog.log("jit", "LocalDevVPN tunnel on \(String(cString: ifa.ifa_name))")
+                if log { TuxLog.log("jit", "LocalDevVPN tunnel on \(String(cString: ifa.ifa_name))") }
                 return true
             }
         }

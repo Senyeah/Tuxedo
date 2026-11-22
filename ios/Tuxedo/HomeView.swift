@@ -6,10 +6,11 @@ import UniformTypeIdentifiers
 struct HomeView: View {
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var jit = JITCoordinator.shared
+    @ObservedObject private var readiness = Readiness.shared
     @Binding var running: VirtualMachine?
     @Binding var tab: RootView.Tab
     @State private var picking = false
-    @State private var jitReady = JITBootstrap.ready
+    private var jitReady: Bool { readiness.isLive }
     @State private var chosen: UUID?
 
     /// The machine on show: the one picked, or the one used last.
@@ -58,12 +59,6 @@ struct HomeView: View {
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
                 if case let .success(url) = result { machines.importFolder(url) }
-            }
-            .task {
-                while !Task.isCancelled { // the region may be claimed after a hand-off to StikDebug
-                    jitReady = JITBootstrap.ready
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                }
             }
         }
     }
