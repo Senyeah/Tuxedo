@@ -144,14 +144,25 @@ struct LinuxError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// A stop request that another thread can set and a loop can read.
+final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var set = false
+
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return set }
+    func cancel() { lock.lock(); set = true; lock.unlock() }
+}
+
 enum FileHash {
     /// SHA-256 of a file as lowercase hex, read in 4 MB pieces so a 300 MB image never sits in memory.
-    static func sha256(of url: URL, progress: ((Int64) -> Void)? = nil) throws -> String {
+    /// `cancelled` is asked before each piece; a yes throws CancellationError.
+    static func sha256(of url: URL, progress: ((Int64) -> Void)? = nil, cancelled: (() -> Bool)? = nil) throws -> String {
         let h = try FileHandle(forReadingFrom: url)
         defer { try? h.close() }
         var hasher = SHA256()
         var done: Int64 = 0
         while true {
+            if cancelled?() == true || Task.isCancelled { throw CancellationError() }
             let chunk = try h.read(upToCount: 4 << 20) ?? Data()
             if chunk.isEmpty { break }
             hasher.update(data: chunk)
@@ -162,8 +173,9 @@ enum FileHash {
     }
 
     /// Deletes the file and throws when its hash is not the catalogue's.
-    static func verify(_ url: URL, expected: String, what: String, progress: ((Int64) -> Void)? = nil) throws {
-        let actual = try sha256(of: url, progress: progress)
+    /// A cancel keeps the file: it is not known to be bad.
+    static func verify(_ url: URL, expected: String, what: String, progress: ((Int64) -> Void)? = nil, cancelled: (() -> Bool)? = nil) throws {
+        let actual = try sha256(of: url, progress: progress, cancelled: cancelled)
         if actual != expected.lowercased() {
             try? FileManager.default.removeItem(at: url)
             throw LinuxError.text("The \(what) download was damaged (its checksum does not match). Tuxedo deleted it: try again.")

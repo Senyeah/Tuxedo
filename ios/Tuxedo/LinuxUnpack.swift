@@ -26,7 +26,7 @@ enum LinuxUnpack {
     }
 
     /// Streams `src` through LZFSE into `dst`, so the decoded file is never in memory. Returns the decoded size.
-    static func decode(_ src: URL, to dst: URL, progress: (Int64, Int64) -> Void = { _, _ in }) throws -> Int64 {
+    static func decode(_ src: URL, to dst: URL, progress: (Int64, Int64) -> Void = { _, _ in }, cancelled: () -> Bool = { false }) throws -> Int64 {
         let inFD = open(src.path, O_RDONLY)
         guard inFD >= 0 else { throw LinuxError.text("The downloaded disk could not be opened.") }
         defer { close(inFD) }
@@ -62,7 +62,7 @@ enum LinuxUnpack {
         var ended = false
 
         while !ended {
-            if Task.isCancelled { throw CancellationError() }
+            if Task.isCancelled || cancelled() { throw CancellationError() }
             if stream.src_size == 0 && !atEnd {
                 let n = Foundation.read(inFD, inBuf, inSize)
                 if n < 0 { throw LinuxError.text("The downloaded disk could not be read.") }
@@ -102,22 +102,31 @@ enum LinuxUnpack {
         }
     }
 
-    /// Passes a Swift closure through the C progress callback.
-    private final class Box { let call: (Int64, Int64) -> Void; init(_ c: @escaping (Int64, Int64) -> Void) { call = c } }
+    /// Passes Swift closures through the C callbacks.
+    private final class Box {
+        let call: (Int64, Int64) -> Void
+        let cancelled: () -> Bool
+        init(_ c: @escaping (Int64, Int64) -> Void, _ x: @escaping () -> Bool) { call = c; cancelled = x }
+    }
 
-    static func sparseUnpack(_ src: URL, to dst: URL, progress: @escaping (Int64, Int64) -> Void) throws {
-        let box = Box(progress)
-        let rc = hv_sparse_unpack(src.path, dst.path, { done, total, opaque in
+    /// Throws CancellationError when `cancelled` answers true; the partial `dst` stays for the caller to remove.
+    static func sparseUnpack(_ src: URL, to dst: URL, cancelled: @escaping () -> Bool = { false },
+                             progress: @escaping (Int64, Int64) -> Void) throws {
+        let box = Box(progress, cancelled)
+        let rc = hv_sparse_unpack_abortable(src.path, dst.path, { done, total, opaque in
             Unmanaged<Box>.fromOpaque(opaque!).takeUnretainedValue().call(Int64(done), Int64(total))
-        }, Unmanaged.passUnretained(box).toOpaque())
+        }, Unmanaged.passUnretained(box).toOpaque(), { opaque in
+            Unmanaged<Box>.fromOpaque(opaque!).takeUnretainedValue().cancelled() ? 1 : 0
+        })
         withExtendedLifetime(box) {}
+        if rc == HV_SPARSE_ABORTED { throw CancellationError() }
         guard rc == 0 else { throw LinuxError.text("The disk could not be unpacked (not enough space?).") }
     }
 
     /// Makes the machine's folder: disk.img at the chosen size, u-boot.bin, machine.json, then the installed marker.
-    /// A failure removes the folder. Blocks for as long as the unpack takes: call it off the main thread.
+    /// A failure or a cancel (CancellationError) removes the folder. Blocks for as long as the unpack takes: call it off the main thread.
     static func make(_ image: LinuxImage, files: LinuxDownload.Files, into dir: URL, machine: VirtualMachine, diskBytes: Int64,
-                     progress: @escaping (Stage, Int64, Int64) -> Void) throws {
+                     cancelled: @escaping () -> Bool = { false }, progress: @escaping (Stage, Int64, Int64) -> Void) throws {
         let fm = FileManager.default
         do {
             try checkDisk(diskBytes, for: image)
@@ -126,11 +135,11 @@ enum LinuxUnpack {
             try Data().write(to: installing)
             let packed = dir.appendingPathComponent("disk.img.hvsparse")
             let disk = dir.appendingPathComponent("disk.img")
-            let decoded = try decode(files.disk, to: packed) { progress(.decode, $0, $1) }
+            let decoded = try decode(files.disk, to: packed, progress: { progress(.decode, $0, $1) }, cancelled: cancelled)
             if image.unpackedBytes > 0 && decoded != image.unpackedBytes {
                 throw LinuxError.text("The disk decoded to the wrong size. Delete the download and try again.")
             }
-            try sparseUnpack(packed, to: disk) { progress(.unpack, $0, $1) }
+            try sparseUnpack(packed, to: disk, cancelled: cancelled) { progress(.unpack, $0, $1) }
             try? fm.removeItem(at: packed)
             let now = (try fm.attributesOfItem(atPath: disk.path)[.size] as? Int64) ?? 0
             if diskBytes > now { try DiskGrowth.grow(disk, toBytes: diskBytes) }

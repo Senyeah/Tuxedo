@@ -118,6 +118,35 @@ struct LinuxUnpackTests {
         try Data(repeating: 0x41, count: 5000).write(to: junk)
         precondition(fails { _ = try LinuxUnpack.decode(junk, to: tmp.appendingPathComponent("junk.out")) } != nil)
 
+        // Cancel: the sparse unpack stops with the abort hook, between records, and make removes the folder.
+        // The packed file holds several records, so an abort after the first leaves a partial disk.
+        let partialDisk = tmp.appendingPathComponent("partial.img")
+        var seen = 0
+        let stopped = fails { try LinuxUnpack.sparseUnpack(packed, to: partialDisk, cancelled: { seen >= 1 }) { _, _ in seen += 1 } }
+        precondition(stopped != nil && seen >= 1, "an abort after the first record stops the unpack")
+        precondition(hv_sparse_unpack_abortable(packed.path, partialDisk.path, nil, nil, { _ in 1 }) == HV_SPARSE_ABORTED, "a hook that says yes at once aborts before any record")
+        precondition(hv_sparse_unpack_abortable(packed.path, partialDisk.path, nil, nil, { _ in 0 }) == 0, "a hook that says no changes nothing")
+        precondition(hv_sparse_unpack_abortable(packed.path, partialDisk.path, nil, nil, nil) == 0, "no hook is the plain unpack")
+        let sameDisk = try Data(contentsOf: partialDisk) == Data(contentsOf: disk)
+        precondition(sameDisk, "the unpack with a hook is the same disk")
+        precondition(hv_sparse_unpack(packed.path, partialDisk.path, nil, nil) == 0, "the old entry point still works")
+        // make: a cancel in the decode and in the unpack each end with CancellationError and no folder
+        for stage in [LinuxUnpack.Stage.decode, .unpack] {
+            let dirC = tmp.appendingPathComponent("cancel-\(stage)")
+            let flag = CancelFlag()
+            let result = fails { try LinuxUnpack.make(img, files: files, into: dirC, machine: machine(img, disk: want), diskBytes: want, cancelled: { flag.isSet }) { s, _, _ in
+                if s == stage { flag.cancel() }
+            } }
+            precondition(result != nil && !fm.fileExists(atPath: dirC.path), "a cancel in \(stage) removes the folder")
+        }
+        var cancelError: Error?
+        do {
+            let flag = CancelFlag()
+            try LinuxUnpack.make(img, files: files, into: tmp.appendingPathComponent("cancel-type"), machine: machine(img, disk: want), diskBytes: want,
+                                 cancelled: { flag.isSet }) { s, _, _ in if s == .unpack { flag.cancel() } }
+        } catch { cancelError = error }
+        precondition(cancelError is CancellationError, "the cancel is a CancellationError, not a failure text")
+
         // Sizes: 16 GB by default, never under the image; the unpack space is twice the decoded file plus 1 GB.
         let gb: Int64 = 1 << 30
         let big = LinuxImage(id: "b", name: "B", version: "1", kind: "console", diskURL: URL(string: "http://x/d")!, diskBytes: 1, diskSHA256: "",

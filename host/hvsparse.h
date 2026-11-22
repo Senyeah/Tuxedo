@@ -16,4 +16,10 @@ int hv_sparse_pack_progress(const char *src, const char *dst, void (*progress)(u
 /* Both: unpack into a sparse file. progress(done, total, opaque) may be NULL. Returns 0 or -1. */
 int hv_sparse_unpack(const char *src, const char *dst, void (*progress)(uint64_t done, uint64_t total, void *opaque), void *opaque);
 
+/* The same, and should_abort(opaque) is asked before each record (at most 8 MB of work): a nonzero answer stops with
+   HV_SPARSE_ABORTED, leaving a partial dst for the caller to remove. should_abort may be NULL. */
+#define HV_SPARSE_ABORTED (-2)
+int hv_sparse_unpack_abortable(const char *src, const char *dst, void (*progress)(uint64_t done, uint64_t total, void *opaque), void *opaque,
+                               int (*should_abort)(void *opaque));
+
 #endif

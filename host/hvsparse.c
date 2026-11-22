@@ -92,7 +92,8 @@ done:
 
 int hv_sparse_pack(const char *src, const char *dst) { return hv_sparse_pack_progress(src, dst, NULL, NULL); }
 
-int hv_sparse_unpack(const char *src, const char *dst, void (*progress)(uint64_t, uint64_t, void *), void *opaque) {
+int hv_sparse_unpack_abortable(const char *src, const char *dst, void (*progress)(uint64_t, uint64_t, void *), void *opaque,
+                               int (*should_abort)(void *)) {
     int in = open(src, O_RDONLY), out = -1;
     struct stat st;
     uint8_t *buf = malloc(CHUNK);
@@ -105,6 +106,10 @@ int hv_sparse_unpack(const char *src, const char *dst, void (*progress)(uint64_t
     if (ftruncate(out, (off_t)size) != 0) goto done; /* the holes stay holes */
     for (;;) {
         uint64_t rec[2];
+        if (should_abort && should_abort(opaque)) {
+            rc = HV_SPARSE_ABORTED; /* the caller removes the partial output */
+            goto done;
+        }
         if (read_all(in, rec, 16)) goto done;
         if (!rec[1]) break;
         if (rec[1] > CHUNK || rec[0] + rec[1] > size) goto done;
@@ -117,4 +122,8 @@ done:
     if (in >= 0) close(in);
     if (out >= 0 && close(out) != 0) rc = -1;
     return rc;
+}
+
+int hv_sparse_unpack(const char *src, const char *dst, void (*progress)(uint64_t, uint64_t, void *), void *opaque) {
+    return hv_sparse_unpack_abortable(src, dst, progress, opaque, NULL);
 }

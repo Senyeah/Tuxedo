@@ -91,6 +91,19 @@ struct LinuxCatalogueTests {
         let bad = fails { try FileHash.verify(file, expected: String(repeating: "0", count: 64), what: "disk") }
         precondition(bad?.contains("damaged") == true && !fm.fileExists(atPath: file.path))
 
+        // Cancel: asked before each 4 MB piece; the file stays (it is not known to be bad).
+        let cancelBlob = tmp.appendingPathComponent("cancel-blob")
+        try Data(repeating: 0x62, count: 9 << 20).write(to: cancelBlob)
+        var pieces = 0
+        var cancelled = false
+        do { _ = try FileHash.sha256(of: cancelBlob, progress: { _ in pieces += 1 }, cancelled: { pieces >= 1 }) } catch is CancellationError { cancelled = true }
+        precondition(cancelled && pieces == 1, "the hash stops after the first piece")
+        cancelled = false
+        do { try FileHash.verify(cancelBlob, expected: String(repeating: "0", count: 64), what: "disk", cancelled: { true }) } catch is CancellationError { cancelled = true }
+        precondition(cancelled && fm.fileExists(atPath: cancelBlob.path), "a cancelled check keeps the file")
+        let uncancelled = try FileHash.sha256(of: cancelBlob, cancelled: { false })
+        precondition(uncancelled.count == 64)
+
         // A file bigger than the 4 MB read size hashes in several pieces.
         let big = tmp.appendingPathComponent("big")
         try Data(repeating: 0x61, count: (9 << 20) + 17).write(to: big)
