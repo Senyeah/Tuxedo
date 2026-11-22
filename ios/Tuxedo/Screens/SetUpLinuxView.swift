@@ -243,13 +243,13 @@ struct SetUpLinuxRowView: View {
     @ViewBuilder private var header: some View {
         if type.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) { symbol; Text(row.title).font(.headline) }
+                HStack(spacing: 10) { symbol; Text(row.title).font(.headline).fixedSize(horizontal: false, vertical: true) }
                 Text(row.stateWord).font(.subheadline).foregroundStyle(.secondary)
             }
         } else {
             HStack(spacing: 10) {
                 symbol
-                Text(row.title).font(.headline)
+                Text(row.title).font(.headline).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Text(row.stateWord).font(.subheadline).foregroundStyle(.secondary)
             }
