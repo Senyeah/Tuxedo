@@ -153,7 +153,7 @@ struct FixtureSheet: View {
     @Environment(\.dynamicTypeSize) private var type
 
     private var detents: Set<PresentationDetent> {
-        if key == "restart" { return [.height(type.isAccessibilitySize ? 560 : 300)] }
+        if key == "restart" { return type.isAccessibilitySize ? [.large] : [.height(340)] }
         if key.hasPrefix("fail") || key.hasPrefix("saved") || type.isAccessibilitySize { return [.large] }
         return [.medium, .large]
     }
@@ -240,7 +240,8 @@ final class FakeGuest: FirstStartGuest {
     }
 
     func askAgain() { log("asked the agent again") }
-    func cancelJob() { log("job cancelled") }
+    private var cancelled = false
+    func cancelJob() { cancelled = true; log("job cancelled") }
 
     func sendJob(_ job: AdditionsJob) -> Bool {
         jobs.append(job)
@@ -256,12 +257,18 @@ final class FakeGuest: FirstStartGuest {
             }
             func pause(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
             await pause(0.8)
+            cancelled = false
             eventSink?([.ack(job: id)])
             var ok = true
             var reboot = false
             for (i, action) in actions.enumerated() {
                 step(i, .running, action)
                 await pause(1)
+                if cancelled {
+                    step(i, .failed, "Cancelled")
+                    ok = false
+                    break
+                }
                 switch (scenario, action) {
                 case (.refused, "user.setup"):
                     step(i, .failed, "refused", code: "account_refused")
@@ -272,7 +279,12 @@ final class FakeGuest: FirstStartGuest {
                     step(i, .failed, "apt", code: "apt")
                     ok = false
                 case (.desktop, "desktop.install"):
-                    for p in [10, 35, 60, 90] { step(i, .running, "Installing", pct: p); await pause(0.7) }
+                    for p in [10, 35, 60, 90] {
+                        step(i, .running, "Installing", pct: p)
+                        await pause(0.7)
+                        if cancelled { break }
+                    }
+                    if cancelled { step(i, .failed, "Cancelled"); ok = false; break }
                     step(i, .ok, "KDE Plasma is the desktop")
                     reboot = true
                 default:
@@ -346,10 +358,10 @@ final class FakeRun: ObservableObject {
 
     func startIfAsked() {
         guard let scenario, guest == nil else { return }
-        let desktop: FirstStartPlan.Desktop = scenario == .desktop || scenario == .fail || scenario == .close ? .plasma : .none
+        let desktop: FirstStartPlan.Desktop = scenario == .desktop || scenario == .fail || scenario == .close || scenario == .stop ? .plasma : .none
         var machine = VirtualMachine(id: machineID, name: desktop == .none ? "Debian Terminal" : "Debian Plasma", ramMB: 2048, diskBytes: 1)
         machine.firstStart = FirstStartPlan(userName: "tux", hostName: "debian-test", desktop: desktop)
-        let guest = FakeGuest(scenario == .close ? .fail : scenario == .unlock || scenario == .stop ? .happy : scenario)
+        let guest = FakeGuest(scenario == .close ? .fail : scenario == .unlock ? .happy : scenario == .stop ? .desktop : scenario)
         self.guest = guest
         TuxLog.log("firststart-fake", "begin \(scenario.rawValue)")
         _ = session.begin(machine: machine, guest: guest)
@@ -375,9 +387,10 @@ final class FakeRun: ObservableObject {
                 session.showPanel()
                 TuxLog.log("firststart-fake", "reopened: shown \(session.panelShown)")
             case .stop:
-                await wait(8)
+                await wait(9)
+                TuxLog.log("firststart-fake", "stop pressed, panel shown \(session.panelShown)")
                 session.stopSetup()
-                await wait(1)
+                await wait(3)
                 TuxLog.log("firststart-fake", "after stop: runner nil \(session.runner == nil), panel shown \(session.panelShown), holds password \(session.holdsPassword)")
             default: break
             }

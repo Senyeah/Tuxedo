@@ -84,8 +84,8 @@ struct FirstStartChecklist: View {
                 if runner.isActive {
                     FirstStartBar {
                         if stalled { Button(FirstStartText.showConsole, action: showConsole).tuxGlass() }
-                        if runner.stall == .linuxNoAnswer { Button(FirstStartText.forceStop, role: .destructive, action: forceStop).tuxGlass() }
-                        Button(FirstStartText.stopConfirm, role: .destructive) { confirmStop = true }.tuxGlass()
+                        if runner.stall == .linuxNoAnswer { Button(FirstStartText.forceStop, role: .destructive, action: forceStop).tuxGlass().foregroundStyle(.red) }
+                        Button(FirstStartText.stopConfirm, role: .destructive) { confirmStop = true }.tuxGlass().foregroundStyle(.red)
                     }
                 }
             }
@@ -123,7 +123,7 @@ struct FirstStartRestartSheet: View {
             }
             FirstStartBar {
                 Button(action: restart) { Text(finishing.primary ?? "").frame(maxWidth: .infinity) }.tuxProminent()
-                Button(action: later) { Text(finishing.secondary ?? "").frame(maxWidth: .infinity) }.tuxGlass()
+                Button(action: later) { Text(finishing.secondary ?? "").frame(maxWidth: .infinity) }.buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         }
     }
