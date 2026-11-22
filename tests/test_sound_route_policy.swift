@@ -61,17 +61,19 @@ struct SoundRoutePolicyTests {
         check(SoundRoutePolicy.phoneOutput(local: nil, phoneDisplay: true) == .system, "nothing plays: the system's choice")
 
         // the iPad's panel
-        var panel = SoundRoutePolicy.panel(devices: 0b0011, current: 1, helper: true)
+        var panel = SoundRoutePolicy.panel(.init(known: true, devices: 0b0011, current: 1, helper: true))
         check(panel.options == [.iphone, .ipad] && panel.selected == .ipad && panel.enabled && panel.note == nil, "panel with two outputs")
-        panel = SoundRoutePolicy.panel(devices: 0b0001, current: 0, helper: true)
+        panel = SoundRoutePolicy.panel(.init(known: true, devices: 0b0001, current: 0, helper: true))
         check(panel.options == [.iphone] && panel.selected == .iphone && !panel.enabled, "one output: nothing to choose")
-        panel = SoundRoutePolicy.panel(devices: 0b0011, current: LinkMessage.soundNone, helper: true)
+        panel = SoundRoutePolicy.panel(.init(known: true, devices: 0b0011, current: LinkMessage.soundNone, helper: true))
         check(panel.selected == nil && panel.options.count == 2 && panel.enabled, "no default known: options, no selection")
-        panel = SoundRoutePolicy.panel(devices: 0b0011, current: 3, helper: true)
+        panel = SoundRoutePolicy.panel(.init(known: true, devices: 0b0011, current: 3, helper: true))
         check(panel.selected == nil, "a default the guest does not list is not selected")
-        panel = SoundRoutePolicy.panel(devices: 0b0011, current: 0, helper: false)
+        panel = SoundRoutePolicy.panel(.init(known: true, devices: 0b0011, current: 0, helper: false))
         check(panel.options.isEmpty && !panel.enabled && panel.note == SoundRoutePolicy.noHelperNote && panel.selected == nil, "no helper: off, with the reason")
         check(SoundRoutePolicy.noHelperNote.contains("guest tools"), "the note names the way out")
+        panel = SoundRoutePolicy.panel(SoundDevicesState())
+        check(panel.options.isEmpty && !panel.enabled && panel.note == SoundRoutePolicy.notLinkedNote, "before any message from the phone: off, and why")
         print("\(checks) checks, 0 failures")
     }
 }

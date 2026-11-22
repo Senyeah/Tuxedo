@@ -28,6 +28,10 @@ final class ScreenModel: ObservableObject {
     @Published private(set) var settings = ScreenSettings.load()
     /// The Link section of the panel, from the stats timer.
     @Published private(set) var linkStatus = LinkStatus()
+    /// The guest's sound outputs and its default, as the phone last said. "Play sound on" shows these.
+    @Published private(set) var soundDevices = SoundDevicesState()
+    /// A display is connected to this iPad. Nothing sets it yet: the iPad's own display is a later task.
+    @Published private(set) var displayConnected = false
     /// The system keyboard shows over the picture.
     @Published private(set) var padKeyboardOpen = false
     /// A hardware keyboard is connected to this iPad.
@@ -70,6 +74,7 @@ final class ScreenModel: ObservableObject {
     private var scrollLearner = ScrollLearner(reverse: ScrollLearning.load())
     private var intent = KeyboardIntent()
     private var phoneKeyboard = (hardware: false, wanted: false)
+    private var audioDevice: UInt8?
     private var lastDecision = ""
     private var signalDbm: Double?
     private var keyboardObservers: [NSObjectProtocol] = []
@@ -401,6 +406,9 @@ final class ScreenModel: ObservableObject {
         intent.reset()
         phoneKeyboard = (false, false)
         linkStatus = LinkStatus()
+        if soundDevices != SoundDevicesState() { ScreenLog.log("sound", "the link ended: the guest's outputs are unknown again") }
+        soundDevices = SoundDevicesState()
+        audioDevice = nil
         recomputeKeyboard(why: "link ended")
         input.detach()
         audio.stop()
@@ -425,8 +433,18 @@ final class ScreenModel: ObservableObject {
             }
         case let .videoFrame(pts, key, data):
             video.enqueue(ptsNanos: pts, keyframe: key, data: data, arrivedAt: arrived)
-        case let .audioFormat(rate, channels):
+        case let .audioFormat(rate, channels, device):
+            if audioDevice != device {
+                ScreenLog.log("sound", "playing the guest's \(SoundDevice(wire: device)?.title ?? "output \(device)") output, \(rate) Hz, \(channels) ch")
+                audioDevice = device
+            }
             audio.start(rate: Int(rate), channels: Int(channels))
+        case let .soundDevices(devices, current, helper):
+            let next = SoundDevicesState(known: true, devices: devices, current: current, helper: helper)
+            if next != soundDevices {
+                ScreenLog.log("sound", "the guest lists \(SoundDevice.devices(in: devices).map(\.title).joined(separator: ", ")); default \(SoundDevice(wire: current)?.title ?? "none"); sound helper \(helper)")
+                soundDevices = next
+            }
         case let .audio(data):
             audio.push(data, arrived: arrived)
         case .fallbackKey:
@@ -611,6 +629,7 @@ final class ScreenModel: ObservableObject {
     private func sendSettingsAfterHello() {
         sendHello("link ready")
         for what in [SettingsSend.bitrate, .chroma, .keyboard] { sendSetting(what, why: "after hello") }
+        if displayConnected { connection?.send(.displayAttached(true)) }
     }
 
     private func sendSetting(_ what: SettingsSend, why: String) {
@@ -823,6 +842,24 @@ extension ScreenModel {
     func setResolution(_ r: ResolutionChoice) { if change(\.resolution, r, "resolution (%)") { noteSend(.hello) } }
     func setGuestScale(_ v: Double?) { if change(\.guestScale, v, "guest scale") { noteSend(.hello) } }
     func setChroma422(_ on: Bool) { if change(\.chroma422, on, "sharper colour") { noteSend(.chroma) } }
+
+    /// "Play sound on": the guest makes this output its default. The panel shows the guest's own default once the phone reports it.
+    func chooseSound(_ device: SoundDevice) {
+        guard connection != nil, soundDevices.helper, SoundDevice.devices(in: soundDevices.devices).contains(device) else {
+            ScreenLog.log("sound", "choice of \(device.title) refused (not linked, or the guest does not list it, or it has no sound helper)")
+            return
+        }
+        ScreenLog.log("sound", "asked the guest to play on \(device.title)")
+        connection?.send(.soundDefault(device: UInt8(device.rawValue)))
+    }
+
+    /// A display is connected to this iPad, or gone. The phone adds or drops the "iPad display" output.
+    func setDisplayConnected(_ on: Bool) {
+        guard displayConnected != on else { return }
+        displayConnected = on
+        ScreenLog.log("sound", "a display is \(on ? "connected to" : "gone from") this iPad")
+        connection?.send(.displayAttached(on))
+    }
 
     func setSoundOn(_ on: Bool) {
         if change(\.soundOn, on, "sound") { audio.setGain(SoundSettings.gain(on: settings.soundOn, volume: settings.volume)) }

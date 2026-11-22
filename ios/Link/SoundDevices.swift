@@ -63,6 +63,15 @@ struct SoundPlan: Equatable {
     func has(_ d: SoundDevice) -> Bool { present & d.bit != 0 }
 }
 
+/// What the phone last told the iPad about the guest's outputs (`LinkMessage.soundDevices`).
+struct SoundDevicesState: Equatable {
+    /// A message has come in on this link.
+    var known = false
+    var devices: UInt8 = SoundDevice.iphone.bit
+    var current: UInt8 = LinkMessage.soundNone
+    var helper = false
+}
+
 enum PhoneOutput: Equatable {
     /// Whatever the system picks: headphones, a connected display, else the speaker.
     case system
@@ -100,12 +109,14 @@ enum SoundRoutePolicy {
     }
 
     static let noHelperNote = "This machine cannot switch its sound output yet. Update the guest tools from Tuxedo Additions."
+    static let notLinkedNote = "Link to a machine to choose where its sound plays."
 
-    /// `devices` is what the guest lists. Without the helper the iPad cannot make the guest change, so the control is off.
-    static func panel(devices: UInt8, current: UInt8, helper: Bool) -> Panel {
-        guard helper else { return Panel(options: [], selected: nil, enabled: false, note: noHelperNote) }
-        let options = SoundDevice.devices(in: devices)
-        let selected = SoundDevice(wire: current).flatMap { options.contains($0) ? $0 : nil }
+    /// `state.devices` is what the guest lists. Without the helper the iPad cannot make the guest change, so the control is off.
+    static func panel(_ state: SoundDevicesState) -> Panel {
+        guard state.known else { return Panel(options: [], selected: nil, enabled: false, note: notLinkedNote) }
+        guard state.helper else { return Panel(options: [], selected: nil, enabled: false, note: noHelperNote) }
+        let options = SoundDevice.devices(in: state.devices)
+        let selected = SoundDevice(wire: state.current).flatMap { options.contains($0) ? $0 : nil }
         return Panel(options: options, selected: selected, enabled: options.count > 1, note: nil)
     }
 }

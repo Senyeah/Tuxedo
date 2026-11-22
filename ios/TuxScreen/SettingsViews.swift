@@ -129,6 +129,22 @@ struct SettingsSheet: View {
             } label: {
                 Label("AirPlay and other speakers", systemImage: "airplay.audio")
             }
+            playSoundOn
+        }
+    }
+
+    /// The guest's outputs, as its own sound settings list them. The choice makes the guest change; the panel shows what the guest says.
+    @ViewBuilder private var playSoundOn: some View {
+        let panel = SoundRoutePolicy.panel(model.soundDevices)
+        Picker(selection: Binding<SoundDevice?>(get: { panel.selected }, set: { if let d = $0 { model.chooseSound(d) } })) {
+            if panel.selected == nil { Text("Not chosen").tag(SoundDevice?.none) }
+            ForEach(panel.options, id: \.self) { Text($0.title).tag(Optional($0)) }
+        } label: {
+            Label("Play sound on", systemImage: "hifispeaker")
+        }
+        .disabled(!panel.enabled)
+        if let note = panel.note {
+            Text(note).font(.footnote).foregroundStyle(.secondary)
         }
     }
 
