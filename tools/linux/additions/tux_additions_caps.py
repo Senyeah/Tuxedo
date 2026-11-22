@@ -30,7 +30,7 @@ SSH_CONF = "/etc/ssh/sshd_config.d/10-tux.conf"
 MARKER_NAME_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}\Z")  # the name that tux-console-login accepts
 
 Result = namedtuple("Result", "rc out cancelled", defaults=(False,))
-STATUS_FD = "@status-fd@"  # in argv: replaced by the number of the status pipe
+STATUS_FD = "@status-fd@"  # argv token for the status pipe number
 
 
 def log(*a):
@@ -50,17 +50,16 @@ def read_text(root, path):
 
 
 class Runner:
-    """The one place that starts programs. Tests give the agent another object with the same run().
-    cancel() is asked every cancel_every seconds; a true answer sends SIGTERM to the program's group, and SIGKILL after
-    grace seconds. on_status(line) takes the lines that the program writes to the extra pipe whose number replaces
-    STATUS_FD in argv (apt's APT::Status-Fd)."""
+    """The one place that starts programs. Tests give the agent another object with the same run()."""
 
     PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
     def __init__(self, cancel_every=5.0, grace=10.0):
         self.cancel_every, self.grace = cancel_every, grace
 
-    def run(self, argv, input=None, timeout=None, env=None, on_output=None, cancel=None, on_status=None):
+    def run(self, argv, input=None, timeout=None, env=None, on_output=None, cancel=None, on_status=None, grace=None):
+        # cancel() true: SIGTERM to the group, SIGKILL after grace; on_status gets the lines of the pipe that STATUS_FD names
+        grace = self.grace if grace is None else grace
         e = dict(os.environ, PATH=self.PATH, LC_ALL="C", **(env or {}))
         st_r = st_w = None
         if on_status:
@@ -77,6 +76,24 @@ class Runner:
             return Result(127, "%s: %s\n" % (argv[0], err.strerror))
         if st_w is not None:
             os.close(st_w)
+
+        def group(sig):
+            try:
+                os.killpg(p.pid, sig)
+            except OSError:
+                pass
+
+        try:
+            return self._pump(p, st_r, input, timeout, on_output, cancel, on_status, grace, group)
+        finally:
+            if p.poll() is None:  # an exception left the program running: end its whole group
+                group(signal.SIGKILL)
+            p.wait()
+            p.stdout.close()
+            if st_r is not None:
+                os.close(st_r)
+
+    def _pump(self, p, st_r, input, timeout, on_output, cancel, on_status, grace, group):
         if input is not None:
             try:
                 p.stdin.write(input.encode())
@@ -90,12 +107,6 @@ class Runner:
         deadline = time.monotonic() + timeout if timeout else None
         tick = min(1.0, self.cancel_every)
         next_ask, term_at, killed = time.monotonic() + self.cancel_every, None, False
-
-        def group(sig):
-            try:
-                os.killpg(p.pid, sig)
-            except OSError:
-                pass
 
         def take(block):
             ready = select.select(sorted(live), [], [], block)[0] if live else []
@@ -129,11 +140,12 @@ class Runner:
                 break
             now = time.monotonic()
             if cancel and term_at is None and now >= next_ask:
-                next_ask = now + self.cancel_every
-                if cancel():
-                    term_at = now
+                asked = cancel()
+                next_ask = time.monotonic() + self.cancel_every  # counted from the end of the poll
+                if asked:
+                    term_at = time.monotonic()
                     group(signal.SIGTERM)
-            if term_at is not None and not killed and now - term_at >= self.grace:
+            if term_at is not None and not killed and now - term_at >= grace:
                 killed = True
                 group(signal.SIGKILL)
             if deadline and now > deadline:
@@ -141,16 +153,13 @@ class Runner:
                 out.append("\n[timeout]\n")
                 break
         rc = p.wait()
-        while st_r in live and select.select([st_r], [], [], 0)[0]:  # what the program wrote last
+        while st_r in live and select.select([st_r], [], [], 0)[0]:  # the last lines of the status pipe
             if not take(0):
                 break
-        p.stdout.close()
-        if st_r is not None:
-            os.close(st_r)
         tail = dec.decode(b"", final=True)
         if tail:
             out.append(tail)
-        return Result(rc, "".join(out), term_at is not None)
+        return Result(rc, "".join(out), term_at is not None and rc != 0)  # a program that ended well was not cancelled
 
 
 def parse_passwd(text):
@@ -410,7 +419,7 @@ def disk_free_mb(root="/"):
         st = os.statvfs(host_path(root, "/"))
         return st.f_bavail * st.f_frsize // 1000000
     except OSError:
-        return 0
+        return None
 
 
 def desktops_of(pk):
@@ -437,7 +446,7 @@ def build_caps(runner=None, root="/", catalogue=None, connect=tcp_connect):
         if isinstance(a.get("id"), str) and a.get("packages"):
             apps[a["id"]] = all(p in pk for p in a["packages"])
     desktop = desktop_of(pk, root)
-    free = disk_free_mb(root)
+    free = disk_free_mb(root) or 0
     host = (read_text(root, "/etc/hostname") or "").strip() or socket.gethostname()
     return {
         "installed": {p: pk.get(p) for p in TUX_PACKAGES},

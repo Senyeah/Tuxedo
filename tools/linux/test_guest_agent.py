@@ -99,6 +99,16 @@ PATH=/bin:/usr/bin
 [ -r $FAKE_DIR/packages ] && while read n v; do printf 'ii \t%s\t%s\n' "$n" "$v"; done < $FAKE_DIR/packages
 exit 0
 """
+FAKE_SH = r"""#!/bin/sh
+PATH=/bin:/usr/bin
+F=$FAKE_DIR
+echo "sh $*" >> $F/calls
+mode=ok; [ -r $F/sh.mode ] && mode=$(cat $F/sh.mode)
+case $mode in
+  term_ok) touch $F/started; trap 'touch $F/got_term; exit 0' TERM; i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done;;
+esac
+exit 0
+"""
 QUIET = ("chpasswd passwd systemctl hostnamectl usermod gpasswd pgrep loginctl pkill umount systemd-escape ssh-keygen "
          "sshd ip groupmod").split()
 
@@ -167,9 +177,11 @@ class Dependencies(base.Case):
                       APT_STEP, SYSTEM])
         f = self.final()
         self.assertEqual([f[i][0] for i in range(7)], ["failed", "ok", "skipped", "skipped", "ok", "ok", "ok"])
-        self.assertIn("step 1", f[2][1])
-        self.assertIn("Setting up the account", f[2][1])
+        self.assertEqual(f[2][1], "Skipped: it needs the account step")
         self.assertEqual(f[2][1], f[3][1])
+        self.assertFalse(any(ch.isdigit() for ch in f[2][1]))
+        skipped = [e for e in self.host.of("step") if e["status"] == "skipped"]
+        self.assertEqual([(e["i"], e["needs"]) for e in skipped], [(2, "user.setup"), (3, "user.setup")])
         failed = [e for e in self.host.of("step") if e["status"] == "failed"]
         self.assertEqual([(e["i"], e["code"]) for e in failed], [(0, "account_refused")])
         self.assertFalse(self.host.of("done")[0]["ok"])
@@ -308,6 +320,7 @@ class ProcCase(base.Case):
 
     def agent(self, **kw):
         kw.setdefault("progress_gap", 0)
+        kw.setdefault("apt_grace", 1)
         return super().agent(**kw)
 
     def start_job(self, steps, **kw):
@@ -677,6 +690,342 @@ class Scrub(ProcCase):
         self.run_with("a1b2", None)
         for rel in ("var/lib/tux/account.json", "var/lib/tux/additions.json"):
             self.assertNotIn("a1b2", self.read(rel))
+
+
+class RepairSafety(base.Case):
+    def setUp(self):
+        super().setUp()
+        self.make_root(tux_user=True)
+        self.audit = lambda: self.runner.when(["dpkg", "--audit"], out="The following packages are only half configured:\n x\n")
+
+    def test_the_repair_call_cannot_remove_a_package(self):
+        self.audit()
+        self.run_job([APT_STEP])
+        fix = self.runner.called("apt-get", "-f", "install")[0]
+        for flag in ("--no-remove", "--no-install-recommends", "-y"):
+            self.assertIn(flag, fix.argv)
+        self.assertLess(fix.argv.index("install"), fix.argv.index("--no-remove"))
+
+    def test_repair_calls_have_a_short_timeout_and_a_long_grace(self):
+        self.audit()
+        self.run_job([APT_STEP])
+        cfg = self.runner.called("dpkg", "--configure", "-a")[0]
+        fix = self.runner.called("apt-get", "-f", "install")[0]
+        self.assertEqual((cfg.timeout, fix.timeout), (600, 600))
+        self.assertEqual((cfg.grace, fix.grace), (agent.APT_GRACE, agent.APT_GRACE))
+        self.assertEqual(agent.APT_GRACE, 60)
+        for c in self.runner.called("apt-get", "install") + self.runner.called("apt-get", "update"):
+            self.assertEqual((c.timeout, c.grace), (agent.APT_TIMEOUT, 60))
+
+    def test_a_failed_repair_blocks_only_the_apt_steps_and_says_why(self):
+        self.audit()
+        self.runner.when(["apt-get", "-f", "install"], rc=100, out="E: Unmet dependencies\n")
+        self.run_job([{"action": "hostname.set", "name": "plain"}, APT_STEP, SYSTEM])
+        f = [e for e in self.host.of("step") if e["status"] == "failed"]
+        self.assertEqual([(e["i"], e["code"], e["msg"]) for e in f],
+                         [(1, "apt", "Linux could not finish an interrupted install"),
+                          (2, "apt", "Linux could not finish an interrupted install")])
+        self.assertEqual(self.final()[0][0], "ok")
+        self.assertEqual(len(self.runner.called("apt-get", "-f", "install")), 1)  # the second step does not try again
+        self.assertEqual(self.runner.called("apt-get", "install"), [])
+
+    def test_a_failed_repair_with_no_network_says_the_install_needs_the_internet(self):
+        self.audit()
+        self.net = lambda: not self.runner.called("apt-get", "-f", "install")  # gone once the repair has failed
+        self.runner.when(["apt-get", "-f", "install"], rc=100, out="E: Failed to fetch\n")
+        self.run_job([APT_STEP])
+        f = [e for e in self.host.of("step") if e["status"] == "failed"]
+        self.assertEqual((f[0]["code"], f[0]["msg"]), ("apt", "An interrupted install needs the internet to finish"))
+
+    def test_the_local_ssh_install_repairs_only_when_audit_lists_something(self):
+        self.runner.packages.pop("openssh-server", None)
+        step = {"action": "ssh.configure", "enabled": True, "port": 22}
+        self.run_job([step])
+        self.assertEqual(self.runner.called("dpkg", "--configure"), [])
+        self.assertEqual(self.runner.called("apt-get", "-f"), [])
+        self.assertEqual(self.final()[0][0], "ok")
+        self.setUp_again()
+        self.audit()
+        self.net = False
+        self.runner.when(["apt-get", "-f", "install"], rc=100, out="E: no archive\n")
+        self.run_job([step])
+        f = [e for e in self.host.of("step") if e["status"] == "failed"]
+        self.assertEqual(f[0]["msg"], "An interrupted install needs the internet to finish")
+        self.assertEqual(self.runner.called("apt-get", "update"), [])  # the local install did not start
+
+
+class RunnerSafety(unittest.TestCase):
+    PIDFILE = None
+
+    def runner(self, **kw):
+        r = caps_mod.Runner(**kw)
+        r.PATH = "/bin:/usr/bin"
+        return r
+
+    def alive(self, pid):
+        end = time.time() + 3
+        while time.time() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def pid_of(self, path):
+        end = time.time() + 3
+        while time.time() < end:
+            try:
+                return int(Path(path).read_text().strip())
+            except (OSError, ValueError):
+                time.sleep(0.02)
+        self.fail("no pid file")
+
+    def test_an_exception_out_of_cancel_leaves_no_child(self):
+        with tempfile.TemporaryDirectory() as d:
+            pf = os.path.join(d, "pid")
+
+            def cancel():
+                raise ValueError("the link sent a broken answer")
+            t0 = time.time()
+            with self.assertRaises(ValueError):
+                self.runner(cancel_every=0.1).run(["/bin/sh", "-c", "echo $$ > %s; exec sleep 20" % pf], cancel=cancel)
+            self.assertLess(time.time() - t0, 5, "run() waited for the child")
+            self.assertFalse(self.alive(self.pid_of(pf)), "the child still runs")
+
+    def test_an_exception_out_of_on_output_or_on_status_leaves_no_child(self):
+        for kw in ({"on_output": lambda t: 1 / 0}, {"on_status": lambda t: 1 / 0}):
+            with tempfile.TemporaryDirectory() as d:
+                pf = os.path.join(d, "pid")
+                script = "echo $$ > %s; echo hello; printf 'a:1\\n' >&%s; sleep 30" % (pf, caps_mod.STATUS_FD)
+                script = script.replace("sleep 30", "sleep 20")
+                t0 = time.time()
+                with self.assertRaises(ZeroDivisionError):
+                    self.runner().run(["/bin/sh", "-c", script], **kw)
+                self.assertLess(time.time() - t0, 5, "run() waited for the child")
+                self.assertFalse(self.alive(self.pid_of(pf)), kw)
+
+    def test_the_group_dies_with_its_leader_not_only_the_leader(self):
+        with tempfile.TemporaryDirectory() as d:
+            pf = os.path.join(d, "pid")
+            script = "sleep 30 & echo $! > %s; wait" % pf
+            res = self.runner(cancel_every=0.1, grace=1).run(["/bin/sh", "-c", script], cancel=lambda: os.path.exists(pf))
+            self.assertTrue(res.cancelled)
+            self.assertFalse(self.alive(self.pid_of(pf)), "the grandchild still runs")
+
+    def test_a_program_that_ends_with_code_0_after_the_term_is_not_cancelled(self):
+        res = self.runner(cancel_every=0.1).run(["/bin/sh", "-c", "trap 'exit 0' TERM; sleep 30 & wait"], cancel=lambda: True)
+        self.assertEqual((res.rc, res.cancelled), (0, False))
+        res = self.runner(cancel_every=0.1).run(["/bin/sh", "-c", "trap 'exit 3' TERM; sleep 30 & wait"], cancel=lambda: True)
+        self.assertEqual((res.rc, res.cancelled), (3, True))
+
+    def test_the_next_ask_counts_from_the_end_of_the_last_poll(self):
+        starts = []
+
+        def cancel():
+            starts.append(time.time())
+            time.sleep(1.2)
+            return len(starts) >= 2
+        self.runner(cancel_every=2.0, grace=1).run(["sleep", "30"], cancel=cancel)
+        self.assertGreaterEqual(starts[1] - starts[0], 3.1)  # 1.2 s poll, then 2 s
+
+    def test_the_last_status_lines_are_read_when_stdout_closes_first(self):
+        lines = []
+        script = "exec >&- 2>&-; sleep 0.3; printf 'a:1\\nb:2\\n' >&%s" % caps_mod.STATUS_FD  # stdout ends first
+        self.runner().run(["/bin/sh", "-c", script], on_status=lines.append)
+        self.assertEqual(lines, ["a:1", "b:2"])
+
+
+class CancelDetails(base.Case):
+    def test_the_cancel_poll_is_short_and_a_bad_answer_is_no_cancel(self):
+        import http.client
+
+        class Link:
+            timeouts = []
+
+            def get(self, since=None, timeout=None):
+                self.timeouts.append(timeout)
+                raise http.client.IncompleteRead(b"x")
+        a = self.agent(link=Link())
+        a.job_id = "j"
+        self.assertFalse(a.cancel_requested())
+        self.assertEqual(Link.timeouts, [2])
+
+    def test_a_cancel_inside_the_network_wait_ends_the_step(self):
+        self.make_root(tux_user=True)
+        self.net = False
+        self.host.after["step"] = lambda: self.host.set_cancel() if self.host.of("step")[-1]["msg"] == WAIT else None
+        self.run_job([APT_STEP])
+        f = [e for e in self.host.of("step") if e["status"] == "failed"]
+        self.assertEqual([(e["code"], e["msg"]) for e in f], [("cancelled", "Cancelled")])
+        self.assertLess(sum(self.clk.slept), 30)
+
+
+class NetworkRules(base.Case):
+    def setUp(self):
+        super().setUp()
+        self.make_root(tux_user=True)
+
+    def test_the_end_of_the_wait_sends_one_plain_running_event(self):
+        t0 = self.clk.t
+        self.net = lambda: self.clk.t - t0 >= 25
+        self.run_job([APT_STEP])
+        msgs = [e["msg"] for e in self.host.of("step") if e["status"] == "running"]
+        self.assertEqual(msgs, ["Installing applications"] + [WAIT] * 3 + ["Installing applications"])
+
+    def test_no_wait_means_no_extra_event(self):
+        self.run_job([APT_STEP])
+        self.assertEqual([e["msg"] for e in self.host.of("step") if e["status"] == "running"], ["Installing applications"])
+
+    def test_a_job_waits_for_the_network_once(self):
+        self.net = False
+        self.run_job([APT_STEP, SYSTEM, {"action": "desktop.install", "id": "labwc"}])
+        f = [e for e in self.host.of("step") if e["status"] == "failed"]
+        self.assertEqual([e["code"] for e in f], ["no_network"] * 3)
+        self.assertLess(sum(self.clk.slept), 200)
+        self.assertEqual(len([e for e in self.host.of("step") if e["msg"] == WAIT]), 18)
+
+    def test_the_next_job_waits_again(self):
+        self.net = False
+        a = self.agent()
+        a.run_job({"id": "j-1", "steps": [APT_STEP]})
+        before = sum(self.clk.slept)
+        self.net = True
+        a.run_job({"id": "j-2", "steps": [APT_STEP]})
+        self.assertEqual(sum(self.clk.slept), before)
+        self.assertEqual(self.host.of("step")[-1]["status"], "ok")
+
+
+class AccountRetry(base.Case):
+    def with_account(self, line, groups=True, home=True):
+        self.make_root()
+        with open(self.root / "etc/passwd", "a") as f:
+            f.write(line)
+        name, uid = line.split(":")[0], line.split(":")[2]
+        if groups:
+            g = (self.root / "etc/group").read_text().replace("audio:x:29:", "audio:x:29:" + name).replace("video:x:44:", "video:x:44:" + name)
+            (self.root / "etc/group").write_text(g)
+        if home:
+            (self.root / ("home/" + name)).mkdir(parents=True, exist_ok=True)
+
+    def setup_job(self, name="bob"):
+        self.run_job([{"action": "user.setup", "name": name, "password": "retry-pw"}])
+        return self.final()[0]
+
+    def test_the_retry_takes_the_account_that_this_setup_made(self):
+        self.with_account("bob:x:1001:1001::/home/bob:/bin/bash\n")
+        s, m = self.setup_job()
+        self.assertEqual(s, "ok", m)
+        self.assertEqual(self.runner.called("useradd"), [])
+        self.assertEqual([c.input for c in self.runner.called("chpasswd")], ["bob:retry-pw\n"])
+
+    def test_it_still_refuses_what_that_setup_cannot_have_made(self):
+        cases = (("bob:x:1001:1001::/home/bob:/bin/bash\n", dict(groups=False)),
+                 ("bob:x:1001:1001::/home/bob:/bin/bash\n", dict(home=False)),
+                 ("bob:x:1001:1001::/home/bob:/usr/sbin/nologin\n", {}),
+                 ("bob:x:999:999::/home/bob:/bin/bash\n", {}),
+                 ("daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n", {}),
+                 ("bob:x:65534:65534::/home/bob:/bin/bash\n", {}))
+        for line, kw in cases:
+            self.setUp_again()
+            self.with_account(line, **kw)
+            name = line.split(":")[0]
+            s, m = self.setup_job(name)
+            self.assertEqual((s, [e["code"] for e in self.host.of("step") if e["status"] == "failed"]),
+                             ("failed", ["account_refused"]), line)
+            self.assertEqual(self.runner.called("chpasswd"), [], line)
+
+
+class SpaceRules(base.Case):
+    def setUp(self):
+        super().setUp()
+        self.make_root(tux_user=True)
+
+    def check(self, free, items):
+        a = self.agent(free_mb=lambda: free)
+        a.need_space(items)
+
+    def test_the_boundary(self):
+        item = [{"installed_mb": 100}]
+        self.check(100, item)  # as much as needed is enough
+        with self.assertRaises(agent.StepError) as cm:
+            self.check(99, item)
+        self.assertEqual(cm.exception.code, "no_space")
+
+    def test_the_download_size_counts_when_given(self):
+        item = [{"installed_mb": 100, "download_mb": 40}]
+        self.check(140, item)
+        with self.assertRaises(agent.StepError):
+            self.check(139, item)
+        self.check(5, [{"download_mb": 400}])  # a download size alone is no known size
+        self.check(5, [{"title": "x"}])
+
+    def test_a_disk_that_cannot_be_read_skips_the_check(self):
+        self.check(None, [{"installed_mb": 100}])
+        self.assertIsNone(caps_mod.disk_free_mb("/no/such/root/ever"))
+        self.assertEqual(caps_mod.build_caps(self.runner, "/no/such/root/ever", agent.load_catalogue(str(ADD)),
+                                             lambda *a: False)["disk_free_mb"], 0)
+
+
+class ScrubRules(unittest.TestCase):
+    def sink(self, secrets):
+        out = []
+        return out, agent.LogSink(out.append, secrets, interval=0)
+
+    def test_the_hold_back_is_the_secret_length_minus_one(self):
+        for first, second in (("pre abc", "d post"), ("pre a", "bcd post"), ("pre ab", "cd post")):
+            out, sink = self.sink(["abcd"])
+            sink.add(first)
+            sink.add(second)
+            sink.flush()
+            self.assertEqual("".join(out), "pre *** post", (first, second))
+
+    def test_the_longest_secret_goes_first(self):
+        self.assertEqual(agent.scrub("x abcdefgh y", ["abcd", "abcdefgh"]), "x *** y")
+
+    def test_output_without_a_secret_is_not_delayed_past_flush(self):
+        out, sink = self.sink([])
+        sink.add("plain")
+        self.assertEqual("".join(out), "plain")  # no secret, nothing held
+
+
+class LoggedLines(ProcCase):
+    def test_the_logged_command_has_no_status_option(self):
+        self.run_job([APT_STEP])
+        logs = "".join(e["text"] for e in self.host.of("log"))
+        self.assertIn("$ apt-get update", logs)
+        self.assertNotIn("Status-Fd", logs)
+        self.assertNotIn("@status-fd@", logs)
+
+    def test_a_program_that_exits_0_on_term_ends_its_step_ok_and_the_cancel_applies_next(self):
+        self.script(Path(self.fake) / "bin" / "sh", FAKE_SH)
+        (self.fake / "sh.mode").write_text("term_ok")
+        t, box = self.start_job([{"action": "additions.install"}, {"action": "hostname.set", "name": "later"}])
+        self.wait_for_file("started")
+        self.host.set_cancel()
+        self.finish_job(t, box)
+        self.assertTrue((self.fake / "got_term").exists())
+        self.assertEqual([self.final()[0], self.final()[1]], [("ok", "Tuxedo Additions are installed"), ("skipped", "Cancelled")])
+
+
+class HostnameShortcut(base.Case):
+    def test_a_name_that_is_set_leaves_both_files_alone(self):
+        self.make_root(tux_user=True)
+        hosts = self.root / "etc/hosts"
+        hosts.write_text("127.0.0.1\tlocalhost\n127.0.1.1\ttux\n")
+        os.utime(hosts, ns=(10**9, 10**9))
+        self.agent().run_job({"id": "j-1", "steps": [{"action": "hostname.set", "name": "tux"}]})
+        self.assertEqual(self.runner.called("hostnamectl"), [])
+        self.assertEqual(hosts.stat().st_mtime_ns, 10**9)
+        self.assertEqual(self.final()[0][1], "Host name is tux already")
+
+
+class PercentRules(unittest.TestCase):
+    def test_a_value_out_of_range_is_clamped_in_its_phase(self):
+        for line, want in (("pmstatus:a:-4:x", 50), ("pmstatus:a:900:x", 100), ("dlstatus:1:100000:x", 50), ("dlstatus:1:-9:x", 10)):
+            out = []
+            agent.Progress(out.append, lambda: 0.0, 0).line(line)
+            self.assertEqual(out, [want], line)
 
 
 class Machinery(unittest.TestCase):

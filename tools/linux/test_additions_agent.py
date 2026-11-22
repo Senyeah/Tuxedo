@@ -210,8 +210,9 @@ class FakeRunner:
     def called(self, *prefix):
         return [c for c in self.calls if c.argv[: len(prefix)] == list(prefix)]
 
-    def run(self, argv, input=None, timeout=None, env=None, on_output=None, cancel=None, on_status=None):
+    def run(self, argv, input=None, timeout=None, env=None, on_output=None, cancel=None, on_status=None, grace=None):
         self.calls.append(Call(list(argv), input, dict(env or {}), len(self.host.events) if self.host else 0))
+        self.calls[-1].timeout, self.calls[-1].grace = timeout, grace
         for h in self.hooks:
             h(argv)
         rc, out = 0, ""
