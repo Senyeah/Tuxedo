@@ -12,7 +12,7 @@ import SwiftUI
 ///   TUX_SETUP_ROUTE=other|file|stik|troll|jail   push that page on top
 ///   TUX_SETUP_WAYS=default|ios26|stik|nohelper   the facts of "Other Ways to Allow Linux"
 /// States: fresh pairing pairing-code pairing-limited pairing-fail-network|announce|timeout|background|failed|save
-///   vpn connect connecting stalled preparing check-unreachable check-cellular check-retrying check-closed check-slow
+///   vpn connect connecting stalled preparing check-unreachable check-cellular check-retrying check-closed check-slow check-notice
 ///   test test-fail test-reset test-nostart test-region test-cellular done other-stik
 ///   ns-chip ns-ios26 ns-old ns-livecontainer ns-nohelper
 enum SetUpLinuxDebug {
@@ -114,6 +114,7 @@ enum SetUpLinuxDebug {
         case "check-retrying": m = machine(facts(network: .cellularOnly), [.prepareDone(.failed(timeout))])
         case "check-closed": m = machine(facts(), [.prepareDone(.failed("connection reset by peer"))])
         case "check-slow": m = machine(facts(), [.timerFired(.prepareStall)])
+        case "check-notice": m = machine(facts(), [.timerFired(.prepareNotice)])
         case "test": m = machine(facts(checked: true), [.helperStarted])
         case "test-fail": m = machine(facts(checked: true), [.helperStarted, .attachTimeout])
         case "test-reset":

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-// The pure core of the Set Up Linux page: which steps exist, which one is current, what each failure shows,
-// where a kill and return lands, and the texts. No UIKit, no engine calls. Needs ReadinessMachine.swift and
-// JIT/JITNetworkAdvice.swift. SetUpLinuxView.swift draws it and runs the actions.
+// Pure core of the Set Up Linux page: steps, failures, kill and return, texts. Needs ReadinessMachine.swift and JIT/JITNetworkAdvice.swift.
 
 /// Why the built-in helper cannot run, as a kind (`ReadinessFacts.helperUnavailable` holds only the helper's own words).
 enum SetUpLinuxHelperState: Equatable {
@@ -93,7 +91,7 @@ enum SetUpLinuxModel {
     static func page(machine m: ReadinessMachine, env: SetUpLinuxEnvironment,
                      pairing: SetUpLinuxPairingView = SetUpLinuxPairingView()) -> SetUpLinuxPage {
         let mode = mode(machine: m, env: env)
-        let intro = ["iOS must allow Tuxedo to run Linux on this \(env.device). You do this once, and nothing leaves the \(env.device)."]
+        let intro = ["Allow Linux once on this \(env.device). Nothing leaves the \(env.device)."]
         switch mode {
         case .notSupported(let kind):
             let text = notSupportedText(kind, device: env.device)
@@ -124,6 +122,9 @@ enum SetUpLinuxModel {
 
     static func mode(machine m: ReadinessMachine, env: SetUpLinuxEnvironment) -> SetUpLinuxMode {
         if env.chipTooOld { return .notSupported(.chipTooOld) }
+        // Linux already works (a debugger at launch, a held region, a device that grants its own): whatever the system or container.
+        let f = m.facts
+        if f.launchReady || f.regionHeld || f.silentCheck == .ready || f.canGrantOwnJIT { return .done }
         let method = m.facts.method
         if method != .builtIn { return .otherMethod(method) }
         switch env.helper {
@@ -199,7 +200,7 @@ enum SetUpLinuxModel {
             }
             row.note = "Pairing stops after 5 minutes."
             if p.backgroundLimited {
-                row.detail.append("This copy of Tuxedo can wait only 30 seconds in the background. Open Settings straight away.")
+                row.detail.append("Open Settings now. Tuxedo can wait only 30 seconds in the background.")
             }
             row.buttons = [SetUpLinuxButton(action: .openSettings, title: "Open Settings"),
                            SetUpLinuxButton(action: .cancelPairing, title: "Cancel Pairing")]
@@ -214,21 +215,20 @@ enum SetUpLinuxModel {
     }
 
     private static func fillVPN(_ row: inout SetUpLinuxRow, _ env: SetUpLinuxEnvironment) {
-        row.detail = ["LocalDevVPN is a free app.", "It lets Tuxedo reach this \(env.device) from the \(env.device) itself.",
-                      "Tuxedo cannot install it for you."]
+        row.detail = ["LocalDevVPN is a free app that lets Tuxedo reach this \(env.device).", "Tuxedo cannot install it for you."]
     }
 
     private static func fillCheck(_ row: inout SetUpLinuxRow, _ m: ReadinessMachine, _ env: SetUpLinuxEnvironment) {
         switch m.check {
         case .connecting(let stalled):
             if stalled {
-                row.detail = ["LocalDevVPN is not connected.", "Open it and tap Connect."]
+                row.detail = ["Open LocalDevVPN and tap Connect."]
                 row.buttons = [SetUpLinuxButton(action: .openLocalDevVPN, title: "Open LocalDevVPN")]
             } else {
                 row.detail = ["Tuxedo is connecting LocalDevVPN.", "If iOS asks to add a VPN setting, tap Allow."]
             }
         case .preparing:
-            row.detail = ["Tuxedo is preparing this \(env.device)."]
+            row.detail = ["Tuxedo is preparing this \(env.device)."] + (m.prepareSlow ? [slowLine] : [])
         case .retrying(let next):
             row.detail = [JITRetryPolicy.statusText(nextAttempt: next)]
         case .resetting:
@@ -251,7 +251,7 @@ enum SetUpLinuxModel {
             var buttons = text.buttons
             if m.showsResetSupport {
                 buttons.append(SetUpLinuxButton(action: .resetSupportFiles, title: "Reset Support Files"))
-                row.note = "This deletes the files Tuxedo prepared. Tuxedo prepares them again."
+                row.note = "Tuxedo deletes the files it prepared, then prepares them again."
             }
             row.buttons = buttons
             return
@@ -260,8 +260,16 @@ enum SetUpLinuxModel {
             row.detail = [JITRetryPolicy.statusText(nextAttempt: next)]
             return
         }
-        row.detail = ["Tuxedo turns Linux support on once, to test it.", "This takes up to 90 seconds.", "Keep Tuxedo open."]
+        if m.connect == .preparing {
+            row.detail = ["Tuxedo is preparing this \(env.device)."] + (m.prepareSlow ? [slowLine] : [])
+            return
+        }
+        row.detail = ["Tuxedo tests Linux support for up to 90 seconds. Keep Tuxedo open."]
     }
+
+    /// Shown from 90 s of a check, with no failure.
+    static let slowLine = "This can take a few minutes on a slow network."
+
 
     // MARK: Primary button
 
@@ -307,18 +315,17 @@ enum SetUpLinuxModel {
         let settings = SetUpLinuxButton(action: .openSettings, title: "Open Settings")
         switch kind {
         case .localNetworkRefused:
-            return (["Tuxedo cannot find this device on the network.",
-                     "Turn on Local Network for Tuxedo in Settings, Apps, Tuxedo."], [settings, again])
+            return (["Turn on Local Network for Tuxedo in Settings, Apps, Tuxedo."], [settings, again])
         case .cannotAnnounce:
-            return (["Tuxedo could not announce itself.", "Check that Wi-Fi is on."], [again])
+            return (["Tuxedo could not announce itself. Turn on Wi-Fi."], [again])
         case .timedOut:
-            return (["Pairing timed out.", "Tap Start Pairing. Finish within 5 minutes."], [start])
+            return (["Pairing timed out. Tap Start Pairing and finish within 5 minutes."], [start])
         case .backgroundEnded:
-            return (["iOS stopped Tuxedo before pairing finished.", "Tap Start Pairing. Go to Settings straight away."], [start])
+            return (["iOS stopped Tuxedo before pairing finished. Tap Start Pairing, then open Settings at once."], [start])
         case .failed:
-            return (["Pairing failed.", "Tap Start Pairing to try again."], [start])
+            return (["Pairing failed. Tap Start Pairing."], [start])
         case .fileNotSaved:
-            return (["Pairing finished, but Tuxedo could not save it.", "Tap Start Pairing to try again."], [start])
+            return (["Tuxedo could not save the pairing. Tap Start Pairing."], [start])
         }
     }
 
@@ -340,27 +347,25 @@ enum SetUpLinuxModel {
         case .unreachable:
             return make(["Tuxedo could not reach this \(device).", "Connect LocalDevVPN, then try again."], [connectHere, retry])
         case .pairingRefused:
-            return make(["This \(device) closed the connection.", "It may no longer accept the pairing.",
-                         "Pair again. Check that LocalDevVPN is connected."], [connectHere, pairAgain], primary: pairAgain)
+            return make(["This \(device) no longer accepts the pairing. Pair again.", "Check that LocalDevVPN is connected."],
+                        [connectHere, pairAgain], primary: pairAgain)
         case .cellularOnly:
-            return make(["LocalDevVPN can show Connected while iOS still sends data over cellular.",
-                         "Turn Cellular Data off in Control Center. Wait 2 seconds. Turn it on.",
-                         "Or join any Wi-Fi once. A hotspot works.",
-                         "Keep LocalDevVPN connected. Turn off other VPNs, such as Tailscale."], [connectHere, retry])
+            return make(["LocalDevVPN can show Connected while iOS uses cellular. Join any Wi-Fi once, "
+                         + "or turn Cellular Data off and on, and turn off other VPNs."], [connectHere, retry])
         case .vpnNotConnected:
-            return make(["LocalDevVPN is not connected.", "Open it and tap Connect."], [open], primary: open)
+            return make(["Open LocalDevVPN and tap Connect."], [open], primary: open)
         case .vpnMissing:
             return make(["LocalDevVPN is not installed.", "Get it from the App Store."], [get], primary: get)
         case .noPairing:
             return make(["Linux support needs pairing again."], [pairAgain], primary: pairAgain)
         case .helperTimeout:
-            return make(["Linux support did not turn on.", "Check that LocalDevVPN is connected."], [retry])
+            return make(["Linux support did not turn on. Connect LocalDevVPN and try again."], [retry])
         case .helperNotStarted:
-            return make(["Tuxedo could not start its helper.", "Close Tuxedo and open it again."], [retry])
+            return make(["Tuxedo's helper did not start. Close Tuxedo and open it again."], [retry])
         case .prepareTimeout:
-            return make(["Preparing this \(device) took too long.", "Check that LocalDevVPN is connected."], [retry])
+            return make(["Preparing this \(device) took too long. Connect LocalDevVPN and try again."], [retry])
         case .scriptMissing:
-            return make(["This copy of Tuxedo is missing a file.", "Install Tuxedo again."], [])
+            return make(["Install Tuxedo again, because a file is missing."], [])
         case .helperUnavailable(let reason):
             return make([reason], [])
         case .regionNotHeld(let reason):
@@ -370,7 +375,7 @@ enum SetUpLinuxModel {
         case .other(let message):
             return make(["Linux support did not turn on.", message], [retry])
         case .externalTimeout(.stikDebug):
-            return make(["StikDebug did not attach within 1 minute.", "Check that StikDebug is installed."], [retry])
+            return make(["StikDebug did not attach. Check that it is installed."], [retry])
         case .externalTimeout(.trollStore):
             return make(["TrollStore did not turn Linux support on.", "Turn on URL Scheme in TrollStore's Settings."], [retry])
         case .externalMissing(.stikDebug):
@@ -378,7 +383,7 @@ enum SetUpLinuxModel {
         case .externalMissing(.trollStore):
             return make(["Tuxedo could not open TrollStore."], [])
         case .jailbreakNotAllowed:
-            return make(["Turn on Allow JIT in Apps in Dopamine.", "Open Tuxedo again."], [])
+            return make(["Turn on Allow JIT in Apps in Dopamine, then open Tuxedo again."], [])
         }
     }
 
@@ -389,16 +394,15 @@ enum SetUpLinuxModel {
         let other = SetUpLinuxButton(action: .otherWays, title: "Other Ways to Allow Linux")
         switch kind {
         case .chipTooOld:
-            return (["Linux does not run on this \(device).", "Tuxedo needs an A14 or M1 chip or newer."], close)
+            return (["Linux does not run on this \(device).", "Linux needs an A14 or M1 chip or newer."], close)
         case .pairsOnlyFromIOS27:
-            return (["This \(device) cannot pair with itself on iOS 26.", "Use a pairing file or another way."], other)
+            return (["This \(device) cannot pair with itself on iOS 26.", "On iOS 26, use a pairing file or another way."], other)
         case .oldSystem:
-            return (["This iOS version cannot run Linux with the built-in helper.",
-                     "Use StikDebug, TrollStore or a jailbreak."], other)
+            return (["To run Linux on this iOS version, use StikDebug, TrollStore or a jailbreak."], other)
         case .liveContainer:
-            return (["Tuxedo cannot use its helper inside LiveContainer.", "Use StikDebug."], other)
+            return (["Tuxedo cannot use its helper inside LiveContainer.", "Inside LiveContainer, use StikDebug."], other)
         case .helperMissing:
-            return (["This copy of Tuxedo has no helper.", "Install Tuxedo again. Keep its app extensions."], close)
+            return (["This copy of Tuxedo has no helper.", "Install Tuxedo again and keep its app extensions."], close)
         case .simulator:
             return (["The simulator cannot allow Linux.", "Use a real \(device)."], close)
         }
@@ -421,6 +425,7 @@ enum SetUpLinuxModel {
         var f = ReadinessFacts()
         f.hasPairing = m.facts.hasPairing
         f.checked = m.facts.hasPairing && m.facts.checked
+        f.distrusted = m.facts.hasPairing && m.facts.distrusted
         f.vpnInstalled = m.facts.vpnInstalled
         f.vpnConnected = m.facts.vpnConnected
         f.method = m.facts.method
@@ -462,7 +467,7 @@ enum SetUpLinuxModel {
     /// The method the person chose, without the app's own type (this file has no UIKit).
     enum JITMethodKind: Equatable { case automatic, stikDebug, trollStore, jailbreak, builtIn }
 
-    static let otherWaysIntro = "Tuxedo needs special permission to run Linux. Choose how to give it to your device."
+    static let otherWaysIntro = "Choose how to give Tuxedo permission to run Linux."
 
     static func otherWays(_ f: OtherWaysFacts) -> [OtherWay] {
         let helperOK = f.helper == .available
@@ -485,7 +490,7 @@ enum SetUpLinuxModel {
             OtherWay(kind: .jailbreak, title: "Use a Jailbreak",
                      detail: f.debuggedAtLaunch ? "Linux support was already on when Tuxedo opened."
                         : f.jailbroken ? "A jailbreak was found. Turn on Allow JIT in Apps."
-                        : "Turn on Allow JIT in Apps in Dopamine. Open Tuxedo again.",
+                        : "Turn on Allow JIT in Apps in Dopamine.",
                      done: f.method == .jailbreak || f.debuggedAtLaunch, enabled: true),
         ]
     }
@@ -494,7 +499,7 @@ enum SetUpLinuxModel {
         ["On a computer, make the pairing file for this \(device).", "Save it to Files or AirDrop it to this \(device).",
          "Tap Choose Pairing File."]
     }
-    static let pairingFileFooter = "The file stays in Tuxedo. Tuxedo sends it only to its own helper."
+    static let pairingFileFooter = "The file stays in Tuxedo and goes only to its helper."
 
     static func stikDebugSteps(device: String) -> [String] {
         ["Install StikDebug.", "Import this \(device)'s pairing file into StikDebug.", "Install and connect LocalDevVPN.",

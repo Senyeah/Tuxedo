@@ -67,7 +67,7 @@ private enum TuxJITWork {
                 case .unreachable(let reason), .preparationFailed(let reason):
                     return .init(success: false, message: reason + portNote, txmPresent: StikJIT.isTXMPresent)
                 @unknown default:
-                    return .init(success: false, message: "StikJIT returned an unknown preparation state.",
+                    return .init(success: false, message: "The helper returned an unknown preparation state.",
                                  txmPresent: StikJIT.isTXMPresent)
                 }
             case .enable:
@@ -75,7 +75,7 @@ private enum TuxJITWork {
                       let scriptBase64 = request.scriptBase64, !scriptBase64.isEmpty else {
                     throw NSError(domain: "TuxJITHelper", code: 2,
                                   userInfo: [NSLocalizedDescriptionKey:
-                                    "The target process or Tuxedo's JIT script was not provided."])
+                                    "The target process or Tuxedo's script was not provided."])
                 }
                 try StikJIT.enableJIT(
                     targetPID: targetPID,

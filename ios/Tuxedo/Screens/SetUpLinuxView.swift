@@ -87,7 +87,6 @@ struct SetUpLinuxView: View {
         .readableWidth()
         .listSectionSpacing(.compact)
         .contentMargins(.top, 0, for: .scrollContent)
-        .softBottomEdge()
         // Large text pushes the current step off the screen: bring it back when the step changes.
         .task(id: page.current) {
             guard type.isAccessibilitySize, let current = page.current else { return }
@@ -325,21 +324,15 @@ private struct SetUpLinuxSheetSize: ViewModifier {
 }
 
 extension View {
-    /// The list fades out under the bottom buttons instead of running behind them.
-    @ViewBuilder func softBottomEdge() -> some View {
-        if #available(iOS 26.0, *) { scrollEdgeEffectStyle(.soft, for: .bottom) } else { self }
-    }
-}
-
-extension View {
-    /// Buttons under the content: a bar that keeps its own edge effect on iOS 26, or nothing when the caller puts them in the page.
+    /// The buttons sit under the list, not over it, so they never cover a row; at accessibility sizes the caller puts them in the list.
     @ViewBuilder func bottomBar<Bar: View>(pinned: Bool, @ViewBuilder _ bar: () -> Bar) -> some View {
-        if !pinned {
-            self
-        } else if #available(iOS 26.0, *) {
-            safeAreaBar(edge: .bottom, spacing: 0) { bar() }
+        if pinned {
+            VStack(spacing: 0) {
+                self
+                bar().background(Color(uiColor: .systemGroupedBackground))
+            }
         } else {
-            safeAreaInset(edge: .bottom, spacing: 0) { bar() }
+            self
         }
     }
 }

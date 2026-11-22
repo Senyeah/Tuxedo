@@ -142,8 +142,8 @@ final class JITCoordinator: ObservableObject {
     var automaticDescription: String {
         switch resolvedMethod {
         case .stikDebug: return "StikDebug is installed, so Tuxedo will open it."
-        case .trollStore: return "TrollStore is installed, so Tuxedo will ask it to enable JIT."
-        case .jailbreak: return "This device is jailbroken, so JIT comes from the jailbreak's Allow JIT in Apps setting."
+        case .trollStore: return "TrollStore is installed, so Tuxedo will ask it to turn on Linux support."
+        case .jailbreak: return "This device is jailbroken, so Linux support comes from the jailbreak's Allow JIT in Apps setting."
         default: return hasPairing
             ? "Tuxedo will use its paired built-in helper."
             : "StikDebug, TrollStore and a jailbreak were not found, so Tuxedo will use its built-in helper."
@@ -304,7 +304,7 @@ final class JITCoordinator: ObservableObject {
             advice = nil
         case .ready:
             if old.connect != .ready && old.connect != .idle {
-                status = "JIT is on."
+                status = "Linux support is on."
                 error = nil
                 attachGeneration += 1
                 log("JIT is on")
@@ -351,10 +351,10 @@ final class JITCoordinator: ObservableObject {
     private func connectStatus(_ m: ReadinessMachine) -> String? {
         switch m.connect {
         case .preparing: return "Checking LocalDevVPN and the Developer Disk Image…"
-        case .startingHelper: return "Starting Tuxedo's JIT helper…"
+        case .startingHelper: return "Starting Tuxedo's helper…"
         case .waitingHelper: return "Waiting for the helper to attach…"
         case .waitingExternal(.stikDebug): return "Waiting for StikDebug to attach…"
-        case .waitingExternal(.trollStore): return "Waiting for TrollStore to enable JIT…"
+        case .waitingExternal(.trollStore): return "Waiting for TrollStore to turn on Linux support…"
         case .retrying(let next): return JITRetryPolicy.statusText(nextAttempt: next)
         default: return nil
         }
@@ -374,18 +374,18 @@ final class JITCoordinator: ObservableObject {
             advice = JITNetworkAdvice.advice(forHelperMessage: message, situation: networkSituation)
             return advice?.message ?? message
         case .helperUnavailable(let reason): return reason
-        case .helperNotStarted: return "Tuxedo's JIT helper did not start. Close Tuxedo, open it again and try again."
-        case .prepareTimeout: return "The setup check took too long. Check that LocalDevVPN is connected, then try again."
-        case .scriptMissing: return "Tuxedo's JIT script is missing from this installation. Reinstall Tuxedo."
+        case .helperNotStarted: return "Tuxedo's helper did not start. Close Tuxedo and open it again."
+        case .prepareTimeout: return "The setup check took too long. Connect LocalDevVPN and try again."
+        case .scriptMissing: return "A file is missing from this installation. Reinstall Tuxedo."
         case .externalTimeout(.stikDebug): return "StikDebug did not attach within a minute. Make sure it's installed and try again."
         case .externalTimeout(.trollStore):
-            return "TrollStore did not enable JIT. In TrollStore's Settings turn on URL Scheme, and make sure Tuxedo was "
+            return "TrollStore did not turn on Linux support. In TrollStore's Settings turn on URL Scheme, and make sure Tuxedo was "
                  + "installed through TrollStore (or is signed with get-task-allow)."
-        case .externalMissing(.stikDebug): return "StikDebug is not installed. Install it, or set up Built-in StikJIT."
+        case .externalMissing(.stikDebug): return "StikDebug is not installed. Install it, or use the built-in helper."
         case .externalMissing(.trollStore):
             return "TrollStore could not be opened. Install Tuxedo through TrollStore, or choose another method."
         case .jailbreakNotAllowed: return "Turn on Allow JIT in Apps in Dopamine's settings, then open Tuxedo again."
-        case .regionNotHeld(let reason): return reason ?? JITBootstrap.lastFailure ?? "Tuxedo could not claim the JIT region."
+        case .regionNotHeld(let reason): return reason ?? JITBootstrap.lastFailure ?? "Tuxedo could not reserve memory for Linux."
         case .other(let message): return message
         }
     }

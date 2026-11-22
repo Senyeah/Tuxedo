@@ -94,7 +94,7 @@ enum JITBootstrap {
             TuxLog.log("jit", "JIT region made by Tuxedo itself (simulator)")
             return true
         }
-        lastFailure = "The simulator refused the JIT region; see tux.log."
+        lastFailure = "The simulator refused memory for Linux; see tux.log."
         return false
         #else
         // Before iOS 26 Tuxedo can make the region itself where the device allows it (a jailbreak,
@@ -153,7 +153,7 @@ enum JITBootstrap {
                         + "mapping either, so no executable memory could be "
                         + "claimed. This happens when Tuxedo was opened from StikDebug's "
                         + "app list, which attaches without Tuxedo's script: open Tuxedo "
-                        + "from the Home Screen and tap Turn On JIT. It also happens "
+                        + "from the Home Screen and try again. It also happens "
                         + "inside another container app."
         }
         TuxLog.log("jit", ok ? "JIT region secured; it will be handed to QEMU later"

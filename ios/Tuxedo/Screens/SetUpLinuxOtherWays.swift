@@ -132,7 +132,6 @@ struct SetUpLinuxFileView: View {
             if type.isAccessibilitySize { Section { chooseButton }.listRowBackground(Color.clear) }
         }
         .readableWidth()
-        .softBottomEdge()
         .navigationTitle("Use a Pairing File")
         .navigationBarTitleDisplayMode(.inline)
         .bottomBar(pinned: !type.isAccessibilitySize) { chooseButton }
