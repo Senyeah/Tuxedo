@@ -119,6 +119,9 @@ int tux_vm_forward_state(uint16_t phone_port, char *addrs, size_t cap, int *err)
 /* The phone's status for a Linux guest (host/status.h). Any time, before boot too; kept for the next machine.
    state: UIDeviceBatteryState (0 unknown, 1 unplugged, 2 charging, 3 full); level 0-100, or -1. */
 void tux_vm_set_battery(int level, int state);
+/* A real temperature in 0.01 C for sensor 0 battery, 1 SoC, 2 skin, or INT_MIN when there is none. Set before boot:
+   the guest's tree lists only the sensors that have a value then. */
+void tux_vm_set_temperature(int sensor, int centi_degrees);
 void tux_vm_set_brightness(double level); /* 0 to 1 */
 void tux_vm_set_volume(double level);     /* 0 to 1 */
 int tux_vm_set_timezone(const char *name); /* -1: not a zone name */

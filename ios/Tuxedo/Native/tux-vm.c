@@ -458,6 +458,7 @@ void tux_share_set_keyboard_height(double fraction) { hv_share_set_keyboard_heig
 
 /* vm.c keeps the mode and gives it to the board's display once one exists. */
 void tux_vm_set_battery(int level, int state) { hv_vm_set_battery(level, state); }
+void tux_vm_set_temperature(int sensor, int centi_degrees) { hv_vm_set_temperature(sensor, centi_degrees); }
 void tux_vm_set_brightness(double level) { hv_vm_set_brightness(level); }
 void tux_vm_set_volume(double level) { hv_vm_set_volume(level); }
 int tux_vm_set_timezone(const char *name) { return hv_vm_set_timezone(name); }

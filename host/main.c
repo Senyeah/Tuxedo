@@ -449,9 +449,15 @@ static void additions_line(const char *line) {
     }
 }
 
+static const char *tempstr(int cdeg, char *buf) {
+    if (cdeg == HV_TEMP_UNKNOWN) return "-";
+    snprintf(buf, 16, "%.2f", cdeg / 100.0);
+    return buf;
+}
+
 /* HV_INPUT_FILE lines for the virt board: rel DX DY, rclick, msleep MS, tpframe (ends a touch batch), mode WxH [SCALE] (live display mode).
    vgpustats prints the guest's cursor updates, cursor images, scanout flushes and the presenter's presents so far.
-   Device status: battery LEVEL unplugged|charging|full|unknown, brightness F, volume F, tz NAME, and status (prints it). HV_STATUS_LOG=1 logs the guest's requests.
+   Device status: battery LEVEL unplugged|charging|full|unknown, temp battery|soc|skin DEGREES|unknown, brightness F, volume F, tz NAME, and status (prints it). HV_STATUS_LOG=1 logs the guest's requests.
    Touchscreen: ts SLOT PHASE X Y, tsframe, tscancel, tsmode 0|1.
    Remote screen USB devices: rplug 0|1, rts SLOT PHASE X Y, rtsframe, rtscancel, rmouse DX DY BUTTONS WHEEL120 PAN120.
    Files folders: folder add NAME PATH ro|cow|rw, folder remove NAME, folder offline NAME, folder online NAME, folders;
@@ -483,6 +489,15 @@ static int virt_input(const char *line) {
                 if (!strcmp(state, states[k])) s = k;
         if (s < 0) fprintf(stderr, "tuxvm: input: %s: want battery LEVEL unplugged|charging|full|unknown\n", line);
         else hv_vm_set_battery(a, s);
+    } else if (!strncmp(line, "temp ", 5)) {
+        char name[16] = "", val[32] = "";
+        static const char *const names[] = {"battery", "soc", "skin"};
+        int which = -1;
+        if (sscanf(line + 5, "%15s %31s", name, val) == 2)
+            for (int k = 0; k < HV_TEMPS; k++)
+                if (!strcmp(name, names[k])) which = k;
+        if (which < 0) fprintf(stderr, "tuxvm: input: %s: want temp battery|soc|skin DEGREES|unknown\n", line);
+        else hv_vm_set_temperature(which, strcmp(val, "unknown") ? (int)lround(atof(val) * 100) : HV_TEMP_UNKNOWN);
     } else if (!strncmp(line, "brightness ", 11)) {
         hv_vm_set_brightness(atof(line + 11));
     } else if (!strncmp(line, "volume ", 7)) {
@@ -500,7 +515,10 @@ static int virt_input(const char *line) {
                 (unsigned long long)c.presents);
     } else if (!strcmp(line, "status")) {
         HvStatusView v;
+        char tb[3][16];
         hv_status_get(&v);
+        fprintf(stderr, "tuxvm: status: temp battery %s soc %s skin %s\n", tempstr(v.temp_cdeg[0], tb[0]), tempstr(v.temp_cdeg[1], tb[1]),
+                tempstr(v.temp_cdeg[2], tb[2]));
         fprintf(stderr, "tuxvm: status: battery %d state %d current %d mA, brightness %.3f, volume %.2f%s, tz %s, seq %lu\n",
                 v.battery_level, v.battery_state, v.current_ma, v.brightness, v.volume, v.muted ? " muted" : "",
                 v.tz[0] ? v.tz : "-", v.seq);
