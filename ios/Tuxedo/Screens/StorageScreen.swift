@@ -108,7 +108,7 @@ struct StorageScreen: View {
                 if !report.saved.isEmpty {
                     Section {
                         ForEach(report.saved) { s in
-                            row(name: s.name, detail: ByteText.string(s.bytes) + (s.inUse ? ", in use" : ""))
+                            row(name: s.name, detail: sizeText(s.bytes) + (s.inUse ? ", in use" : ""))
                                 .swipeActions { if !s.inUse { deleteAction("saved:" + s.id) } }
                         }
                     } header: { Text("Saved System Files").textCase(nil) }
@@ -118,7 +118,7 @@ struct StorageScreen: View {
                     Section {
                         ForEach(report.unfinished) { u in
                             HStack {
-                                row(name: u.name, detail: ByteText.string(u.bytes) + ", stopped")
+                                row(name: u.name, detail: sizeText(u.bytes) + ", stopped")
                                 if let image = u.image {
                                     Button("Resume") { LinuxInstaller.shared.download(image) }
                                         .buttonStyle(.bordered)
@@ -157,7 +157,7 @@ struct StorageScreen: View {
                 .padding(.vertical, 4)
                 ForEach(r.segments, id: \.segment) { s in
                     LabeledContent {
-                        Text(ByteText.string(s.bytes))
+                        Text(sizeText(s.bytes))
                     } label: {
                         Label {
                             Text(s.segment.title)
@@ -170,7 +170,7 @@ struct StorageScreen: View {
         }
 
         private func machineRow(_ m: StorageReport.Machine) -> some View {
-            let detail = m.installing ? "Installing" : ByteText.string(m.bytes)
+            let detail = m.installing ? "Installing" : sizeText(m.bytes)
             return Group {
                 if let openMachine {
                     Button { openMachine(m.id) } label: { LabeledContent(m.name, value: detail) }

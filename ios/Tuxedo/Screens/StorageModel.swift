@@ -25,6 +25,9 @@ final class StorageModel: ObservableObject {
     var plan: FreeUpPlan? { report.map(FreeUpPlan.make) }
 
     static func live() async -> StorageReport {
+        #if DEBUG
+        try? await Task.sleep(nanoseconds: ScreensDebug.scanDelay * 1_000_000_000)
+        #endif
         var report = await StorageScan.report()
         #if DEBUG
         if let free = ScreensDebug.freeBytes { report.freeBytes = free }
@@ -89,8 +92,13 @@ extension FreeUpPlan.Group {
 extension FreeUpPlan.Item {
     /// "352 MB, 21/11/2026", or the size alone with no date.
     var detail: String {
-        [ByteText.string(bytes), date?.formatted(date: .numeric, time: .omitted)].compactMap { $0 }.joined(separator: ", ")
+        [sizeText(bytes), date?.formatted(date: .numeric, time: .omitted)].compactMap { $0 }.joined(separator: ", ")
     }
+}
+
+/// A size for a row. Real figures only: a file under 1 MB reads "Under 1 MB", never a rounded zero.
+func sizeText(_ bytes: Int64) -> String {
+    bytes > 0 && bytes < 1_000_000 ? "Under 1 MB" : ByteText.string(bytes)
 }
 
 extension View {

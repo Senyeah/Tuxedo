@@ -18,24 +18,32 @@ struct SettingsScreen: View {
 
     var body: some View {
         NavigationStack(path: $path) {
+            ScrollViewReader { proxy in
             Form {
                 SetUpLinuxSection(readiness: readiness, showSetup: $showSetup)
                 MemorySection()
                 ExternalDisplaySection()
                 if !Device.isPad { iPadScreensLink }
-                LookSection()
-                if Device.isPad { PadMouseSection() } else { PhoneMouseSection(); TrackpadSections() }
-                KeyboardSection()
+                LookSection().id("look")
+                if Device.isPad { PadMouseSection().id("mouse") } else { PhoneMouseSection().id("mouse"); TrackpadSections().id("trackpad") }
+                KeyboardSection().id("keyboard")
                 Section {
                     NavigationLink(value: Route.storage) {
                         LabeledContent("Storage") {
-                            if let r = storage.report { Text(ByteText.string(r.total)) } else { ProgressView() }
+                            if let r = storage.report { Text(r.total == 0 ? "None" : sizeText(r.total)) } else { ProgressView() }
                         }
                     }
                     NavigationLink("Advanced", value: Route.advanced)
                 }
-                aboutSection
-                resetSection
+                aboutSection.id("about")
+                resetSection.id("reset")
+            }
+            .task {
+                if let id = ScreensDebug.scroll {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    proxy.scrollTo(id, anchor: .top)
+                }
+            }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -56,16 +64,6 @@ struct SettingsScreen: View {
             .task { storage.load() }
         }
         .sheet(isPresented: $showSetup) { JITSetupFlow() }
-        .confirmationDialog("Show all hints again?", isPresented: $confirmWarnings, titleVisibility: .visible) {
-            Button("Reset Warnings", role: .destructive) { SettingsReset.resetWarnings() }
-        } message: {
-            Text("Tuxedo shows the trackpad and controls hints again.")
-        }
-        .confirmationDialog("Reset All Settings?", isPresented: $confirmSettings, titleVisibility: .visible) {
-            Button("Reset Settings", role: .destructive) { SettingsReset.resetSettings() }
-        } message: {
-            Text("Appearance, color, keyboard, mouse and trackpad settings go back to their defaults. Machines, downloads and Advanced settings stay.")
-        }
     }
 
     private var iPadScreensLink: some View {
@@ -88,7 +86,19 @@ struct SettingsScreen: View {
     private var resetSection: some View {
         Section {
             Button("Reset Warnings") { confirmWarnings = true }
+                .confirmationDialog("Show all hints again?", isPresented: $confirmWarnings, titleVisibility: .visible) {
+                    Button("Reset Warnings", role: .destructive) { SettingsReset.resetWarnings() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Tuxedo shows the trackpad and controls hints again.")
+                }
             Button("Reset Settings", role: .destructive) { confirmSettings = true }
+                .confirmationDialog("Reset All Settings?", isPresented: $confirmSettings, titleVisibility: .visible) {
+                    Button("Reset Settings", role: .destructive) { SettingsReset.resetSettings() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Appearance, color, keyboard, mouse and trackpad settings go back to their defaults. Machines, downloads and Advanced settings stay.")
+                }
         }
     }
 
@@ -148,6 +158,7 @@ private struct SetUpLinuxSection: View {
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                 }
+                .foregroundStyle(.primary)
                 .accessibilityValue(valueText)
             }
         }
@@ -308,7 +319,7 @@ private struct TrackpadSections: View {
                 Toggle("Swap Buttons", isOn: $swapButtons)
             }
         }
-        group("Haptics", footer: "All adds a tick on touch and a feel that follows the finger. Clicks Only keeps clicks.") {
+        group(nil, footer: "All adds a tick on touch and a feel that follows the finger. Clicks Only keeps clicks.") {
             Picker("Haptics", selection: $haptics) {
                 Text("All").tag(PadHaptics.Level.all)
                 Text("Clicks Only").tag(PadHaptics.Level.clicksOnly)

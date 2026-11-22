@@ -100,7 +100,7 @@ struct SourceCodeScreen: View {
     }
 
     private let offers = [
-        Offer(title: "Tuxedo Additions media: FFmpeg", detail: "walkies.site", url: URL(string: "https://walkies.site/tux-linux-catalogue/source/ffmpeg-9.0.2-tux2/")!),
+        Offer(title: "Additions: FFmpeg", detail: "walkies.site", url: URL(string: "https://walkies.site/tux-linux-catalogue/source/ffmpeg-9.0.2-tux2/")!),
         Offer(title: "U-Boot", detail: "walkies.site", url: URL(string: "https://walkies.site/tux-linux-catalogue/source/u-boot-v2026.10/")!),
         Offer(title: "Debian packages", detail: "snapshot.debian.org", url: URL(string: "https://snapshot.debian.org")!),
     ]

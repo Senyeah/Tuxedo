@@ -6,7 +6,10 @@ import SwiftUI
 ///   --tux-open settings|storage|advanced|licences|source|ipad-screens   open Settings there, as a sheet
 ///   --tux-layout split          an iPad: Settings as the detail column of a split view
 ///   --tux-state a,b             free-up, free-up-selected, free-up-skipped, reset-settings, reset-warnings
-///   --tux-seed all|kept|unfinished|saved|exports|none   made-up files and one made-up machine, written before the first scan
+///   --tux-seed all|machine|kept|unfinished|saved|exports|none   made-up files and one made-up machine, written before the first scan
+///   --tux-scroll ID             scroll Settings to a section (look, mouse, trackpad, keyboard, storage, about, reset)
+///   --tux-drive settings|freeup  runs the real reset and free-up code and writes Documents/drive-NAME.txt
+///   --tux-scan-delay SECONDS    holds the Storage scan, to see the scanning state
 ///   --tux-free BYTES            the free figure the report shows (the volume cannot be made low)
 enum ScreensDebug {
     #if DEBUG
@@ -29,11 +32,16 @@ enum ScreensDebug {
         }
     }
 
+    static var scroll: String? { value("--tux-scroll") }
+
+    static var scanDelay: UInt64 { value("--tux-scan-delay").flatMap { UInt64($0) } ?? 0 }
+
     static var freeBytes: Int64? { value("--tux-free").flatMap { Int64($0) } }
 
     /// Seeds files, then opens the screen. Called from `TuxApp.init`, before `collectImports` adopts the seeded machine.
     static func start() {
         if let seed = value("--tux-seed") { Seed.write(seed) }
+        if let drive = value("--tux-drive") { Task { @MainActor in await Drive.run(drive) } }
         guard value("--tux-open") != nil else { return }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -62,6 +70,70 @@ enum ScreensDebug {
             } else {
                 Color.clear.sheet(isPresented: $show) { SettingsScreen() }
             }
+        }
+    }
+
+    /// A run of the real code over made-up state; the report is a text file in Documents.
+    private enum Drive {
+        static var out = ""
+        static func say(_ line: String) { out += line + "\n"; TuxLog.log("drive", line) }
+
+        static func snapshot() -> [String: String] {
+            Dictionary(uniqueKeysWithValues: SettingsReset.keys.map { k in
+                (k.key, UserDefaults.standard.object(forKey: k.key).map { "\($0)" } ?? "nil")
+            })
+        }
+
+        static func diff(_ a: [String: String], _ b: [String: String]) -> String {
+            a.keys.sorted().filter { a[$0] != b[$0] }.map { "  \($0): \(a[$0] ?? "nil") -> \(b[$0] ?? "nil")" }.joined(separator: "\n")
+        }
+
+        static func tree(_ roots: [URL]) -> [String] {
+            var lines: [String] = []
+            for root in roots {
+                let base = root.deletingLastPathComponent().path
+                for case let url as URL in FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey]) ?? NSEnumerator() {
+                    let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey])
+                    if v?.isDirectory == true { continue }
+                    lines.append("\(url.path.replacingOccurrences(of: base + "/", with: "")) \(v?.totalFileAllocatedSize ?? 0)")
+                }
+            }
+            return lines.sorted()
+        }
+
+        @MainActor static func run(_ what: String) async {
+            if what == "settings" {
+                let d = UserDefaults.standard
+                let before = snapshot()
+                say("three settings changed through the keys the controls bind:")
+                d.set(true, forKey: MouseScroll.swapKey)
+                d.set(Sharing.PasteKeys.controlShift.rawValue, forKey: Sharing.PasteKeys.storageKey)
+                d.set(false, forKey: KeyboardFollow.storageKey)
+                d.set(false, forKey: EngineTuning.fastFlushKey) // Advanced: Reset Settings must leave it
+                d.set(3, forKey: "tux.controls.hintsShown") // a warning counter: Reset Settings must leave it
+                let changed = snapshot()
+                say(diff(before, changed))
+                SettingsReset.resetSettings()
+                let afterSettings = snapshot()
+                say("Reset Settings removed exactly:\n" + diff(changed, afterSettings))
+                SettingsReset.resetWarnings()
+                say("Reset Warnings removed exactly:\n" + diff(afterSettings, snapshot()))
+            } else {
+                try? await Task.sleep(nanoseconds: 4_000_000_000) // the seeded machine is adopted first
+                let roots = [MachinePaths.root, Machines.inbox.appendingPathComponent("Removed Machines"), Machines.inbox.appendingPathComponent("Exports")]
+                say("before:\n" + tree(roots).joined(separator: "\n"))
+                let model = StorageModel()
+                model.load()
+                while model.report == nil { try? await Task.sleep(nanoseconds: 200_000_000) }
+                let plan = model.plan ?? FreeUpPlan(items: [], shortBy: nil)
+                say("plan: " + plan.items.map(\.id).joined(separator: ", ") + "; initial selection: \(plan.initialSelection)")
+                let pick: Set<String> = ["unfinished:debian-desktop-20261115.hvsparse.lzfse", "kept:Work Debian"]
+                say("confirmation: \(String(describing: plan.confirmation(pick)))")
+                let result = model.freeUp(plan.chosen(pick))
+                say("freed \(result.freed) bytes, skipped \(result.skipped)")
+                say("after:\n" + tree(roots).joined(separator: "\n"))
+            }
+            try? out.write(to: Machines.inbox.appendingPathComponent("drive-\(what).txt"), atomically: true, encoding: .utf8)
         }
     }
 
@@ -103,7 +175,7 @@ enum ScreensDebug {
             if all || scenario == "exports" {
                 put(docs.appendingPathComponent("Exports/Debian Backup/disk.img.hvsparse"), 9 * mb)
             }
-            if all {
+            if all || scenario == "machine" {
                 let f = docs.appendingPathComponent("Seed Machine", isDirectory: true)
                 put(f.appendingPathComponent("disk.img"), 30 * mb)
                 put(f.appendingPathComponent("u-boot.bin"), 1 * mb)
@@ -114,6 +186,8 @@ enum ScreensDebug {
     #else
     static func wants(_ state: String) -> Bool { false }
     static var route: [SettingsScreen.Route] { [] }
+    static var scroll: String? { nil }
+    static var scanDelay: UInt64 { 0 }
     static func start() {}
     #endif
 }
