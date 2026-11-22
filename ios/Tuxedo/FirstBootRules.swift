@@ -3,23 +3,13 @@ import Foundation
 
 /// When a first-boot password item goes. The Keychain calls are in FirstBootSecret.
 enum FirstBootRules {
-    /// An item older than this goes, machine or not.
-    static let maxAge: TimeInterval = 7 * 24 * 3600
-
     struct Item: Equatable {
         var machine: UUID
-        /// nil: the date could not be read.
-        var created: Date?
     }
 
-    /// The machines whose item the launch sweep deletes: no machine in the list, an unreadable date, or too old.
-    /// A date in the future (the clock moved) counts as new.
-    static func sweep(_ items: [Item], machines: Set<UUID>, now: Date, maxAge: TimeInterval = maxAge) -> [UUID] {
-        items.filter { item in
-            guard machines.contains(item.machine) else { return true }
-            guard let created = item.created else { return true }
-            return now.timeIntervalSince(created) > maxAge
-        }.map(\.machine)
+    /// The launch sweep deletes the item of a machine that is not in the list, and no other. A listed machine keeps it as long as it needs it.
+    static func sweep(_ items: [Item], machines: Set<UUID>) -> [UUID] {
+        items.map(\.machine).filter { !machines.contains($0) }
     }
 
     /// The item name for a machine: the same id the wallet uses, lower case.

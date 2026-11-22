@@ -3,9 +3,7 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// The account password between Create and the first start (design 3.3b). One item for each machine, this device only,
-/// not synced, and with Face ID or the passcode when asked. A second item with no rule holds the date, so the launch
-/// sweep can list items without a prompt (an item with a rule refuses a listing: -25308).
+/// The account password between Create and the first start. The index item lists without a prompt; a listing of the secret item fails (-25308).
 enum FirstBootSecret {
     static let service = "nz.jackgreenhill.tuxedo.firstboot"
     static let indexService = "nz.jackgreenhill.tuxedo.firstboot.index"
@@ -44,8 +42,7 @@ enum FirstBootSecret {
         }
     }
 
-    /// The password, or nil. With a Face ID rule the system asks; `reason` is the prompt text. Pass a context that just
-    /// passed a check to avoid a second prompt.
+    /// The password, or nil; a Face ID rule asks (`reason` is the prompt), a context that just passed avoids a second ask.
     static func read(machine: UUID, reason: String, context: LAContext? = nil) -> String? {
         var q = query(service, machine)
         q[kSecReturnData] = true
@@ -75,20 +72,17 @@ enum FirstBootSecret {
 
     static func items() -> [FirstBootRules.Item] {
         let q: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: indexService, kSecUseDataProtectionKeychain: true,
-                                  kSecAttrSynchronizable: false, kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true, kSecReturnData: true]
+                                  kSecAttrSynchronizable: false, kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true]
         var result: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess else { return [] }
         return (result as? [[CFString: Any]] ?? []).compactMap { row in
-            guard let account = row[kSecAttrAccount] as? String, let id = FirstBootRules.machine(account: account) else { return nil }
-            let date = (row[kSecValueData] as? Data).flatMap { String(data: $0, encoding: .utf8) }.flatMap(TimeInterval.init)
-                .map(Date.init(timeIntervalSince1970:))
-            return FirstBootRules.Item(machine: id, created: date)
+            (row[kSecAttrAccount] as? String).flatMap(FirstBootRules.machine(account:)).map(FirstBootRules.Item.init)
         }
     }
 
-    /// At launch: deletes the items of machines that are gone and the ones past their age. `machines` must be the full list.
-    static func sweep(machines: Set<UUID>, now: Date = Date()) {
-        let gone = FirstBootRules.sweep(items(), machines: machines, now: now)
+    /// At launch: deletes the items of machines that are gone. `machines` must be the full list.
+    static func sweep(machines: Set<UUID>) {
+        let gone = FirstBootRules.sweep(items(), machines: machines)
         for id in gone { delete(id) }
         if !gone.isEmpty { TuxLog.log("firstboot", "swept \(gone.count) saved passwords") }
     }
