@@ -102,6 +102,17 @@ struct SetUpLinuxFileView: View {
     @Binding var path: [SetUpLinuxView.Route]
     @ObservedObject private var jit = JITCoordinator.shared
     @State private var importing = false
+    @Environment(\.dynamicTypeSize) private var type
+
+    private var chooseButton: some View {
+        Button { importing = true } label: {
+            Text(jit.pairingSource == .imported ? "Choose Another File" : "Choose Pairing File")
+                .frame(maxWidth: .infinity, minHeight: 28)
+        }
+        .tuxProminent().controlSize(.large)
+        .padding(.horizontal, 20).padding(.vertical, 8)
+        .frame(maxWidth: 560).frame(maxWidth: .infinity)
+    }
 
     var body: some View {
         let device = Device.name
@@ -117,20 +128,14 @@ struct SetUpLinuxFileView: View {
             if let error = jit.error {
                 Section { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
             }
+            // Large text: the button scrolls with the page, so it never covers a line.
+            if type.isAccessibilitySize { Section { chooseButton }.listRowBackground(Color.clear) }
         }
         .readableWidth()
         .softBottomEdge()
         .navigationTitle("Use a Pairing File")
         .navigationBarTitleDisplayMode(.inline)
-        .bottomBar(pinned: true) {
-            Button { importing = true } label: {
-                Text(jit.pairingSource == .imported ? "Choose Another File" : "Choose Pairing File")
-                    .frame(maxWidth: .infinity, minHeight: 28)
-            }
-            .tuxProminent().controlSize(.large)
-            .padding(.horizontal, 20).padding(.vertical, 8)
-            .frame(maxWidth: 560).frame(maxWidth: .infinity)
-        }
+        .bottomBar(pinned: !type.isAccessibilitySize) { chooseButton }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.propertyList, .data]) { result in
             switch result {
             case .success(let url):
@@ -153,6 +158,14 @@ struct SetUpLinuxMethodView: View {
     let kind: Kind
     @Binding var path: [SetUpLinuxView.Route]
     @ObservedObject private var jit = JITCoordinator.shared
+    @Environment(\.dynamicTypeSize) private var type
+
+    private var chooseButton: some View {
+        Button { choose() } label: { Text(title).frame(maxWidth: .infinity, minHeight: 28) }
+            .tuxProminent().controlSize(.large)
+            .padding(.horizontal, 20).padding(.vertical, 8)
+            .frame(maxWidth: 560).frame(maxWidth: .infinity)
+    }
 
     private var title: String {
         switch kind {
@@ -190,16 +203,12 @@ struct SetUpLinuxMethodView: View {
             } footer: {
                 if let note { Text(note) }
             }
+            if type.isAccessibilitySize { Section { chooseButton }.listRowBackground(Color.clear) }
         }
         .readableWidth()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .bottomBar(pinned: true) {
-            Button { choose() } label: { Text(title).frame(maxWidth: .infinity, minHeight: 28) }
-                .tuxProminent().controlSize(.large)
-                .padding(.horizontal, 20).padding(.vertical, 8)
-                .frame(maxWidth: 560).frame(maxWidth: .infinity)
-        }
+        .bottomBar(pinned: !type.isAccessibilitySize) { chooseButton }
     }
 
     private func choose() {
