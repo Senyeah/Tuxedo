@@ -149,11 +149,25 @@ struct ScreenLinkPolicyTests {
             var p = P()
             _ = p.machine(running: true, now: 0); _ = p.peers(count: 1); _ = p.incoming()
             let c = p.hello(version: v, width: 2266, height: 1488, hevc: true, now: 5)
-            check(c == [.addTarget(width: 2266, height: 1488), .plug(true), .startMedia, .sending(true), .send(.state(.running)), .keyframe], "connect: \(c)")
+            check(c == [.addTarget(width: 2266, height: 1488, scale: 0), .plug(true), .startMedia, .sending(true), .send(.state(.running)), .keyframe], "connect: \(c)")
             check(p.hasPicture && p.plugged && p.mediaOn, "state after connect")
             // A new hello with another size only moves the target.
-            check(p.hello(version: v, width: 1488, height: 2266, hevc: true, now: 6) == [.updateTarget(width: 1488, height: 2266)], "size change")
+            check(p.hello(version: v, width: 1488, height: 2266, hevc: true, now: 6) == [.updateTarget(width: 1488, height: 2266, scale: 0)], "size change")
             check(p.hello(version: v, width: 1488, height: 2266, hevc: true, now: 7).isEmpty, "same size: nothing")
+            // The scale alone changes the target too, and a bad scale counts as none.
+            check(p.hello(version: v, width: 1488, height: 2266, scale: 1.5, hevc: true, now: 8) == [.updateTarget(width: 1488, height: 2266, scale: 1.5)], "scale change")
+            check(p.scale == 1.5 && p.hello(version: v, width: 1488, height: 2266, scale: 1.5, hevc: true, now: 9).isEmpty, "same scale: nothing")
+            check(p.hello(version: v, width: 1000, height: 800, scale: 2, hevc: true, now: 10) == [.updateTarget(width: 1000, height: 800, scale: 2)], "size and scale together")
+            check(p.hello(version: v, width: 1000, height: 800, scale: .nan, hevc: true, now: 11) == [.updateTarget(width: 1000, height: 800, scale: 0)], "NaN is no scale")
+            check(P.validScale(0.5) == 0 && P.validScale(5) == 0 && P.validScale(1) == 1 && P.validScale(4) == 4, "scale range")
+            _ = p.closed(now: 12)
+            check(p.scale == 0, "the scale resets with the link")
+        }
+        do {
+            var p = P()
+            _ = p.machine(running: true, now: 0); _ = p.peers(count: 1); _ = p.incoming()
+            let c = p.hello(version: v, width: 2064, height: 2752, scale: 2, hevc: true, now: 5)
+            check(c.first == .addTarget(width: 2064, height: 2752, scale: 2), "the first hello carries the scale")
         }
 
         // An unsupported version, no HEVC, or an empty size ends the link before it starts.

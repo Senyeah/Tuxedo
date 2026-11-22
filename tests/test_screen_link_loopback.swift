@@ -2,6 +2,7 @@
 import Foundation
 import Network
 import QuartzCore
+import GameController
 
 // The phone's link logic against a fake iPad that uses ios/Link as the iPad app does, on the network (fallback) link.
 // Loopback TCP with no Bonjour. The engine is a fake, so no encoder, no sink and no guest.
@@ -308,7 +309,8 @@ struct ScreenLinkLoopbackTests {
         var firstPort: NWEndpoint.Port!
         let engine = FakeEngine()
         let display = DisplayRouter()
-        let link = ScreenLink(peers: peers, engine: engine, advertise: false, transport: .network)
+        let hardware = Box(false)
+        let link = ScreenLink(peers: peers, engine: engine, advertise: false, transport: .network, hardwareKeyboard: { hardware.with { $0 } })
         let phoneLayer = CAMetalLayer(), monitorLayer = CAMetalLayer()
         display.connect(UUID(), layer: phoneLayer, role: .device)
         link.attach(display: display)
@@ -373,6 +375,7 @@ struct ScreenLinkLoopbackTests {
         let order = events.filter { $0.hasPrefix("plug") || $0.hasPrefix("startMedia") || $0 == "layer nil" || $0 == "keyframe" }
         check(order == ["layer nil", "plug true", "startMedia 12000000 60", "keyframe"], "connect order: \(order)")
         check(engine.sending, "frames pass")
+        check(display.externalScale == 2, "the hello's scale reaches the router")
 
         // No listener while linked, and the accepted connection outlives the listener that took it.
         check(link.ports.isEmpty, "no listener while a link is up")
@@ -416,6 +419,35 @@ struct ScreenLinkLoopbackTests {
         ipad.connection.send(.videoChroma(mode: 0))
         wait("chroma back") { events.contains("setChroma 0") }
         check(events.filter { $0.hasPrefix("setChroma") } == ["setChroma 1", "setChroma 0"], "one call per change: \(events)")
+
+        // The keyboard family: the phone tells its state after hello, and again at each change. The iPad's prefs reach the link.
+        wait("keyboard state after hello") { ipad.has(.keyboardState(hardware: false, textWanted: false)) }
+        check(link.padKeyboard == ScreenLink.PadKeyboard(), "no prefs yet: the default")
+        link.setTextWanted(true)
+        wait("text wanted sent") { ipad.has(.keyboardState(hardware: false, textWanted: true)) }
+        hardware.with { $0 = true }
+        NotificationCenter.default.post(name: .GCKeyboardDidConnect, object: nil)
+        wait("hardware keyboard sent") { ipad.has(.keyboardState(hardware: true, textWanted: true)) }
+        check(link.phoneHardware, "the link knows")
+        let kbCount = ipad.received.with { $0.filter { if case .keyboardState = $0 { return true }; return false }.count }
+        link.setTextWanted(true)
+        NotificationCenter.default.post(name: .GCKeyboardDidConnect, object: nil)
+        settle(0.2)
+        check(ipad.received.with { $0.filter { if case .keyboardState = $0 { return true }; return false }.count } == kbCount, "no message without a change")
+        ipad.connection.send(.keyboardPrefs(wish: 1, hideWithHardware: false, hardware: true))
+        wait("prefs arrive") { link.padKeyboard.linked }
+        check(link.padKeyboard == ScreenLink.PadKeyboard(linked: true, wish: .pad, hideWithHardware: false, padHardware: true), "prefs from the iPad: \(link.padKeyboard)")
+        hardware.with { $0 = false }
+        NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
+        wait("hardware gone sent") { ipad.has(.keyboardState(hardware: false, textWanted: true)) }
+        link.setTextWanted(false)
+
+        // A second hello changes the size and the scale of the running link, with no new connection.
+        ipad.connection.send(.hello(version: LinkMessage.protocolVersion, width: 1032, height: 1376, scale: 1.5, hevc: true))
+        wait("size and scale change") { display.externalScale == 1.5 }
+        check(display.externalPixels == CGSize(width: 1032, height: 1376) && display.isRemote && !ipad.isClosed, "new size, same link")
+        ipad.connection.send(.hello(version: LinkMessage.protocolVersion, width: 2266, height: 1488, scale: 2, hevc: true))
+        wait("back to the first size") { display.externalScale == 2 && display.externalPixels == CGSize(width: 2266, height: 1488) }
 
         // Input reaches the engine, and is released when the guest is hidden.
         events = []
@@ -462,6 +494,7 @@ struct ScreenLinkLoopbackTests {
         let tTake = Date()
         link.toggleTakeBack()
         wait("iPad link closed") { ipad.isClosed }
+        check(link.padKeyboard == ScreenLink.PadKeyboard(), "the keyboard prefs reset when the link ends")
         check(link.tool == .send && link.ports.isEmpty, "send tool, no listener")
         check(events.contains("plug false") && events.contains("stopMedia"), "unplugged and media stopped: \(events)")
         let plugIndex = events.firstIndex(of: "plug false")!, stopIndex = events.firstIndex(of: "stopMedia")!

@@ -34,8 +34,9 @@ struct ScreenLinkPolicy {
 
     enum Command: Equatable {
         case listen(Bool)
-        case addTarget(width: UInt32, height: UInt32)
-        case updateTarget(width: UInt32, height: UInt32)
+        /// scale: the guest's UI scale the iPad asked for. 0: the phone's own rule.
+        case addTarget(width: UInt32, height: UInt32, scale: Float)
+        case updateTarget(width: UInt32, height: UInt32, scale: Float)
         case removeTarget
         case plug(Bool)
         /// Make the encoder and set both sinks.
@@ -70,6 +71,8 @@ struct ScreenLinkPolicy {
     private(set) var mediaOn = false
     private(set) var listening = false
     private(set) var pixels: (width: UInt32, height: UInt32)?
+    /// The guest's UI scale from the last hello. 0 until a valid one came.
+    private(set) var scale: Float = 0
     private(set) var heldKeys = Set<UInt8>()
     private(set) var buttons: UInt8 = 0
     /// The bitrate for this link: what the iPad asked for, else the default. `startMedia` uses it.
@@ -208,7 +211,11 @@ struct ScreenLinkPolicy {
         return [.setChroma(v)]
     }
 
-    mutating func hello(version: UInt16, width: UInt32, height: UInt32, hevc: Bool, now: TimeInterval) -> [Command] {
+    /// A scale outside 1...4, or not a number, counts as none: the phone's own rule holds.
+    static func validScale(_ v: Float) -> Float { v.isFinite && v >= 1 && v <= 4 ? v : 0 }
+
+    /// The first hello starts the link. A later one changes the size or the scale of the running link.
+    mutating func hello(version: UInt16, width: UInt32, height: UInt32, scale: Float = 0, hevc: Bool, now: TimeInterval) -> [Command] {
         switch phase {
         case .idle:
             return []
@@ -217,10 +224,11 @@ struct ScreenLinkPolicy {
         case .waitingHello:
             phase = .active
             pixels = (width, height)
+            self.scale = Self.validScale(scale)
             routed = true // the caller reports the router's real answer next
             if !appActive { inactiveSince = now }
             targetAdded = true
-            var c: [Command] = [.addTarget(width: width, height: height)]
+            var c: [Command] = [.addTarget(width: width, height: height, scale: self.scale)]
             if let l = lastUnplug, now - l < Self.replugGap {
                 plugPending = true
             } else {
@@ -229,9 +237,11 @@ struct ScreenLinkPolicy {
             }
             return c + sync()
         case .active:
-            guard pixels?.width != width || pixels?.height != height else { return [] }
+            let next = Self.validScale(scale)
+            guard pixels?.width != width || pixels?.height != height || self.scale != next else { return [] }
             pixels = (width, height)
-            return [.updateTarget(width: width, height: height)]
+            self.scale = next
+            return [.updateTarget(width: width, height: height, scale: next)]
         }
     }
 
@@ -341,6 +351,7 @@ struct ScreenLinkPolicy {
         mediaOn = false
         targetAdded = false
         pixels = nil
+        scale = 0
         sentState = nil
         inactiveSince = nil
         bitrate = Self.defaultBitrate

@@ -2,6 +2,9 @@
 import Foundation
 import Combine
 import Network
+#if canImport(GameController)
+import GameController
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -137,7 +140,18 @@ final class ScreenLink: ObservableObject {
         case send
     }
 
+    /// What the iPad said about its keyboard for this link. Back to the default when the link ends.
+    struct PadKeyboard: Equatable {
+        var linked = false
+        var wish = KeyboardPlacement.Wish.phone
+        var hideWithHardware = true
+        var padHardware = false
+    }
+
     @Published private(set) var tool: Tool?
+    @Published private(set) var padKeyboard = PadKeyboard()
+    /// A hardware keyboard on this phone, as the iPad was told.
+    @Published private(set) var phoneHardware = false
     /// The name of the iPad that has the link.
     @Published private(set) var screenName: String?
 
@@ -186,6 +200,8 @@ final class ScreenLink: ObservableObject {
     private var statsVideoBytes: UInt64 = 0
     private var statsLoggedEncoder = false
     private var loggedChroma: [Int] = []
+    private let hardwareKeyboard: () -> Bool
+    private var phoneTextWanted = false
 
     /// Messages from the iPad, counted for each connection.
     private struct Received {
@@ -195,8 +211,20 @@ final class ScreenLink: ObservableObject {
         var gateLogged = false
     }
 
+    /// A hardware keyboard is attached to this device.
+    nonisolated static func keyboardAttached() -> Bool {
+        #if canImport(GameController)
+        return GCKeyboard.coalesced != nil
+        #else
+        return false
+        #endif
+    }
+
     init(peers: ScreenPeers, engine: ScreenLinkEngine, advertise: Bool = true, transport: LinkTransportOverride = .current,
+         hardwareKeyboard: @escaping () -> Bool = ScreenLink.keyboardAttached,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.hardwareKeyboard = hardwareKeyboard
+        phoneHardware = hardwareKeyboard()
         self.transport = LinkTransportPolicy(role: .publisher, override: transport)
         self.peers = peers
         self.engine = engine
@@ -226,14 +254,24 @@ final class ScreenLink: ObservableObject {
         Publishers.CombineLatest(peers.$peers, peers.$awareDevices)
             .sink { [weak self] list, devices in MainActor.assumeIsolated { self?.peersChanged(list, devices) } }
             .store(in: &cancellables)
-        #if canImport(UIKit)
         let center = NotificationCenter.default
+        #if canImport(UIKit)
         observers = [
             center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.appActive(false) }
             },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.appActive(true) }
+            },
+        ]
+        #endif
+        #if canImport(GameController)
+        observers += [
+            center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.hardwareChanged() }
+            },
+            center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.hardwareChanged() }
             },
         ]
         #endif
@@ -338,16 +376,17 @@ final class ScreenLink: ObservableObject {
         case let .listen(on):
             LinkLog.log("listen \(on ? "on" : "off") (paired iPads: \(pairedCount))")
             if on { reconcileListeners() } else { stopListeners() }
-        case let .addTarget(w, h):
-            LinkLog.log("remote target add \(w)x\(h)")
+        case let .addTarget(w, h, scale):
+            LinkLog.log("remote target add \(w)x\(h) scale=\(scale == 0 ? "auto" : "\(scale)")")
             nextKeyframeSource = "connect"
             guard let display else { break }
-            display.connectRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)))
+            display.connectRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)), scale: scale == 0 ? nil : Double(scale))
             // A wired monitor may already be in front of the iPad: the router did not call back.
             if !display.isRemote { pending.append { [now] p in p.routed(false, now: now()) } }
-        case let .updateTarget(w, h):
-            LinkLog.log("remote target update \(w)x\(h)")
-            display?.updateRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)))
+        case let .updateTarget(w, h, scale):
+            LinkLog.log("remote target update \(w)x\(h) scale=\(scale == 0 ? "auto" : "\(scale)") (second hello)")
+            nextKeyframeSource = "size or scale change"
+            display?.updateRemote(targetID, pixels: CGSize(width: Int(w), height: Int(h)), scale: scale == 0 ? nil : Double(scale))
         case .removeTarget:
             LinkLog.log("remote target remove")
             display?.disconnect(targetID)
@@ -383,6 +422,7 @@ final class ScreenLink: ObservableObject {
             LinkLog.log("close peer=\(a.peer.name) flush=\(flush) cause=\(cause)")
             cause = "unknown"
             stopStats()
+            resetPadKeyboard()
             active = nil
             generation += 1
             a.connection.onMessage = nil
@@ -597,7 +637,8 @@ final class ScreenLink: ObservableObject {
         case let .hello(version, width, height, scale, hevc):
             LinkLog.log("hello version=\(version) size=\(width)x\(height) scale=\(scale) hevc=\(hevc)")
             cause = "hello refused (version \(version), hevc \(hevc), size \(width)x\(height))"
-            dispatch { [now] p in p.hello(version: version, width: width, height: height, hevc: hevc, now: now()) }
+            dispatch { [now] p in p.hello(version: version, width: width, height: height, scale: scale, hevc: hevc, now: now()) }
+            if policy.phase == .active { sendKeyboardState("hello") }
         case let .touch(slot, phase, x, y):
             rx.touch += 1
             noteInput("touch", rx.touch, "slot=\(slot) phase=\(phase) x=\(x) y=\(y)")
@@ -629,6 +670,12 @@ final class ScreenLink: ObservableObject {
             dispatch { p in p.videoBitrate(bps) }
         case let .videoChroma(mode):
             dispatch { p in p.videoChroma(mode) }
+        case let .keyboardPrefs(wish, hide, hardware):
+            let next = PadKeyboard(linked: true, wish: .init(wire: wish), hideWithHardware: hide, padHardware: hardware)
+            if next != padKeyboard {
+                LinkLog.log("keyboard prefs from the iPad wish=\(next.wish == .pad ? "ipad" : "iphone") hide=\(hide) padHardware=\(hardware)")
+                padKeyboard = next
+            }
         case .needKeyframe:
             rx.needKey += 1
             LinkLog.log("keyframe requested source=ipad mediaOn=\(policy.mediaOn)")
@@ -681,6 +728,35 @@ final class ScreenLink: ObservableObject {
             rx.gateLogged = true
             LinkLog.log("input gate CLOSED: \(why); input from the iPad is dropped")
         }
+    }
+
+    // MARK: keyboard
+
+    private func resetPadKeyboard() {
+        guard padKeyboard != PadKeyboard() else { return }
+        LinkLog.log("keyboard prefs reset: the link ended")
+        padKeyboard = PadKeyboard()
+    }
+
+    /// The guest wants text (from tux-keyboard). The session reports it as it changes.
+    func setTextWanted(_ wanted: Bool) {
+        guard wanted != phoneTextWanted else { return }
+        phoneTextWanted = wanted
+        if policy.phase == .active { sendKeyboardState("text wanted \(wanted)") }
+    }
+
+    private func hardwareChanged() {
+        let now = hardwareKeyboard()
+        guard now != phoneHardware else { return }
+        phoneHardware = now
+        LinkLog.log("hardware keyboard on the phone: \(now)")
+        if policy.phase == .active { sendKeyboardState("hardware keyboard") }
+    }
+
+    private func sendKeyboardState(_ why: String) {
+        guard let c = active?.connection else { return }
+        LinkLog.log("keyboard state sent hardware=\(phoneHardware) textWanted=\(phoneTextWanted) (\(why))")
+        c.send(.keyboardState(hardware: phoneHardware, textWanted: phoneTextWanted))
     }
 
     // MARK: stats

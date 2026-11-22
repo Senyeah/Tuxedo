@@ -20,6 +20,8 @@ final class DisplayRouter: ObservableObject {
     @Published private(set) var isRemote = false
     /// The pixels of the external screen that shows the guest; nil on the phone or when the screen did not say.
     @Published private(set) var externalPixels: CGSize?
+    /// The guest UI scale the remote screen asked for. nil: the phone's own rule, and always nil for a wired screen.
+    @Published private(set) var externalScale: Double?
     /// The session hides the guest (SessionGate.blanksExternal): every external screen shows black.
     @Published var guestHidden = false
     weak var remoteSink: RemoteSinkOwner?
@@ -27,6 +29,7 @@ final class DisplayRouter: ObservableObject {
     private var targets = DisplayTargetSelection()
     private var layers: [UUID: CAMetalLayer] = [:]
     private var screens: [UUID: CGSize] = [:]
+    private var scales: [UUID: Double] = [:]
     private var selected: UUID?
     private var sinkOwned = false
 
@@ -38,16 +41,18 @@ final class DisplayRouter: ObservableObject {
     }
 
     /// A remote screen has no layer: the engine's layer is cleared, and the sink owner draws.
-    func connectRemote(_ id: UUID, pixels: CGSize) {
+    func connectRemote(_ id: UUID, pixels: CGSize, scale: Double? = nil) {
         screens[id] = pixels
+        scales[id] = scale
         targets.connect(id, role: .remote)
         updateTarget()
     }
 
-    /// The remote screen changed its size.
-    func updateRemote(_ id: UUID, pixels: CGSize) {
+    /// The remote screen changed its size or its scale.
+    func updateRemote(_ id: UUID, pixels: CGSize, scale: Double? = nil) {
         guard screens[id] != nil else { return }
         screens[id] = pixels
+        scales[id] = scale
         updateTarget()
     }
 
@@ -56,6 +61,7 @@ final class DisplayRouter: ObservableObject {
         updateTarget()
         layers.removeValue(forKey: id)
         screens.removeValue(forKey: id)
+        scales.removeValue(forKey: id)
     }
 
     /// Re-present the latest frame after layout or a return from the background,
@@ -75,6 +81,8 @@ final class DisplayRouter: ObservableObject {
         if isRemote != targets.isRemote { isRemote = targets.isRemote }
         let pixels = targets.isExternal ? selected.flatMap { screens[$0] } : nil
         if externalPixels != pixels { externalPixels = pixels }
+        let scale = targets.isRemote ? selected.flatMap { scales[$0] } : nil
+        if externalScale != scale { externalScale = scale }
     }
 
     private func sendTarget() {

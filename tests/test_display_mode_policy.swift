@@ -46,6 +46,11 @@ struct DisplayModePolicyTests {
         precondition(DisplayModePolicy.guestScale(shortSide: 2160, isPhone: true) == 2)
         precondition(DisplayModePolicy.guestScale(shortSide: 1080, isPhone: false) == 1)
         precondition(DisplayModePolicy.guestScale(shortSide: 1440, isPhone: false) == 1)
+        // A remote screen's request wins within 1...4.
+        precondition(DisplayModePolicy.guestScale(shortSide: 2064, isPhone: false, requested: 1.5) == 1.5)
+        precondition(DisplayModePolicy.guestScale(shortSide: 1032, isPhone: false, requested: 2) == 2)
+        precondition(DisplayModePolicy.guestScale(shortSide: 2064, isPhone: false, requested: 9) == 2)
+        precondition(DisplayModePolicy.guestScale(shortSide: 1032, isPhone: false, requested: .nan) == 1)
         precondition(DisplayModePolicy.guestScale(shortSide: 1441, isPhone: false) == 2)
         precondition(DisplayModePolicy.guestScale(shortSide: 2160, isPhone: false) == 2)
 
@@ -100,6 +105,16 @@ struct DisplayModePolicyTests {
         // Unplugged: back to the rotated phone mode.
         precondition(f.externalDisplay(nil, now: 3) == .init(mode: portrait, at: 4))
         precondition(f.take(now: 4) == portrait)
+
+        // An iPad's size change waits 0.2 s. A scale change alone is sent again, marked as the same size.
+        f = ModeFollower(initial: landscape)
+        precondition(f.externalDisplay(tv, now: 0, delay: ModeFollower.remoteDelay) == .init(mode: tv, at: 0.2))
+        precondition(f.take(now: 0.2) == tv && !f.sameSize)
+        precondition(f.externalDisplay(tv, now: 1, delay: ModeFollower.remoteDelay) == nil)
+        precondition(f.externalDisplay(tv, now: 1, delay: ModeFollower.remoteDelay, rescale: true) == .init(mode: tv, at: 1.2, sameSize: true))
+        precondition(f.take(now: 1.2) == tv && f.sameSize)
+        precondition(f.externalDisplay(portrait, now: 2, delay: ModeFollower.remoteDelay, rescale: true) == .init(mode: portrait, at: 2.2))
+        precondition(f.take(now: 2.2) == portrait && !f.sameSize)
 
         // External goes away before its mode was sent: nothing to undo.
         f = ModeFollower(initial: landscape)

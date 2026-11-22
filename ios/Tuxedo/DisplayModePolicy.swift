@@ -63,9 +63,10 @@ enum DisplayModePolicy {
         return GuestMode(w: m.w, h: m.h)
     }
 
-    /// 2 on the phone; elsewhere 1 up to 1440 px high, else 2.
-    static func guestScale(shortSide: Int, isPhone: Bool) -> Double {
-        isPhone || shortSide > 1440 ? 2 : 1
+    /// 2 on the phone; elsewhere 1 up to 1440 px high, else 2. A remote screen (an iPad) can ask for 1 to 4 instead.
+    static func guestScale(shortSide: Int, isPhone: Bool, requested: Double? = nil) -> Double {
+        if let requested, requested.isFinite, requested >= 1, requested <= 4 { return requested }
+        return isPhone || shortSide > 1440 ? 2 : 1
     }
 }
 
@@ -85,10 +86,14 @@ extension DisplayModePolicy {
 struct ModeFollower {
     static let rotationDelay = 0.3
     static let externalDelay = 1.0
+    /// An iPad waits for the owner to stop before it asks, so the phone waits less.
+    static let remoteDelay = 0.2
 
     struct Pending: Equatable {
         var mode: GuestMode
         var at: TimeInterval
+        /// The mode is the one the guest has: only the scale changed. The guest follows a size change, so the caller nudges it.
+        var sameSize = false
     }
 
     private(set) var pending: Pending?
@@ -113,9 +118,10 @@ struct ModeFollower {
 
     /// The external screen's mode, or nil when it goes away (the phone's mode comes back).
     @discardableResult
-    mutating func externalDisplay(_ mode: GuestMode?, now: TimeInterval) -> Pending? {
+    /// `rescale`: the scale changed with the same size, so the guest must be told again.
+    mutating func externalDisplay(_ mode: GuestMode?, now: TimeInterval, delay: TimeInterval = ModeFollower.externalDelay, rescale: Bool = false) -> Pending? {
         external = mode
-        return schedule(mode ?? phone, now + Self.externalDelay)
+        return schedule(mode ?? phone, now + delay, rescale: rescale)
     }
 
     /// The mode to send now, if one is due.
@@ -123,11 +129,15 @@ struct ModeFollower {
         guard let p = pending, now >= p.at else { return nil }
         pending = nil
         sent = p.mode
+        sameSize = p.sameSize
         return p.mode
     }
 
-    private mutating func schedule(_ mode: GuestMode, _ at: TimeInterval) -> Pending? {
-        pending = mode == sent ? nil : Pending(mode: mode, at: at)
+    /// The mode `take` last gave was the guest's own: send the scale and nudge the size.
+    private(set) var sameSize = false
+
+    private mutating func schedule(_ mode: GuestMode, _ at: TimeInterval, rescale: Bool = false) -> Pending? {
+        pending = mode == sent ? (rescale ? Pending(mode: mode, at: at, sameSize: true) : nil) : Pending(mode: mode, at: at)
         return pending
     }
 }

@@ -283,6 +283,7 @@ struct SessionView: View {
             .onChange(of: layout.shown) { shown = $0 }
             .onChange(of: window) { windowChanged($0) } // the new value: the closure's captures are from the old body
             .onChange(of: display.externalPixels) { externalChanged($0) }
+            .onChange(of: display.externalScale) { _ in applyLinuxScreen(rescale: true) }
             .onChange(of: ScreenChoiceKey(current)) { _ in screenChoiceChanged() }
             .onChange(of: display.isExternal) {
                 liftEverything() // the pad's views change: no finger or button stays down
@@ -660,10 +661,27 @@ struct SessionView: View {
         var seq: UInt = 0
         _ = tux_share_keyboard_wanted(&seq)
         keyboardFollow = KeyboardFollow(seq: seq)
+        var lastDecision = ""
         while !Task.isCancelled {
             let wanted = tux_share_keyboard_wanted(&seq) != 0
+            screenLink.setTextWanted(wanted)
+            // With an iPad linked its wish and its hardware keyboard count too (KeyboardPlacement).
+            let pad = screenLink.padKeyboard
+            let inputs = KeyboardPlacement.Inputs(linked: pad.linked, wish: pad.wish, hideWithHardware: pad.hideWithHardware,
+                                                  phoneHardware: GCKeyboard.coalesced != nil, padHardware: pad.padHardware, wanted: wanted || typing)
+            let venue = KeyboardPlacement.venue(inputs)
+            let text = KeyboardPlacement.text(inputs, venue)
+            if text != lastDecision {
+                lastDecision = text
+                TuxLog.log("keyboard", "decision \(text)")
+            }
+            var could = inputs
+            could.wanted = true
+            let phoneMay = KeyboardPlacement.venue(could) == .phone
+            // A linked iPad that gets the keyboard, or hides it for a hardware keyboard, leaves none on this phone.
+            if pad.linked, !phoneMay, typing { typing = false }
             // The console has the keys while it shows. A hardware keyboard needs no keyboard on the screen.
-            let allowed = keyboardFollows && state == 1 && !consoleShown && GCKeyboard.coalesced == nil
+            let allowed = keyboardFollows && state == 1 && !consoleShown && phoneMay
             // Nor during a drag: the keyboard would cover the pad's keys under the finger. It moves when the drag ends.
             let held = PointerButtons.guest.anyDown
             if let show = keyboardFollow.poll(wanted: wanted, seq: seq, typing: typing, allowed: allowed, held: held) { typing = show }
@@ -836,22 +854,25 @@ struct SessionView: View {
     }
 
     /// The target for the saved choice and the screens there now, sent through the follower.
-    private func applyLinuxScreen() {
+    private func applyLinuxScreen(rescale: Bool = false) {
         let m = current
         let mode = DisplayModePolicy.linuxTarget(fixed: fixedMode(m), live: display.externalPixels,
                                                  remembered: m.lastExternalScreen.map { CGSize(width: $0.width, height: $0.height) },
                                                  wantsExternal: m.screenFollowsExternal == true)
         externalMode = mode
-        TuxLog.log("display", "linux screen choice -> guest \(mode.map { "\($0.w)x\($0.h)" } ?? "phone mode")")
+        TuxLog.log("display", "linux screen choice -> guest \(mode.map { "\($0.w)x\($0.h)" } ?? "phone mode")\(display.isRemote ? " (iPad, scale \(display.externalScale.map { "\($0)" } ?? "auto"))" : "")")
         guard var f = follower else { return } // before boot, run() reads it
-        let pending = f.externalDisplay(mode, now: ProcessInfo.processInfo.systemUptime)
+        let delay = display.isRemote ? ModeFollower.remoteDelay : ModeFollower.externalDelay
+        let pending = f.externalDisplay(mode, now: ProcessInfo.processInfo.systemUptime, delay: delay, rescale: rescale && display.isRemote)
         follower = f
         schedule(pending)
     }
 
     /// The scale the guest is told with `mode`: 2 on the phone, by height on an external screen.
     private func guestScale(for mode: GuestMode) -> Double {
-        if externalMode != nil { return DisplayModePolicy.guestScale(shortSide: min(mode.w, mode.h), isPhone: false) }
+        if externalMode != nil {
+            return DisplayModePolicy.guestScale(shortSide: min(mode.w, mode.h), isPhone: false, requested: display.isRemote ? display.externalScale : nil)
+        }
         return current.followsPhoneScreen ? 2 : 1
     }
 
@@ -865,10 +886,18 @@ struct SessionView: View {
                 guard !Task.isCancelled else { return }
                 var f = follower
                 if let m = f?.take(now: ProcessInfo.processInfo.systemUptime) {
+                    let nudge = f?.sameSize == true
                     follower = f
                     liveMode = m
                     let scale = guestScale(for: m)
                     tux_vm_set_display_scale(scale) // before the mode: the guest reads both when the mode event comes
+                    if nudge {
+                        // The guest reads the scale at a display event, and a same-size mode makes none: shrink for a moment.
+                        tux_vm_set_display(UInt32(max(m.w - 8, 8)), UInt32(m.h))
+                        TuxLog.log("session", "linux screen scale \(scale) only: size nudged \(max(m.w - 8, 8))x\(m.h), then \(m.w)x\(m.h)")
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        guard !Task.isCancelled else { return }
+                    }
                     tux_vm_set_display(UInt32(m.w), UInt32(m.h))
                     TuxLog.log("session", "linux screen \(m.w)x\(m.h) scale \(scale) (\(externalMode != nil ? "external" : "phone"))")
                     return
