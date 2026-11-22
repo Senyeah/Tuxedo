@@ -876,6 +876,30 @@ test-linux-catalogue: $(B)/test_linux_catalogue
 	$(B)/test_linux_catalogue
 .PHONY: test-linux-catalogue
 
+# Every UserDefaults key in the code is in SettingsReset (the test scans ios/); the two resets clear only what they should.
+$(B)/test_settings_reset: ios/Tuxedo/SettingsReset.swift tests/test_settings_reset.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-settings-reset: $(B)/test_settings_reset
+	$<
+.PHONY: test-settings-reset
+
+# The storage report and the free-up plan over a fake file tree; the disk walk over a temporary folder with a sparse file.
+$(B)/test_storage_report: ios/Tuxedo/StorageReport.swift ios/Tuxedo/FreeUpPlan.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/LinuxDownload.swift ios/Tuxedo/RangedDownload.swift ios/Tuxedo/MachineModel.swift tests/test_storage_report.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-storage-report: $(B)/test_storage_report
+	$<
+.PHONY: test-storage-report
+
+# The built-in catalogue address, the override rule, the saved list and the failure kinds (the live file is a fixture).
+$(B)/test_catalogue_source: ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/MachineModel.swift tests/test_catalogue_source.swift tests/fixtures/linux-images.live-23112026.json | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $(filter %.swift,$^) -o $@
+
+test-catalogue-source: $(B)/test_catalogue_source
+	$<
+.PHONY: test-catalogue-source
+
 # I8: LZFSE decode, sparse unpack, the machine folder, disk growth and the unpack space check.
 $(B)/hvsparse_swift.o: host/hvsparse.c host/hvsparse.h | $(B)
 	$(CC) -std=c11 -O1 -c host/hvsparse.c -o $@
