@@ -883,7 +883,7 @@ test-machine-removal: $(B)/test_machine_removal
 	$<
 .PHONY: test-machine-removal
 
-$(B)/test_machine_duplicate: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineDuplicate.swift ios/Tuxedo/MachineListStore.swift $(STORAGE_LAYOUT) tests/test_machine_duplicate.swift | $(B)
+$(B)/test_machine_duplicate: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineDuplicate.swift ios/Tuxedo/MachineListStore.swift ios/Tuxedo/MachineNotice.swift $(STORAGE_LAYOUT) tests/test_machine_duplicate.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-machine-duplicate: $(B)/test_machine_duplicate
