@@ -103,7 +103,7 @@ struct SetUpLinuxTests {
         expect(p.rows.filter { !$0.detail.isEmpty }.map(\.step) == [.allowPairing], "only the current row shows detail")
         eq(p.rows.map(\.title), ["Allow Pairing", "Get LocalDevVPN", "Check This iPhone", "Test Linux"])
         eq(p.secondary?.title, "Other Ways to Allow Linux")
-        eq(p.intro.count, 2)
+        eq(p.intro.count, 1)
 
         // Paired, VPN not installed: step 2 asks to get it. Tuxedo cannot install it.
         _ = m.handle(.pairingFinished)

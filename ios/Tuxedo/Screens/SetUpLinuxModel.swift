@@ -93,8 +93,7 @@ enum SetUpLinuxModel {
     static func page(machine m: ReadinessMachine, env: SetUpLinuxEnvironment,
                      pairing: SetUpLinuxPairingView = SetUpLinuxPairingView()) -> SetUpLinuxPage {
         let mode = mode(machine: m, env: env)
-        let intro = ["iOS must allow Tuxedo to run Linux on this \(env.device)."] +
-            ["You do this once. Nothing leaves this \(env.device)."]
+        let intro = ["iOS must allow Tuxedo to run Linux on this \(env.device). You do this once, and nothing leaves the \(env.device)."]
         switch mode {
         case .notSupported(let kind):
             let text = notSupportedText(kind, device: env.device)
