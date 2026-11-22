@@ -141,10 +141,17 @@ struct StorageScreen: View {
             }
         }
 
+        private func usage(_ r: StorageReport) -> String {
+            if r.unreadable { return "Storage use is unknown." }
+            if r.total <= 0 { return "Tuxedo uses no storage." }
+            if r.total < 1_000_000 { return "Tuxedo uses less than 1 MB." }
+            return "Tuxedo uses \(SizeText.string(r.total))."
+        }
+
         private func summary(_ r: StorageReport) -> some View {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(r.unreadable ? "Storage use is unknown." : "Tuxedo uses \(SizeText.string(r.total)).")
+                    Text(usage(r))
                         .font(.headline)
                     if r.isLow {
                         WarningLabel("This \(Device.name) has \(SizeText.string(r.freeBytes)) free.")

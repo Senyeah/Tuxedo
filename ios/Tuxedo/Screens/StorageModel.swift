@@ -146,10 +146,10 @@ struct WarningLabel: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Label {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange).accessibilityHidden(true)
             Text(text).foregroundStyle(.primary)
-        } icon: {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
         }
+        .accessibilityElement(children: .combine)
     }
 }
