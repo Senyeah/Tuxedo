@@ -760,6 +760,13 @@ extension ScreenModel {
             + "resolution=\(s.resolution.rawValue)% scale=\(s.guestScale.map { "\($0)" } ?? "auto") chroma422=\(s.chroma422) sound=\(s.soundOn) volume=\(s.volume)"
     }
 
+    /// An optional shows its value, or "auto" when empty.
+    nonisolated private static func valueText<T>(_ v: T) -> String {
+        let m = Mirror(reflecting: v)
+        guard m.displayStyle == .optional else { return "\(v)" }
+        return m.children.first.map { "\($0.value)" } ?? "auto"
+    }
+
     /// Sets one value, keeps it, and logs it. False when nothing changed. `quiet`: a slider logs once it rests.
     @discardableResult
     private func change<T: Equatable>(_ key: WritableKeyPath<ScreenSettings, T>, _ value: T, _ name: String, quiet: Bool = false) -> Bool {
@@ -771,10 +778,10 @@ extension ScreenModel {
             logLater[name] = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 guard !Task.isCancelled, let self else { return }
-                ScreenLog.log("config", "\(name) \(value) (changed by the owner, screen=\(self.screen))")
+                ScreenLog.log("config", "\(name) \(Self.valueText(value)) (changed by the owner, screen=\(self.screen))")
             }
         } else {
-            ScreenLog.log("config", "\(name) \(value) (changed by the owner, screen=\(screen))")
+            ScreenLog.log("config", "\(name) \(Self.valueText(value)) (changed by the owner, screen=\(screen))")
         }
         keepControls()
         return true
@@ -888,7 +895,7 @@ extension ScreenModel {
     func typeBackspace() { input.type(usage: KeyText.backspace, shift: false) }
 
     private var keyboardInputs: KeyboardPlacement.Inputs {
-        KeyboardPlacement.Inputs(linked: connection != nil && screen == .picture, wish: settings.keyboardWish, hideWithHardware: settings.hideKeyboardWithHardware,
+        KeyboardPlacement.Inputs(linked: connection != nil, wish: settings.keyboardWish, hideWithHardware: settings.hideKeyboardWithHardware,
                                  phoneHardware: phoneKeyboard.hardware, padHardware: padHardware, wanted: true)
     }
 

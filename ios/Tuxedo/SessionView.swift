@@ -283,7 +283,7 @@ struct SessionView: View {
             .onChange(of: layout.shown) { shown = $0 }
             .onChange(of: window) { windowChanged($0) } // the new value: the closure's captures are from the old body
             .onChange(of: display.externalPixels) { externalChanged($0) }
-            .onChange(of: display.externalScale) { _ in applyLinuxScreen(rescale: true) }
+            .onChange(of: display.externalScale) { _, _ in applyLinuxScreen(rescale: true) }
             .onChange(of: ScreenChoiceKey(current)) { _ in screenChoiceChanged() }
             .onChange(of: display.isExternal) {
                 liftEverything() // the pad's views change: no finger or button stays down
