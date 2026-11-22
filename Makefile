@@ -912,3 +912,11 @@ $(B)/test_jit_advice: ios/Tuxedo/JIT/JITNetworkAdvice.swift tests/test_jit_advic
 test-jit-advice: $(B)/test_jit_advice
 	$(B)/test_jit_advice
 .PHONY: test-jit-advice
+
+# Readiness model: setup steps, kill and return, retries, cancel, late attach, silent check.
+$(B)/test_readiness: ios/Tuxedo/JIT/JITNetworkAdvice.swift ios/Tuxedo/ReadinessMachine.swift tests/test_readiness.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-readiness: $(B)/test_readiness
+	$<
+.PHONY: test-readiness
