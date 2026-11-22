@@ -341,6 +341,7 @@ struct FirstStartRunner {
         }
         guard !steps.isEmpty else { return finish(reboot: false) }
         if steps.contains(where: { if case .account = $0 { return true } else { return false } }), secretFound == false {
+            reachedJob = true // the tools were ready; only the password is missing
             enter(.attention(.passwordMissing))
             return [.setIssue(.setupNeedsPassword), .keepAwake(false)]
         }

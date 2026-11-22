@@ -603,6 +603,7 @@ struct FirstStartTests {
         r.report(report())
         r.agent()
         check("missing item: no job, the sheet, setup needs a password", r.sent.isEmpty && r.runner.phase == .attention(.passwordMissing) && r.issue == .some(.setupNeedsPassword))
+        check("missing item: the tools row is done", r.row("prepare")?.state == .done)
         let s = r.runner.sheet
         check("missing item: account row says why", s?.rows.first { $0.id == "user.setup" }?.reason == "The saved password is gone.")
         check("missing item: Change Account Details, no Try Again", s?.canChangeAccount == true && s?.canTryAgain == false)

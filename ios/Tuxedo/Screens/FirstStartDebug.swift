@@ -127,12 +127,21 @@ struct FirstStartDebugPresenter: ViewModifier {
         content
             .sheet(item: $item) { fixture in
                 FixtureSheet(key: fixture.key)
-                    .presentationDetents(fixture.key == "restart" ? [.height(300)] : [.medium, .large])
+                    .presentationDetents(fixture.key == "restart" ? [.height(300)] : fixture.key.hasPrefix("fail") || fixture.key.hasPrefix("saved") ? [.large] : [.medium, .large])
             }
-            .sheet(isPresented: Binding(get: { fake.session.runner != nil && FirstStartPanel.kind(fake.session.runner) != nil }, set: { _ in })) {
-                FirstStartPanel(session: fake.session)
-            }
+            .overlay { FakeSheetAnchor(session: fake.session).allowsHitTesting(false) }
             .task { fake.startIfAsked() }
+    }
+}
+
+/// Watches the session itself, so the sheet follows its runner.
+private struct FakeSheetAnchor: View {
+    @ObservedObject var session: FirstStartSession
+
+    var body: some View {
+        Color.clear.sheet(isPresented: Binding(get: { FirstStartPanel.kind(session.runner) != nil }, set: { _ in })) {
+            FirstStartPanel(session: session)
+        }
     }
 }
 
