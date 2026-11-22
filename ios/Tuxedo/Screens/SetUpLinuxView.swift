@@ -107,6 +107,7 @@ struct SetUpLinuxView: View {
             .accessibilityElement(children: .combine)
             if type.isAccessibilitySize { bottom(page) }
         }
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private func symbol(_ mode: SetUpLinuxMode) -> String {
