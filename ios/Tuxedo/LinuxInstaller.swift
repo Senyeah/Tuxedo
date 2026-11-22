@@ -17,7 +17,7 @@ extension InstallImage {
     }
 }
 
-/// Runs what the queue asks for (transfers, the disk, the machine list); `phase` follows one install for the Install screen.
+/// Runs what the queue asks for (transfers, the disk, the machine list).
 @MainActor
 final class LinuxInstaller: ObservableObject {
     static let shared = LinuxInstaller()
@@ -26,18 +26,6 @@ final class LinuxInstaller: ObservableObject {
         case none
         case loading
         case loaded([LinuxImage])
-        case failed(String)
-    }
-
-    enum Phase: Equatable {
-        case idle
-        case downloading
-        case checking
-        case downloaded
-        case decoding
-        case unpacking
-        case finishing
-        case installed(UUID)
         case failed(String)
     }
 
@@ -72,17 +60,8 @@ final class LinuxInstaller: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var refreshSource: URL?
     private var refreshGeneration = 0
-    @Published private(set) var phase: Phase = .idle {
-        didSet { if let n = Self.stage(phase) { reached = max(reached, n) } }
-    }
-    /// The furthest of the four Install steps so far: the download and its check alternate for firmware and disk.
-    private(set) var reached = 0
-    @Published private(set) var current: LinuxImage?
-    @Published private(set) var received: Int64 = 0
-    @Published private(set) var expected: Int64 = 0
     @Published private(set) var queue = InstallQueue()
 
-    private(set) var followed: UUID?
     private var started = false
     private var restored = false
     private var afterRestore: [() -> Void] = []
@@ -99,17 +78,10 @@ final class LinuxInstaller: ObservableObject {
     private var monitor: NWPathMonitor?
 
     nonisolated static var folder: URL { LinuxDownload.folder(root: MachinePaths.root) }
-    nonisolated static let wifiOnlyKey = "tux.install.wifiOnly"
-    /// Downloads use Wi-Fi only unless the person allowed mobile data (New Machine, Installing).
-    nonisolated static var wifiOnly: Bool { UserDefaults.standard.object(forKey: wifiOnlyKey) as? Bool ?? true }
+    nonisolated static let mobileDataKey = "tux.install.mobileData"
 
-    /// The Installing switch: the queue holds or goes on at once.
-    func setWiFiOnly(_ on: Bool) {
-        UserDefaults.standard.set(on, forKey: Self.wifiOnlyKey)
-        recomputeNetwork()
-    }
-
-    var busy: Bool { [.downloading, .checking, .decoding, .unpacking, .finishing].contains(phase) }
+    /// This install may use mobile data (the Installing switch). It lasts until the install ends; a new install is Wi-Fi only.
+    func setMobileData(_ id: UUID, _ on: Bool) { apply(.mobileData(id, on)) }
 
     /// One refresh at a time: a call for the address already loading waits for that one; a call for another address replaces it.
     func refresh() async {
@@ -173,31 +145,19 @@ final class LinuxInstaller: ObservableObject {
         queue.spaceIfAdding(InstallImage(image), received: LinuxDownload.present(image, in: Self.folder))
     }
 
-    /// Download 0, Check 1, Unpack 2 (decode and unpack), Finish 3.
-    static func stage(_ phase: Phase) -> Int? {
-        switch phase {
-        case .downloading: return 0
-        case .checking: return 1
-        case .decoding, .unpacking: return 2
-        case .finishing: return 3
-        default: return nil
-        }
-    }
-
     // MARK: Start and relaunch
 
     /// Opens the transfer session and rebuilds the queue; the app delegate calls it at every launch.
     func start() {
         guard !started else { return }
         started = true
-        let wifiOnly = Self.wifiOnly
         let throttle = ProgressThrottle()
         appActive = UIApplication.shared.applicationState != .background // a relaunch by the system starts in the background
         flags.front = appActive
         let flags = flags
-        transfer = LinuxTransfer(folder: Self.folder, configuration: LinuxTransfer.backgroundConfiguration(wifiOnly: wifiOnly),
+        transfer = LinuxTransfer(folder: Self.folder, configuration: LinuxTransfer.backgroundConfiguration(),
                                  appInFront: { flags.front }, isOffline: { flags.offline },
-                                 cellular: { !LinuxInstaller.wifiOnly }) { image, event in
+                                 cellular: { flags.mobileAllowed($0) }) { image, event in
             let quiet: Bool = { switch event { case .progress, .checking: return true; default: return false } }()
             if quiet && !throttle.allow(false) { return }
             DispatchQueue.main.async { MainActor.assumeIsolated { LinuxInstaller.shared.transferEvent(image, event) } }
@@ -246,7 +206,8 @@ final class LinuxInstaller: ObservableObject {
             persisted[id] = state
         }
         for image in live where !saved.contains(where: { $0.state.image.key == image }) { transfer?.stop(image) } // nobody wants it
-        let result = InstallQueue.restore(saved, downloadOnly: Set(downloads.map(\.id)), facts: facts, network: network, appActive: appActive)
+        let mobile = Set((UserDefaults.standard.stringArray(forKey: Self.mobileDataKey) ?? []).compactMap(UUID.init(uuidString:)))
+        let result = InstallQueue.restore(saved, downloadOnly: Set(downloads.map(\.id)), facts: facts, network: network, appActive: appActive, mobileData: mobile)
         queue = result.queue
         restored = true
         TuxLog.log("linux", "restored \(saved.count) installs, \(live.count) system transfers")
@@ -256,10 +217,7 @@ final class LinuxInstaller: ObservableObject {
         for e in queue.ordered where e.state.phase == .waiting {
             if case .storage = e.state.wait { resume(e.id) }
         }
-        if followed == nil, let e = queue.ordered.first(where: { ![.cancelled, .done].contains($0.state.phase) }) {
-            follow(e.id)
-        }
-        syncScreen()
+        updateIdle()
         let pending = afterRestore
         afterRestore = []
         pending.forEach { $0() }
@@ -272,61 +230,22 @@ final class LinuxInstaller: ObservableObject {
 
     // MARK: What the screens call
 
-    func reset() {
-        guard !busy else { return }
-        // a failed install the person leaves is cancelled: nothing of it stays listed (its download stays)
-        if let id = followed, queue.phase(id) == .failed { apply(.cancel(id, deleteFile: false)) }
-        if let id = followed, queue.phase(id) == .done { apply(.forget(id)) }
-        followed = nil
-        phase = .idle
-        current = nil
-    }
-
-    /// For Autopilot's installed-demo: the Installed screen for a machine that is already listed.
-    func showInstalled(_ id: UUID) {
-        guard !busy else { return }
-        followed = nil
-        phase = .installed(id)
-    }
-
+    /// Downloads a system file with no machine (Storage's Resume, Autopilot). A refusal is logged.
     func download(_ image: LinuxImage) {
-        guard !busy else { return }
-        holdScreen(image)
         whenRestored { [self] in
             do {
                 try LinuxCatalogue.checkBuild(image, appBuild: LinuxCatalogue.appBuild)
                 try LinuxCatalogue.checkGuest(image)
                 try checkSpace(image, downloadOnly: true)
             } catch {
-                phase = .failed(error.localizedDescription)
+                TuxLog.log("linux", "download of \(image.key) refused: \(error.localizedDescription)")
                 return
             }
             let id = UUID()
             images[image.key] = image
             apply(.enqueue(id: id, image: InstallImage(image), keepDownload: true, downloadOnly: true,
                            filesPresent: LinuxDownload.haveAll(image, in: Self.folder), received: LinuxDownload.present(image, in: Self.folder)))
-            follow(id)
         }
-    }
-
-    /// Downloads what is missing, then unpacks it into a new machine in the list.
-    func install(_ image: LinuxImage, options: Options) {
-        guard !busy else { return }
-        holdScreen(image)
-        whenRestored { [self] in
-            do { follow(try enqueue(image, options: options)) } catch { phase = .failed(error.localizedDescription) }
-        }
-    }
-
-    /// Until the queue is rebuilt the screen shows the install, so a caller that waits on `busy` waits.
-    private func holdScreen(_ image: LinuxImage) {
-        guard !restored else { return }
-        followed = nil
-        reached = 0
-        current = image
-        received = 0
-        expected = image.downloadBytes
-        phase = .downloading
     }
 
     /// Queues an install and returns the machine's id; throws what stops it at the start.
@@ -374,18 +293,8 @@ final class LinuxInstaller: ObservableObject {
 
     func cancel(_ id: UUID, deleteFile: Bool) { apply(.cancel(id, deleteFile: deleteFile)) }
 
-    var followedName: String? {
-        followed.flatMap { id in Machines.shared.installing.first { $0.id == id }?.name }
-    }
-
-    var followedCancelInfo: InstallCancelInfo? { followed.flatMap { queue.cancelInfo($0) } }
-
-    func cancelFollowed(deleteFile: Bool) {
-        if let id = followed { cancel(id, deleteFile: deleteFile) }
-    }
-
     func deleteDownload(_ image: LinuxImage) {
-        guard !busy, !queue.isImageNeeded(image.key) else { return } // another machine's install still needs the file
+        guard !queue.isImageNeeded(image.key) else { return } // another machine's install still needs the file
         LinuxDownload.delete(image, in: Self.folder, others: knownImages)
         objectWillChange.send()
     }
@@ -435,7 +344,7 @@ final class LinuxInstaller: ObservableObject {
             let commands = try queue.apply(event)
             persist()
             run(commands)
-            syncScreen()
+            updateIdle()
             return true
         } catch {
             TuxLog.log("linux", "install event refused (\(error)): \(event)")
@@ -445,6 +354,9 @@ final class LinuxInstaller: ObservableObject {
 
     /// States that must survive a kill: on machine records, or in downloads.json for a download with no machine.
     private func persist() {
+        flags.mobileImages = queue.mobileImages
+        let mobile = queue.mobileOK.map(\.uuidString).sorted()
+        if mobile != (UserDefaults.standard.stringArray(forKey: Self.mobileDataKey) ?? []) { UserDefaults.standard.set(mobile, forKey: Self.mobileDataKey) }
         for (id, entry) in queue.entries where !entry.downloadOnly && entry.state.phase != .done && persisted[id] != entry.state {
             persisted[id] = entry.state
             Machines.shared.setInstall(id, entry.state)
@@ -601,72 +513,26 @@ final class LinuxInstaller: ObservableObject {
         apply(.cleanedUp(id))
     }
 
-    // MARK: The Install screen
-
-    private func follow(_ id: UUID) {
-        followed = id
-        reached = 0
-        syncScreen()
-    }
-
-    private func syncScreen() {
-        updateIdle()
-        guard let id = followed else { return }
-        guard let e = queue.entries[id], e.state.phase != .cancelled else {
-            followed = nil
-            current = nil
-            phase = .idle
-            return
-        }
-        let image = e.state.image
-        current = images[image.key] ?? image.linux
-        var next: Phase
-        var have: Int64 = 0, total: Int64 = 0
-        switch e.state.phase {
-        case .queued, .waiting, .paused, .downloading:
-            next = .downloading
-            have = queue.received(id)
-            total = image.downloadBytes
-        case .checking:
-            next = .checking
-            have = queue.job(for: id)?.checkDone ?? 0
-            total = queue.job(for: id)?.checkTotal ?? image.diskBytes
-        case .preparing:
-            next = e.state.part == .unpack ? .unpacking : .decoding
-            have = e.prepareDone
-            total = e.prepareTotal > 0 ? e.prepareTotal : image.diskBytes
-        case .finishing:
-            next = .finishing
-        case .done:
-            next = e.downloadOnly ? .downloaded : .installed(id)
-        case .failed:
-            next = .failed((e.state.failure ?? InstallFailure(.other)).message(name: Machines.shared.installing.first { $0.id == id }?.name ?? image.name,
-                                                                                 total: image.downloadBytes, device: Device.name))
-        case .cancelled:
-            next = .idle
-        }
-        if phase != next { phase = next }
-        if received != have { received = have }
-        if expected != total { expected = total }
-    }
-
     // MARK: The device
+
+    /// DEBUG: the local server drives the Wi-Fi only proof on a Mac, where no path is metered.
+    private nonisolated static var forcedMetered: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["TUX_UI_METERED"] != nil
+        #else
+        return false
+        #endif
+    }
 
     private func watchNetwork() {
         let m = NWPathMonitor()
         m.pathUpdateHandler = { path in
-            let state = InstallNetwork.from(satisfied: path.status == .satisfied, expensive: path.isExpensive, constrained: path.isConstrained,
-                                            wifiOnly: LinuxInstaller.wifiOnly)
+            let state = InstallNetwork.from(satisfied: path.status == .satisfied, expensive: path.isExpensive || Self.forcedMetered, constrained: path.isConstrained,
+                                            wifiOnly: true)
             DispatchQueue.main.async { MainActor.assumeIsolated { LinuxInstaller.shared.networkChanged(state) } }
         }
         m.start(queue: DispatchQueue.global(qos: .utility))
         monitor = m
-    }
-
-    private func recomputeNetwork() {
-        guard let path = monitor?.currentPath else { return }
-        networkChanged(InstallNetwork.from(satisfied: path.status == .satisfied, expensive: path.isExpensive, constrained: path.isConstrained,
-                                           wifiOnly: Self.wifiOnly))
     }
 
     private func networkChanged(_ state: InstallNetwork) {
@@ -710,6 +576,10 @@ final class InstallFlags: @unchecked Sendable {
     private var _front = true, _offline = false
     var front: Bool { get { lock.lock(); defer { lock.unlock() }; return _front } set { lock.lock(); _front = newValue; lock.unlock() } }
     var offline: Bool { get { lock.lock(); defer { lock.unlock() }; return _offline } set { lock.lock(); _offline = newValue; lock.unlock() } }
+    private var _mobile = Set<String>()
+    /// Images whose next part may use mobile data; the transfer asks before each part.
+    var mobileImages: Set<String> { get { lock.lock(); defer { lock.unlock() }; return _mobile } set { lock.lock(); _mobile = newValue; lock.unlock() } }
+    func mobileAllowed(_ image: String) -> Bool { mobileImages.contains(image) }
 }
 
 /// Lets about 5 progress updates per second through, so the main actor does not queue one per chunk.

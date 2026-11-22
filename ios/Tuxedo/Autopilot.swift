@@ -151,40 +151,12 @@ enum Autopilot {
                 return
             }
             if parts[0] == "linux-delete" { LinuxInstaller.shared.deleteDownload(image); return }
-            LinuxInstaller.shared.reset()
             LinuxInstaller.shared.download(image)
-            while LinuxInstaller.shared.busy, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            while LinuxInstaller.shared.queue.ordered.contains(where: { $0.downloadOnly && LinuxInstaller.shared.queue.isActive($0.id) }), !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
-            TuxLog.log("autopilot", "linux-download \(arg): \(LinuxInstaller.shared.phase), \(LinuxInstaller.shared.received) of \(LinuxInstaller.shared.expected) bytes")
-        case "linux-install": // "linux-install debian-console Debian 24 2048 delete": the name may hold spaces
-            guard case .loaded(let images) = LinuxInstaller.shared.catalogue else { TuxLog.log("autopilot", "no catalogue"); return }
-            let w = arg.split(separator: " ").map(String.init)
-            guard w.count >= 5, let image = images.first(where: { $0.id == w[0] }), let gb = Int64(w[w.count - 3]),
-                  let ram = Int(w[w.count - 2]) else {
-                TuxLog.log("autopilot", "linux-install wants ID NAME DISK_GB RAM_MB keep|delete")
-                return
-            }
-            LinuxInstaller.shared.reset()
-            LinuxInstaller.shared.install(image, options: .init(name: w[1..<(w.count - 3)].joined(separator: " "), ramMB: ram,
-                                                                diskBytes: gb << 30, keepDownload: w[w.count - 1] == "keep"))
-            while LinuxInstaller.shared.busy, !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
-            TuxLog.log("autopilot", "linux-install \(w[0]): \(LinuxInstaller.shared.phase)")
-        case "linux-cancel-after": // "linux-cancel-after 12 keep|delete": cancels the install on screen after that many seconds; does not wait
-            let w = arg.split(separator: " ").map(String.init)
-            guard w.count == 2, let seconds = Double(w[0]) else { TuxLog.log("autopilot", "linux-cancel-after wants SECONDS keep|delete"); return }
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                TuxLog.log("autopilot", "cancelling at \(LinuxInstaller.shared.phase): \(LinuxInstaller.shared.followedCancelInfo.map { "\($0)" } ?? "nothing to cancel")")
-                LinuxInstaller.shared.cancelFollowed(deleteFile: w[1] == "delete")
-            }
-        case "installed-demo":
-            let all: [VirtualMachine] = Machines.shared.all
-            let machine = arg.isEmpty ? all.max { $0.added < $1.added } : all.first { $0.name.lowercased() == arg.lowercased() }
-            guard let machine else { TuxLog.log("autopilot", "no machine called \(arg)"); return }
-            LinuxInstaller.shared.showInstalled(machine.id)
+            TuxLog.log("autopilot", "linux-download \(arg): \(LinuxDownload.present(image, in: LinuxInstaller.folder)) of \(image.downloadBytes) bytes")
         case "snap": // the guest's screen, full size, into Documents/snap.jpg (or NAME.jpg): "snap", "snap safari"
             let name = arg.isEmpty ? "snap" : arg
             let url = docs.appendingPathComponent("\(name).jpg")
