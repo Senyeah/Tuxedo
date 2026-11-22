@@ -49,7 +49,7 @@ static void probe_notify(TuxThermalReport *r) {
         fail(r->notify_err, "notify_get_state status %u", rc);
         return;
     }
-    r->notify_ok = 1, r->notify_level = state;
+    r->notify_ok = 1; r->notify_level = state;
 }
 
 static void probe_oslevel(TuxThermalReport *r) {
@@ -63,7 +63,7 @@ static void probe_oslevel(TuxThermalReport *r) {
         fail(r->oslevel_err, "returned %d", v);
         return;
     }
-    r->oslevel_ok = 1, r->oslevel = v;
+    r->oslevel_ok = 1; r->oslevel = v;
 }
 
 /* ---- IOKit ---- */
@@ -124,7 +124,7 @@ static void probe_battery(TuxThermalReport *r) {
         }
         release(svc);
         if (ok) {
-            r->battery_ok = 1, r->battery_c = v / 100.0;
+            r->battery_ok = 1; r->battery_c = v / 100.0;
             snprintf(r->battery_class, sizeof r->battery_class, "%s", classes[i]);
             return;
         }
@@ -158,7 +158,7 @@ static void probe_iops(TuxThermalReport *r) {
             CFDictionaryRef d = desc(blob, CFArrayGetValueAtIndex(sources, i));
             double v;
             if (d && number(CFDictionaryGetValue(d, CFSTR("Temperature")), &v)) {
-                r->iops_ok = 1, r->iops_c = v > 200 ? v / 100.0 : v; /* degrees on a Mac, 0.01 degrees if it is big */
+                r->iops_ok = 1; r->iops_c = v > 200 ? v / 100.0 : v; /* degrees on a Mac, 0.01 degrees if it is big */
                 found = 1;
             }
         }
@@ -193,7 +193,9 @@ static void probe_hid(TuxThermalReport *r) {
     const void *keys[2] = {CFSTR("PrimaryUsagePage"), CFSTR("PrimaryUsage")}, *vals[2] = {np, nu};
     CFDictionaryRef match = CFDictionaryCreate(NULL, keys, vals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     set_matching(client, match);
-    CFRelease(match), CFRelease(np), CFRelease(nu);
+    CFRelease(match);
+    CFRelease(np);
+    CFRelease(nu);
     CFArrayRef list = services(client);
     if (!list) {
         fail(r->hid_err, "CopyServices returned nil");
@@ -310,12 +312,18 @@ void tux_thermal_pick(const TuxThermalReport *r, int out[3]) {
 }
 
 void tux_thermal_hold_init(TuxThermalHold *h) {
-    for (int i = 0; i < 3; i++) h->last[i] = NONE, h->misses[i] = 0;
+    for (int i = 0; i < 3; i++) {
+        h->last[i] = NONE;
+        h->misses[i] = 0;
+    }
 }
 
 void tux_thermal_hold(TuxThermalHold *h, const int fresh[3], int out[3]) {
     for (int i = 0; i < 3; i++) {
-        if (fresh[i] != NONE) h->last[i] = fresh[i], h->misses[i] = 0;
+        if (fresh[i] != NONE) {
+            h->last[i] = fresh[i];
+            h->misses[i] = 0;
+        }
         else if (h->last[i] != NONE && ++h->misses[i] > TUX_THERMAL_HOLD_MISSES) h->last[i] = NONE;
         out[i] = h->last[i];
     }
