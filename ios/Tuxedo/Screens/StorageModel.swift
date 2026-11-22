@@ -35,6 +35,7 @@ final class StorageModel: ObservableObject {
         var report = await StorageScan.report()
         #if DEBUG
         if let free = ScreensDebug.freeBytes { report.freeBytes = free }
+        if ScreensDebug.unreadable { report.unreadable = true }
         #endif
         return report
     }

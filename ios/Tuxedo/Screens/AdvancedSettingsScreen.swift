@@ -25,12 +25,12 @@ struct AdvancedSettingsScreen: View {
                 Toggle(isOn: $fastFlush) { Captioned("Faster Disk Writes", "Applies at the next start; a power loss can lose recent writes.") }
                 Toggle(isOn: $wfiSpin) { Captioned("Quicker Wake From Idle", "Applies at the next start; uses more battery.") }
                 Toggle(isOn: $superblocks) { Captioned("Faster Processing", "Experimental and may be less stable; applies at the next start.") }
-                Picker(selection: $codeCacheMB) {
+                Picker("Code Cache", selection: $codeCacheMB) {
                     Text("1 GB").tag(1024)
                     Text("1.5 GB").tag(1536)
-                } label: {
-                    Captioned("Code Cache", "Applies when Tuxedo next opens; 1 GB helps if Linux stops starting.")
                 }
+                Text("Applies when Tuxedo next opens; 1 GB helps if Linux stops starting.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("In Use", value: "\(MemoryAmount.text(Int(JITBootstrap.jitBytes >> 20))) GB")
             } header: { Text("Speed").textCase(nil) }
             Section {

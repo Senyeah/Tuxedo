@@ -10,6 +10,7 @@ import SwiftUI
 ///   --tux-scroll ID             scroll Settings to a section (look, mouse, trackpad, keyboard, storage, about, reset)
 ///   --tux-drive settings|freeup  runs the real reset and free-up code and writes Documents/drive-NAME.txt
 ///   --tux-scan-delay SECONDS    holds the Storage scan, to see the scanning state
+///   --tux-unreadable            the report says some files could not be counted
 ///   --tux-free BYTES            the free figure the report shows (the volume cannot be made low)
 enum ScreensDebug {
     #if DEBUG
@@ -33,6 +34,8 @@ enum ScreensDebug {
     }
 
     static var scroll: String? { value("--tux-scroll") }
+
+    static var unreadable: Bool { args.contains("--tux-unreadable") }
 
     static var scanDelay: UInt64 { value("--tux-scan-delay").flatMap { UInt64($0) } ?? 0 }
 
@@ -188,6 +191,7 @@ enum ScreensDebug {
     static var route: [SettingsScreen.Route] { [] }
     static var scroll: String? { nil }
     static var scanDelay: UInt64 { 0 }
+    static var unreadable: Bool { false }
     static func start() {}
     #endif
 }
