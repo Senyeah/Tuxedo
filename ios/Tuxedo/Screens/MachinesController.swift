@@ -165,13 +165,7 @@ final class MachinesController: ObservableObject {
         if Date().timeIntervalSince(freeAt) > 10 { free = readFree(); freeAt = Date() }
         let now = ProcessInfo.processInfo.systemUptime
         var next: [UUID: ListRowState] = [:]
-        for m in all {
-            if connecting == m.id, owner.core.machine != m.id { next[m.id] = .starting; continue }
-            next[m.id] = ListRow.state(machine: m, core: owner.core, gateCovered: owner.gate.covered, now: now,
-                                       install: LinuxInstaller.shared.queue.row(m.id),
-                                       files: RowFiles(diskPresent: m.install != nil || (diskPresent[m.id] ?? true)),
-                                       startQueued: queued == m.id, job: machines.jobs[m.id])
-        }
+        for m in all { next[m.id] = computeState(m, now: now) }
         if next != rowStates { rowStates = next }
         // A prompt about a machine that has gone (an install that ended, a removal) goes with it.
         if let id = prompt?.machineID, !all.contains(where: { $0.id == id }), machine(id) == nil { prompt = nil }
@@ -198,7 +192,18 @@ final class MachinesController: ObservableObject {
         return (machines.all + machines.installing + machines.missingDisk).first { $0.id == id }
     }
 
-    func state(of machine: VirtualMachine) -> ListRowState { rowStates[machine.id] ?? .off(lastUsed: machine.lastUsed) }
+    /// A machine the derived table has not seen yet (it was added a moment ago) is worked out at once, never shown as Off.
+    func state(of machine: VirtualMachine) -> ListRowState {
+        rowStates[machine.id] ?? computeState(machine, now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func computeState(_ m: VirtualMachine, now: TimeInterval) -> ListRowState {
+        if connecting == m.id, owner.core.machine != m.id { return .starting }
+        return ListRow.state(machine: m, core: owner.core, gateCovered: owner.gate.covered, now: now,
+                             install: LinuxInstaller.shared.queue.row(m.id),
+                             files: RowFiles(diskPresent: m.install != nil || (diskPresent[m.id] ?? true)),
+                             startQueued: queued == m.id, job: machines.jobs[m.id])
+    }
 
     func display(_ machine: VirtualMachine, state: ListRowState? = nil) -> RowDisplay {
         var d = RowDisplay(state ?? self.state(of: machine), offLine: MachineText.offLine(machine), issue: machine.issue,
