@@ -123,7 +123,7 @@ struct MachinePageBody: View {
         out.append(Cell(title: "Processors", value: "\(cpus)", lockable: true))
         if state != .diskMissing {
             let used = machine.bytesUsed
-            out.append(Cell(title: "Disk", value: used < 1 << 20 ? "Not used yet" : SizeText.used(used, of: machine.logicalDiskBytes), lockable: true))
+            out.append(Cell(title: "Disk", value: used < 1 << 20 ? "Not used yet" : MachineSize.used(used, of: machine.logicalDiskBytes), lockable: true))
             out.append(Cell(title: "Shared Folders", value: "\(machine.folders?.count ?? 0)"))
             out.append(Cell(title: "Tuxedo Additions", value: machine.additionsReport == nil ? "Not installed" : "Installed"))
         }
@@ -133,7 +133,7 @@ struct MachinePageBody: View {
     private var memoryPlan: String? {
         let plan = GuestMemory.plan(machine, free: c.free)
         guard Int(plan.ramMB) < machine.ramMB, plan.ramMB >= 1024 else { return nil }
-        return "With \(SizeText.string(c.free)) free, this machine starts with \(MemoryAmount.text(Int(plan.ramMB))) GB"
+        return "With \(MachineSize.string(c.free)) free, this machine starts with \(MemoryAmount.text(Int(plan.ramMB))) GB"
     }
 
     @ViewBuilder private var summary: some View {

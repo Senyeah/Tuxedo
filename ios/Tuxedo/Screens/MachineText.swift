@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// Sizes in one unit everywhere in these screens: binary, so a 16 GB disk reads 16 GB and 4 GB of memory reads 4 GB.
-enum SizeText {
+/// Binary units for machine sizes, so a 16 GB disk reads 16 GB and 4 GB of memory reads 4 GB.
+enum MachineSize {
     static func string(_ bytes: Int64) -> String {
         let gb = Double(max(bytes, 0)) / Double(1 << 30)
         if gb >= 1 { return number(gb) + " GB" }
@@ -76,7 +76,7 @@ enum MachineText {
     // Banners
     static var setupBanner: String { "Set up Linux on this \(device) to start machines." }
     static let setupButton = "Set Up"
-    static func lowStorage(free: Int64) -> String { "Machines need 3 GB free to start; this \(device) has \(SizeText.string(free))." }
+    static func lowStorage(free: Int64) -> String { "Machines need 3 GB free to start; this \(device) has \(MachineSize.string(free))." }
     static let freeUp = "Free Up Space"
     static let connectFailed = "Set up Linux in Settings to start machines"
 
@@ -117,16 +117,16 @@ enum MachineText {
         "The copy starts small and grows as the machines differ.",
         "Passwords saved in Linux apps are not copied.",
     ]
-    static func duplicateLow(free: Int64) -> String { "A copy needs 1 GB free; this \(device) has \(SizeText.string(free))." }
+    static func duplicateLow(free: Int64) -> String { "A copy needs 1 GB free; this \(device) has \(MachineSize.string(free))." }
     static func exportBody(bytes: Int64?) -> String {
         guard let bytes, bytes > 0 else { return "Saves a folder to Tuxedo in Files, with the disk and settings." }
-        return "Saves a folder of about \(SizeText.string(bytes)) to Tuxedo in Files, with the disk and settings."
+        return "Saves a folder of about \(MachineSize.string(bytes)) to Tuxedo in Files, with the disk and settings."
     }
     static let exportLeft = "Shared folder links, saved passwords and the last picture are left out."
     static func removeTitle(_ name: String) -> String { "Remove “\(name)”?" }
     static func removeMessage(_ name: String, bytes: Int64?) -> String {
         guard let bytes, bytes > 0 else { return "Keep Files moves “\(name)” to Files. Delete Files erases its disk for good." }
-        return "Keep Files moves “\(name)” to Files. Delete Files erases its \(SizeText.string(bytes)) disk for good."
+        return "Keep Files moves “\(name)” to Files. Delete Files erases its \(MachineSize.string(bytes)) disk for good."
     }
     static let removeNote = "Shared folder links and saved passwords are not kept. Anyone who opens Files on this device can read a kept disk."
     static func removeNeverStarted(_ name: String) -> String { "“\(name)” is erased. The saved system file stays." }
@@ -143,11 +143,11 @@ enum MachineText {
         switch n.kind {
         case .adding: return "Adding “\(name)”\(pct)"
         case .addFailed:
-            if let b = n.bytes { return "Could not add “\(name)”: \(SizeText.string(b)) more space is needed" }
+            if let b = n.bytes { return "Could not add “\(name)”: \(MachineSize.string(b)) more space is needed" }
             return "Could not add “\(name)”"
         case .duplicating: return "Duplicating “\(name)”"
         case .duplicateFailed:
-            if let b = n.bytes { return "Could not duplicate “\(name)”: only \(SizeText.string(b)) is free" }
+            if let b = n.bytes { return "Could not duplicate “\(name)”: only \(MachineSize.string(b)) is free" }
             return "Could not duplicate “\(name)”"
         case .exporting: return "Exporting “\(name)”\(pct)"
         case .exportFinished: return "“\(name)” exported to Tuxedo in Files"
