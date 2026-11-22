@@ -17,6 +17,8 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     var onAllLifted: (() -> Void)?
     /// What happened to each contact that went down, for the owner's log. Nil: no cost.
     var onTrace: ((Trace) -> Void)?
+    /// The system pointer is hidden over the surface. The guest draws its own.
+    var hidesPointer = true
     /// The system took a finger away: its point, and the surface size.
     var onCancelled: ((_ point: CGPoint, _ size: CGSize) -> Void)?
 
@@ -43,7 +45,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
 
     required init?(coder: NSCoder) { fatalError("made in code") }
 
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? { .hidden() }
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? { hidesPointer ? .hidden() : nil }
 
     /// UIKit does not always end a view's touches when it leaves the window.
     override func didMoveToWindow() {

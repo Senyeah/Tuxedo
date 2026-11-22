@@ -14,9 +14,14 @@ struct RootView: View {
             ZStack {
                 switch model.screen {
                 case .waiting: WaitingView(model: model)
-                case .picture: PictureScreen(model: model)
+                case .picture: PictureScreen(model: model, safe: geo.safeAreaInsets)
+                }
+                if model.settingsOpen {
+                    SettingsModal(model: model, available: geo.size)
+                        .transition(.opacity)
                 }
             }
+            .animation(.easeOut(duration: 0.2), value: model.settingsOpen)
             .frame(width: geo.size.width, height: geo.size.height)
             .onAppear { model.updateMetrics(points: geo.size, scale: displayScale) }
             .onChange(of: geo.size) { _, size in model.updateMetrics(points: size, scale: displayScale) }
@@ -59,7 +64,9 @@ struct WaitingView: View {
             } else {
                 Button("Connect") { model.connectNow() }.buttonStyle(DeskButtonStyle()).padding(.top, 8)
             }
-            BitratePicker(model: model).padding(16).deskCard().padding(.top, 8)
+            Button("Settings") { model.openSettings() }
+                .buttonStyle(DeskLinkStyle())
+                .accessibilityLabel("Settings")
             if model.showsCornerHint { CornerHintCard(model: model) }
             VStack(spacing: 2) {
                 if model.aware.supported {
@@ -110,44 +117,42 @@ struct PairWithPhoneButton: View {
 
 struct PictureScreen: View {
     @ObservedObject var model: ScreenModel
+    let safe: EdgeInsets
 
     var body: some View {
         ZStack {
             Color.black
-            PictureRepresentable(model: model, videoSize: model.videoSize, phoneState: model.phoneState, showsDisconnect: model.showsDisconnect)
+            PictureRepresentable(model: model, videoSize: model.videoSize, phoneState: model.phoneState, controlsVisible: model.controlsVisible,
+                                 settingsOpen: model.settingsOpen, sendsMouse: model.settings.sendMouse, keyboardOpen: model.padKeyboardOpen)
             switch model.phoneState {
             case .paused:
                 Color.black.opacity(0.55).allowsHitTesting(false)
                 note("Open Tuxedo on the iPhone")
             case .hidden:
-                // No hit testing: the four-finger tap must still reach the touch surface to show Disconnect.
+                // No hit testing: the four-finger tap must still reach the touch surface to show the cog.
                 Color.black.allowsHitTesting(false)
                 note("Unlock Tuxedo on the iPhone")
             case .running, .stopped:
                 EmptyView()
             }
-            if model.showsDisconnect {
+            if model.controlsVisible && !model.settingsOpen {
+                // Only the buttons take touches: the rest of the picture still goes to the guest.
                 VStack {
-                    VStack(spacing: 14) {
-                        BitratePicker(model: model)
-                        Button { model.disconnect() } label: {
-                            Text("Disconnect").font(.system(size: 18, weight: .semibold)).foregroundStyle(Desk.text)
-                                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                        }
-                        .deskGlass(in: Capsule())
-                    }
-                    .padding(18)
-                    .frame(maxWidth: 520)
-                    .deskGlass(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-                    .environment(\.colorScheme, .dark)
-                    .padding(.top, 48)
-                    .padding(.horizontal, 24)
                     Spacer()
+                    HStack(spacing: 14) {
+                        Spacer()
+                        if model.settings.keyboardWish == .pad {
+                            ControlButton(symbol: model.padKeyboardOpen ? "keyboard.chevron.compact.down" : "keyboard", label: "Keyboard") { model.toggleKeyboard() }
+                        }
+                        ControlButton(symbol: "gearshape.fill", label: "Settings") { model.openSettings() }
+                    }
+                    .padding(.trailing, max(safe.trailing, 0) + 24)
+                    .padding(.bottom, max(safe.bottom, 0) + 24)
                 }
                 .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: model.showsDisconnect)
+        .animation(.easeOut(duration: 0.2), value: model.controlsVisible)
         .persistentSystemOverlays(.hidden)
         .statusBarHidden(true)
         .defersSystemGestures(on: .all)
@@ -182,44 +187,23 @@ struct CornerHintCard: View {
     }
 }
 
-/// "Picture quality": the video bitrate target. The same control on the waiting screen and in the panel over the picture.
-struct BitratePicker: View {
-    @ObservedObject var model: ScreenModel
+/// A round glass button over the picture.
+struct ControlButton: View {
+    let symbol: String
+    let label: String
+    let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("Picture quality").font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.text)
-                Spacer()
-                Text("\(model.bitrateMbit) Mbit/s").font(.system(size: 16, weight: .semibold)).monospacedDigit().foregroundStyle(Desk.dim)
-            }
-            HStack(spacing: 6) {
-                ForEach(BitrateChoice.choices, id: \.self) { mbit in
-                    let selected = mbit == model.bitrateMbit
-                    Button { model.setBitrate(mbit: mbit) } label: {
-                        VStack(spacing: 0) {
-                            Text("\(mbit)").font(.system(size: 20, weight: .bold)).monospacedDigit()
-                            Text("Mbit/s").font(.system(size: 11, weight: .medium))
-                        }
-                        .foregroundStyle(selected ? Color.white : Desk.text)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(selected ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(mbit) megabits per second")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-            Toggle(isOn: Binding(get: { model.chroma422 }, set: { model.setChroma422($0) })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Sharper colour").font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.text)
-                    Text("Uses 4:2:2 colour. Goes back to standard colour if this iPad cannot decode it.")
-                        .font(.system(size: 13)).foregroundStyle(Desk.dim)
-                }
-            }
-            .tint(Desk.accent)
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: 58, height: 58)
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
+        .deskGlass(in: Circle())
+        .environment(\.colorScheme, .dark)
+        .accessibilityLabel(label)
     }
 }

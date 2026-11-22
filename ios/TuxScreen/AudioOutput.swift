@@ -70,11 +70,19 @@ final class AudioOutput {
     private var shared: Shared?
     private var configObserver: NSObjectProtocol?
     private(set) var chunks = 0
+    /// The owner's volume, 0 when muted. Kept across sessions of the engine.
+    private(set) var gain: Float = 1
 
     /// The stats line's fields.
     var statsText: String {
         guard let s = shared?.stats() else { return "audio off" }
         return String(format: "audio target=%dms fill=%dms underruns=%d overruns=%d dropped=%dms", Int(s.targetMs.rounded()), Int(s.fillMs.rounded()), s.underruns, s.overruns, Int(s.droppedMs.rounded()))
+    }
+
+    /// The mixer's output volume: sound off is 0. Applies to the running engine and to the next one.
+    func setGain(_ value: Float) {
+        gain = SoundSettings.clampVolume(value)
+        engine?.mainMixerNode.outputVolume = gain
     }
 
     /// False when the engine cannot start. The picture goes on without sound.
@@ -99,6 +107,7 @@ final class AudioOutput {
         }
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format) // the mixer resamples to the output rate
+        engine.mainMixerNode.outputVolume = gain
         do { try engine.start() } catch {
             NSLog("screen audio: engine %@", "\(error)")
             return false

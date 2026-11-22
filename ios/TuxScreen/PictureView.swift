@@ -8,7 +8,10 @@ struct PictureRepresentable: UIViewRepresentable {
     // Values, not only the model: SwiftUI skips the update when no stored value changed.
     var videoSize: CGSize
     var phoneState: LinkState
-    var showsDisconnect: Bool
+    var controlsVisible: Bool
+    var settingsOpen: Bool
+    var sendsMouse: Bool
+    var keyboardOpen: Bool
 
     func makeUIView(context: Context) -> PictureUIView {
         PictureUIView(model: model)
@@ -16,8 +19,11 @@ struct PictureRepresentable: UIViewRepresentable {
 
     func updateUIView(_ view: PictureUIView, context: Context) {
         view.videoSize = videoSize
+        view.sendsMouse = sendsMouse
+        view.settingsOpen = settingsOpen
+        view.keyboardOpen = keyboardOpen
         view.refreshCursor()
-        view.checkHitTest(why: "phone state \(phoneState), disconnect shown \(showsDisconnect)")
+        view.checkHitTest(why: "phone state \(phoneState), cog shown \(controlsVisible), settings open \(settingsOpen)")
     }
 
     static func dismantleUIView(_ view: PictureUIView, coordinator: ()) { view.surface.cancelAll() }
@@ -28,6 +34,12 @@ final class PictureUIView: UIView {
     private let model: ScreenModel
     private let hover = UIHoverGestureRecognizer()
     private let drag = UIPanGestureRecognizer()
+    /// Sees the wheel and trackpad scrolls as iPadOS turns them, to learn its direction. It takes no finger.
+    private let scrollPan = UIPanGestureRecognizer()
+    private var pointerInteraction: UIPointerInteraction!
+    private let typer = KeyTypeView()
+    private var ignoringHide = 0
+    private var hideObserver: NSObjectProtocol?
 
     private var lastFrame: CGRect?
     private var lastPicture: CGRect?
@@ -42,6 +54,33 @@ final class PictureUIView: UIView {
         }
     }
 
+    var sendsMouse = true {
+        didSet {
+            guard oldValue != sendsMouse else { return }
+            surface.hidesPointer = sendsMouse
+            pointerInteraction.invalidate()
+        }
+    }
+
+    /// The panel is open: a finger still down is lifted in the guest.
+    var settingsOpen = false {
+        didSet { if settingsOpen, !oldValue { surface.cancelAll() } }
+    }
+
+    var keyboardOpen = false {
+        didSet {
+            guard oldValue != keyboardOpen else { return }
+            if keyboardOpen {
+                typer.becomeFirstResponder()
+            } else if typer.isFirstResponder {
+                ignoringHide += 1
+                typer.resignFirstResponder()
+                becomeFirstResponder()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.ignoringHide -= 1 }
+            }
+        }
+    }
+
     @MainActor
     init(model: ScreenModel) {
         self.model = model
@@ -51,10 +90,11 @@ final class PictureUIView: UIView {
         layer.addSublayer(model.video.layer)
         layer.addSublayer(model.cursor.layer)
         addSubview(surface)
-        surface.onReveal = { [weak model] in model?.revealDisconnect() }
+        surface.onReveal = { [weak model] in model?.toggleControls() }
         surface.onTrace = { [weak model] t in MainActor.assumeIsolated { model?.touchTrace(t) } }
         surface.onCancelled = { [weak model] p, size in MainActor.assumeIsolated { model?.touchCancelled(at: p, in: size) } }
-        addInteraction(UIPointerInteraction(delegate: self)) // the guest draws its own pointer
+        pointerInteraction = UIPointerInteraction(delegate: self)
+        addInteraction(pointerInteraction) // the guest draws its own pointer, unless the mouse is not sent
         // The pointer recognizers see the pointer only. They never hold back or cancel a finger.
         let pointerOnly = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         for g in [hover, drag] as [UIGestureRecognizer] {
@@ -65,7 +105,19 @@ final class PictureUIView: UIView {
             g.addTarget(self, action: #selector(pointer(_:)))
             addGestureRecognizer(g)
         }
+        scrollPan.allowedScrollTypesMask = .all
+        scrollPan.allowedTouchTypes = []
+        scrollPan.cancelsTouchesInView = false
+        scrollPan.delaysTouchesBegan = false
+        scrollPan.delaysTouchesEnded = false
+        scrollPan.addTarget(self, action: #selector(scrolled(_:)))
+        addGestureRecognizer(scrollPan)
+        typer.onText = { [weak model] t in MainActor.assumeIsolated { model?.typeText(t) } }
+        typer.onDelete = { [weak model] in MainActor.assumeIsolated { model?.typeBackspace() } }
+        addSubview(typer)
     }
+
+
 
     required init?(coder: NSCoder) { fatalError("made in code") }
 
@@ -123,9 +175,27 @@ final class PictureUIView: UIView {
         if let window {
             model.use(scene: window.windowScene)
             becomeFirstResponder()
+            if hideObserver == nil {
+                hideObserver = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.ignoringHide == 0, self.keyboardOpen else { return }
+                        self.model.keyboardHidBySystem()
+                    }
+                }
+            }
         } else {
             resignFirstResponder()
+            if let hideObserver { NotificationCenter.default.removeObserver(hideObserver) }
+            hideObserver = nil
         }
+    }
+
+    /// A scroll step as iPadOS delivers it: the system's direction is in it. The model compares it with the raw wheel.
+    @MainActor @objc private func scrolled(_ g: UIPanGestureRecognizer) {
+        guard g.state == .began || g.state == .changed else { return }
+        let t = g.translation(in: self)
+        g.setTranslation(.zero, in: self)
+        model.scrollPan(deltaY: Double(t.y))
     }
 
     @MainActor @objc private func pointer(_ g: UIGestureRecognizer) {
@@ -178,5 +248,36 @@ final class PictureUIView: UIView {
 }
 
 extension PictureUIView: UIPointerInteractionDelegate {
-    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? { .hidden() }
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? { sendsMouse ? .hidden() : nil }
+}
+
+/// The view that asks for the system keyboard. Its text goes to the guest as key presses (ScreenModel.typeText).
+/// Hardware keys pass up to the picture view, which sends them.
+final class KeyTypeView: UIView, UIKeyInput {
+    var onText: ((String) -> Void)?
+    var onDelete: (() -> Void)?
+
+    // A terminal-like keyboard: nothing corrects, capitalises or replaces what is typed.
+    var autocorrectionType = UITextAutocorrectionType.no
+    var autocapitalizationType = UITextAutocapitalizationType.none
+    var spellCheckingType = UITextSpellCheckingType.no
+    var smartQuotesType = UITextSmartQuotesType.no
+    var smartDashesType = UITextSmartDashesType.no
+    var smartInsertDeleteType = UITextSmartInsertDeleteType.no
+    var keyboardType = UIKeyboardType.asciiCapable
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        inputAssistantItem.leadingBarButtonGroups = []
+        inputAssistantItem.trailingBarButtonGroups = []
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("made in code") }
+
+    override var canBecomeFirstResponder: Bool { true }
+    var hasText: Bool { true } // the delete key works at all times
+
+    func insertText(_ text: String) { onText?(text) }
+    func deleteBackward() { onDelete?() }
 }

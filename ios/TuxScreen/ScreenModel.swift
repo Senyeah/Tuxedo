@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import GameController
 import SwiftUI
 import UIKit
 
@@ -18,11 +19,24 @@ final class ScreenModel: ObservableObject {
     @Published private(set) var videoSize = CGSize.zero
     /// False after "Disconnect": the app waits for the owner to tap Connect.
     @Published private(set) var autoConnect = true
-    @Published private(set) var showsDisconnect = false
-    /// The owner's picture quality in Mbit/s. The phone gets it after each hello and at each change.
-    @Published private(set) var bitrateMbit = BitrateChoice.load()
-    /// "Sharper colour": the owner wants 4:2:2. The phone gets it after each hello and at each change. The decoder turns it off if this iPad cannot decode it.
-    @Published private(set) var chroma422 = ChromaChoice.load()
+    /// The cog and the keyboard button over the picture, from a four-finger tap until a few seconds without use.
+    @Published private(set) var controlsVisible = false
+    /// The settings panel is open, on either screen.
+    @Published private(set) var settingsOpen = false
+    /// Everything the owner chose (UserDefaults `screen.*`). The phone gets what it needs after each hello and at each change.
+    /// The decoder turns `chroma422` off if this iPad cannot decode 4:2:2: the panel shows it.
+    @Published private(set) var settings = ScreenSettings.load()
+    /// The Link section of the panel, from the stats timer.
+    @Published private(set) var linkStatus = LinkStatus()
+    /// The system keyboard shows over the picture.
+    @Published private(set) var padKeyboardOpen = false
+    /// A hardware keyboard is connected to this iPad.
+    @Published private(set) var padHardware = GCKeyboard.coalesced != nil
+    /// What iPadOS does to the wheel, learned from its scroll gestures (nil until then).
+    @Published private(set) var learnedScrollReverse: Bool? = ScrollLearning.load()
+
+    var bitrateMbit: Int { settings.bitrateMbit }
+    var chroma422: Bool { settings.chroma422 }
     /// The scene's window covers the whole screen. False when the owner shrank it.
     @Published private(set) var windowFillsScreen = true
     /// The system locked the orientation (only done for a centred, screen-sized scene). Needs `screen.lockOrientation`.
@@ -49,11 +63,20 @@ final class ScreenModel: ObservableObject {
     private var connection: LinkConnection?
     private var generation = 0
     private var retry: Task<Void, Never>?
-    private var hideDisconnect: Task<Void, Never>?
+    private var hideControls: Task<Void, Never>?
+    private var debounce = SendDebounce()
+    private var debounceTask: Task<Void, Never>?
+    private var logLater: [String: Task<Void, Never>] = [:]
+    private var scrollLearner = ScrollLearner(reverse: ScrollLearning.load())
+    private var intent = KeyboardIntent()
+    private var phoneKeyboard = (hardware: false, wanted: false)
+    private var lastDecision = ""
+    private var signalDbm: Double?
+    private var keyboardObservers: [NSObjectProtocol] = []
     private var metricsTask: Task<Void, Never>?
     private var points = CGSize(width: 1024, height: 768)
     private var scale: CGFloat = 2
-    private var sentSize: (UInt32, UInt32)?
+    private var sentHello: (width: UInt32, height: UInt32, scale: Float)?
     private(set) weak var scene: UIWindowScene?
     private var sent = SentCounts()
     private var statsTask: Task<Void, Never>?
@@ -63,6 +86,7 @@ final class ScreenModel: ObservableObject {
     private var cancelled = 0
     private var cancelledNearCorner = 0
     private let acks = AckCounter()
+    private var panEvents = 0
 
     /// A count that the decoder's queue and the main thread both touch.
     private final class AckCounter {
@@ -86,6 +110,19 @@ final class ScreenModel: ObservableObject {
         screen = .waiting
         input = InputHub { [weak self] m in self?.send(m) }
         ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s (stored \(UserDefaults.standard.object(forKey: BitrateChoice.defaultsKey) == nil ? "none, default" : "yes")) edgeInset=\(edgeInset)pt transport=\(transport.override.rawValue) decode=\(video.usesDecoder ? "VTDecompressionSession" : "direct")")
+        ScreenLog.log("config", "settings \(Self.text(settings)) learnedScrollReverse=\(learnedScrollReverse.map(String.init) ?? "none")")
+        audio.setGain(SoundSettings.gain(on: settings.soundOn, volume: settings.volume))
+        input.onVerticalScroll = { [weak self] v in self?.scrollRaw(v) }
+        applyInput()
+        let center = NotificationCenter.default
+        keyboardObservers = [
+            center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.padHardwareChanged() }
+            },
+            center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.padHardwareChanged() }
+            },
+        ]
         video.onChromaFailure = { [weak self] status in self?.chromaUndecodable(status: status) }
         video.onNeedKeyframe = { [weak self] why in
             ScreenLog.log("keyframe", "needKeyframe sent: \(why)")
@@ -275,6 +312,7 @@ final class ScreenModel: ObservableObject {
     private func begin(_ c: LinkConnection, phoneName: String) {
         generation += 1
         let gen = generation
+        signalDbm = nil
         cursor.begin(gen)
         connection = c
         stopBrowsing()
@@ -283,7 +321,11 @@ final class ScreenModel: ObservableObject {
         c.onPath = { info, initial in
             ScreenLog.log("path", "\(initial ? "at ready" : "changed") phone=\(phoneName) transport=\(kind) \(info.text)")
         }
-        c.onMetrics = { text in ScreenLog.log("link", text) }
+        c.onMetrics = { [weak self] text in
+            ScreenLog.log("link", text)
+            let signal = LinkStatus.signal(inMetrics: text)
+            DispatchQueue.main.async { MainActor.assumeIsolated { if self?.generation == gen { self?.signalDbm = signal } } }
+        }
         // The phone counts frames in flight: every frame is answered, decoded or dropped. The decoder's queue answers.
         let counter = acks
         video.onHandled = { [weak c] pts in
@@ -310,7 +352,8 @@ final class ScreenModel: ObservableObject {
             ScreenLog.log("connect", "link ready transport=\(kind?.rawValue ?? "?")")
             // First on a Wi-Fi Aware link: tell the phone who this iPad is. It answers with the key of the fallback link.
             if kind == .aware { connection?.send(.peerIdentity(deviceID: store.localDeviceID(), name: UIDevice.current.name)) }
-            sendHello()
+            sendSettingsAfterHello()
+            recomputeKeyboard(why: "link ready")
         case let .closed(reason):
             let kind = connection?.transport
             ScreenLog.log("connect", "closed reason=\(reason ?? "closed by this side") transport=\(kind?.rawValue ?? "?") screen=\(screen)")
@@ -351,8 +394,14 @@ final class ScreenModel: ObservableObject {
         connection?.close()
         connection = nil
         video.onHandled = nil
-        sentSize = nil
+        sentHello = nil
+        debounce.clear()
+        debounceTask?.cancel()
         metricsTask?.cancel()
+        intent.reset()
+        phoneKeyboard = (false, false)
+        linkStatus = LinkStatus()
+        recomputeKeyboard(why: "link ended")
         input.detach()
         audio.stop()
         video.clear()
@@ -385,6 +434,12 @@ final class ScreenModel: ObservableObject {
             guard connection?.transport == .aware, let peer = LinkKeyExchange.screenReceive(m, store: store) else { break }
             ScreenLog.log("connect", "fallback key stored for phone \(peer.name) id=\(peer.id.prefix(8)) received over aware")
             peers = store.peers()
+        case let .keyboardState(hardware, wanted):
+            if phoneKeyboard != (hardware, wanted) {
+                ScreenLog.log("keyboard", "state from the phone hardware=\(hardware) textWanted=\(wanted)")
+                phoneKeyboard = (hardware, wanted)
+            }
+            recomputeKeyboard(why: "phone state")
         case let .state(s):
             ScreenLog.log("state", "received \(s) (was \(phoneState))")
             phoneState = s
@@ -504,11 +559,16 @@ final class ScreenModel: ObservableObject {
         line += " | \(audio.statsText) chunks=\(audio.chunks)"
         line += " | rtt=\(c.rtt.text)"
         line += " | sent down=\(sent.down) move=\(sent.move) up=\(sent.up) frame=\(sent.touchFrame) cancel=\(sent.touchCancel) notSent=\(sent.notSent) mouse=\(sent.mouse) key=\(sent.key) needKey=\(sent.needKey) acks=\(acks.value)"
-        line += " | target=\(bitrateMbit)Mbit/s edgeInset=\(Int(edgeInset))pt"
+        line += " | target=\(bitrateMbit)Mbit/s edgeInset=\(Int(edgeInset))pt resolution=\(settings.resolution.rawValue)% scale=\(sentHello.map { "\($0.scale)" } ?? "-")"
         line += " | transport=\(connection?.transport.rawValue ?? "-")"
         line += " | cancelled=\(cancelled) nearCorner=\(cancelledNearCorner)"
         line += " | pointerLock=\(input.lockHeld ? "held" : "not held") phone=\(phoneState)"
         ScreenLog.log("stats", line)
+        let colour = video.facts.map { "\($0.chromaText) \($0.bitDepth) bit" }
+        let status = LinkStatus(transport: connection?.transport == .aware ? "Wi-Fi Aware" : "Network", signalDbm: signalDbm,
+                                rttMs: c.rtt.count > 0 ? c.rtt.mean * 1000 : nil, fps: Double(video.usesDecoder ? d.decoded : v.enqueued) / dt,
+                                mbit: mbit, size: videoSize == .zero ? nil : videoSize, colour: colour)
+        if status != linkStatus { linkStatus = status }
     }
 
     /// The phone's machine stopped, or the owner chose Disconnect.
@@ -528,72 +588,75 @@ final class ScreenModel: ObservableObject {
         guard points.width > 0, points.height > 0 else { return }
         self.points = points
         self.scale = scale
-        guard connection != nil, let sentPx = sentSize else { return }
-        let now = ScreenMetrics.pixels(points: pictureArea.size, scale: scale)
-        guard now != sentPx else { return }
-        metricsTask?.cancel()
-        metricsTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 250_000_000) // a rotation sends several sizes
-            guard !Task.isCancelled else { return }
-            self?.sendHello()
-        }
+        guard connection != nil, let sent = sentHello else { return }
+        let now = settings.helloValues(area: pictureArea.size, screenScale: scale)
+        guard now.width != sent.width || now.height != sent.height || now.scale != sent.scale else { return }
+        noteSend(.hello) // a rotation sends several sizes: the wait covers them
     }
 
     /// The window minus the margin: the guest's picture area, in points.
     var pictureArea: CGRect { PictureInset.area(in: points, inset: edgeInset) }
 
-    private func sendHello() {
+    /// The size and scale the guest gets. The first one starts the link; a later one changes the running guest screen.
+    private func sendHello(_ why: String) {
         guard let connection else { return }
         let area = pictureArea
-        let px = ScreenMetrics.pixels(points: area.size, scale: scale)
-        sentSize = px
-        ScreenLog.log("connect", "hello sent \(px.width)x\(px.height) scale=\(scale) window=\(Self.text(CGPoint(x: points.width, y: points.height))) picture=\(Self.text(area)) inset=\(edgeInset)pt")
-        connection.send(.hello(version: LinkMessage.protocolVersion, width: px.width, height: px.height, scale: Float(scale), hevc: true))
-        sendBitrate("after hello")
-        sendChroma("after hello")
+        let v = settings.helloValues(area: area.size, screenScale: scale)
+        sentHello = v
+        ScreenLog.log("connect", "hello sent \(v.width)x\(v.height) scale=\(v.scale) resolution=\(settings.resolution.rawValue)% scaleChoice=\(settings.guestScale.map { "\($0)" } ?? "auto") window=\(Self.text(CGPoint(x: points.width, y: points.height))) picture=\(Self.text(area)) inset=\(edgeInset)pt (\(why))")
+        connection.send(.hello(version: LinkMessage.protocolVersion, width: v.width, height: v.height, scale: v.scale, hevc: true))
     }
 
-    private func sendChroma(_ why: String) {
+    /// After the first hello: the owner's picture, colour and keyboard wishes.
+    private func sendSettingsAfterHello() {
+        sendHello("link ready")
+        for what in [SettingsSend.bitrate, .chroma, .keyboard] { sendSetting(what, why: "after hello") }
+    }
+
+    private func sendSetting(_ what: SettingsSend, why: String) {
         guard let connection else { return }
-        ScreenLog.log("config", "chroma wish \(chroma422 ? "4:2:2" : "4:2:0") sent to the phone (\(why))")
-        connection.send(.videoChroma(mode: ChromaChoice.mode(chroma422)))
+        if what == .hello { sendHello(why); return }
+        guard let m = what.message(settings, padHardware: padHardware) else { return }
+        switch what {
+        case .bitrate: ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s sent to the phone (\(why))")
+        case .chroma: ScreenLog.log("config", "chroma wish \(chroma422 ? "4:2:2" : "4:2:0") sent to the phone (\(why))")
+        case .keyboard: ScreenLog.log("keyboard", "prefs sent wish=\(settings.keyboardWish == .pad ? "ipad" : "iphone") hide=\(settings.hideKeyboardWithHardware) padHardware=\(padHardware) (\(why))")
+        case .hello: break
+        }
+        connection.send(m)
     }
 
-    /// The owner turns "Sharper colour" on or off. It is kept, and sent at once when linked.
-    func setChroma422(_ on: Bool) {
-        guard on != chroma422 else { return }
-        ChromaChoice.save(on)
-        chroma422 = on
-        ScreenLog.log("config", "sharper colour \(on ? "on" : "off") (changed by the owner, screen=\(screen))")
-        sendChroma("changed")
-        if showsDisconnect { revealDisconnect() }
+    /// A change goes to the phone at once or after its wait (SettingsSend.delay), and only when linked. Else the next hello carries it.
+    private func noteSend(_ what: SettingsSend) {
+        guard connection != nil else { return }
+        if what.delay == 0 {
+            sendSetting(what, why: "changed")
+            return
+        }
+        debounce.note(what, now: LinkConnection.clock())
+        scheduleDebounce()
+    }
+
+    private func scheduleDebounce() {
+        debounceTask?.cancel()
+        guard let at = debounce.nextDue else { return }
+        debounceTask = Task { [weak self] in
+            let wait = at - LinkConnection.clock()
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000) }
+            guard !Task.isCancelled, let self else { return }
+            for what in self.debounce.take(now: LinkConnection.clock()) { self.sendSetting(what, why: "changed, after the wait") }
+            self.scheduleDebounce()
+        }
     }
 
     /// The decoder cannot do a 4:2:2 stream: back to standard colour, and a key frame of the new stream.
     private func chromaUndecodable(status: Int32) {
         ScreenLog.log("video", "4:2:2 not decodable here (status \(status)): back to 4:2:0")
-        ChromaChoice.save(false)
-        chroma422 = false
-        sendChroma("decoder fallback")
+        settings.chroma422 = false
+        settings.save()
+        sendSetting(.chroma, why: "decoder fallback")
         ScreenLog.log("keyframe", "needKeyframe sent: 4:2:2 not decodable")
         send(.needKeyframe)
-    }
-
-    private func sendBitrate(_ why: String) {
-        guard let connection else { return }
-        ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s sent to the phone (\(why))")
-        connection.send(.videoBitrate(bps: BitrateChoice.bps(bitrateMbit)))
-    }
-
-    /// The owner picks a quality. It is kept, and sent at once when linked.
-    func setBitrate(mbit: Int) {
-        let v = BitrateChoice.clamp(mbit)
-        guard v != bitrateMbit else { return }
-        BitrateChoice.save(v)
-        bitrateMbit = v
-        ScreenLog.log("config", "bitrate target \(v) Mbit/s (changed by the owner, screen=\(screen))")
-        sendBitrate("changed")
-        if showsDisconnect { revealDisconnect() } // keep the panel open while the picker is used
     }
 
     /// Called from the scene delegate at each geometry change. The same text goes to screen.log under `[window]`.
@@ -605,20 +668,53 @@ final class ScreenModel: ObservableObject {
 
     // MARK: owner's actions
 
-    /// The hidden exit: a four-finger tap.
-    func revealDisconnect() {
-        showsDisconnect = true
-        hideDisconnect?.cancel()
-        hideDisconnect = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
-            guard !Task.isCancelled else { return }
-            self?.showsDisconnect = false
+    /// A four-finger tap: the cog appears, or goes away. Not while the panel is open.
+    func toggleControls() {
+        guard !settingsOpen else { return }
+        if controlsVisible {
+            hideControls?.cancel()
+            controlsVisible = false
+        } else {
+            controlsVisible = true
+            keepControls()
+        }
+        ScreenLog.log("controls", "cog \(controlsVisible ? "shown" : "hidden") (four-finger tap)")
+    }
+
+    /// Any use of the cog or the panel restarts the wait.
+    private func keepControls() {
+        hideControls?.cancel()
+        guard controlsVisible, !settingsOpen else { return }
+        hideControls = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, let self, !self.settingsOpen else { return }
+            self.controlsVisible = false
+            ScreenLog.log("controls", "cog hidden (5 s without use)")
         }
     }
 
+    func openSettings() {
+        guard !settingsOpen else { return }
+        settingsOpen = true
+        hideControls?.cancel()
+        ScreenLog.log("controls", "settings opened (screen=\(screen))")
+        applyInput()
+        notifyScreenChanged()
+    }
+
+    func closeSettings() {
+        guard settingsOpen else { return }
+        settingsOpen = false
+        ScreenLog.log("controls", "settings closed")
+        applyInput()
+        notifyScreenChanged()
+        keepControls()
+    }
+
     func disconnect() {
-        hideDisconnect?.cancel()
-        showsDisconnect = false
+        hideControls?.cancel()
+        controlsVisible = false
+        settingsOpen = false
         autoConnect = false
         endLink(retry: false)
     }
@@ -645,8 +741,181 @@ final class ScreenModel: ObservableObject {
     private func applyScreen() {
         UIApplication.shared.isIdleTimerDisabled = screen == .picture
         if screen == .picture { input.attach() } else { input.detach() }
+        if screen != .picture, controlsVisible { controlsVisible = false }
+        notifyScreenChanged()
+    }
+
+    private func notifyScreenChanged() {
         NotificationCenter.default.post(name: .tuxScreenChanged, object: nil)
     }
+}
+
+
+// MARK: settings
+
+extension ScreenModel {
+    nonisolated static func text(_ s: ScreenSettings) -> String {
+        "mouse=\(s.sendMouse) speed=\(s.pointerSpeed) scroll=\(s.scrollDirection.rawValue) swapAxes=\(s.swapScrollAxes) keyboard=\(s.sendKeyboard) "
+            + "keyboardOn=\(s.keyboardWish == .pad ? "ipad" : "iphone") hideWithHardware=\(s.hideKeyboardWithHardware) bitrate=\(s.bitrateMbit) "
+            + "resolution=\(s.resolution.rawValue)% scale=\(s.guestScale.map { "\($0)" } ?? "auto") chroma422=\(s.chroma422) sound=\(s.soundOn) volume=\(s.volume)"
+    }
+
+    /// Sets one value, keeps it, and logs it. False when nothing changed. `quiet`: a slider logs once it rests.
+    @discardableResult
+    private func change<T: Equatable>(_ key: WritableKeyPath<ScreenSettings, T>, _ value: T, _ name: String, quiet: Bool = false) -> Bool {
+        guard settings[keyPath: key] != value else { return false }
+        settings[keyPath: key] = value
+        settings.save()
+        if quiet {
+            logLater[name]?.cancel()
+            logLater[name] = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard !Task.isCancelled, let self else { return }
+                ScreenLog.log("config", "\(name) \(value) (changed by the owner, screen=\(self.screen))")
+            }
+        } else {
+            ScreenLog.log("config", "\(name) \(value) (changed by the owner, screen=\(screen))")
+        }
+        keepControls()
+        return true
+    }
+
+    /// The guest scale the panel shows: the owner's pick, else what automatic gives for this screen and resolution.
+    var effectiveGuestScale: Double { Double(settings.helloValues(area: pictureArea.size, screenScale: scale).scale) }
+
+    func inputConfig() -> InputConfig {
+        InputConfig(sendMouse: settings.sendMouse, sendKeyboard: settings.sendKeyboard, pointerSpeed: settings.pointerSpeed,
+                    reverseScroll: settings.scrollDirection.reverses(learned: learnedScrollReverse), swapsAxes: settings.swapScrollAxes, paused: settingsOpen)
+    }
+
+    func applyInput() {
+        input.apply(inputConfig())
+        notifyScreenChanged()
+    }
+
+    func setSendMouse(_ on: Bool) { if change(\.sendMouse, on, "send mouse") { applyInput() } }
+    func setPointerSpeed(_ v: Float) { if change(\.pointerSpeed, PointerSpeed.clamp(v), "pointer speed", quiet: true) { applyInput() } }
+    func setScrollDirection(_ c: ScrollDirectionChoice) { if change(\.scrollDirection, c, "scroll direction") { applyInput() } }
+    func setSwapScrollAxes(_ on: Bool) { if change(\.swapScrollAxes, on, "swap scroll axes") { applyInput() } }
+    func setSendKeyboard(_ on: Bool) { if change(\.sendKeyboard, on, "send keyboard") { applyInput() } }
+
+    func setKeyboardWish(_ w: KeyboardPlacement.Wish) {
+        guard change(\.keyboardWish, w, "keyboard on") else { return }
+        noteSend(.keyboard)
+        recomputeKeyboard(why: "wish changed")
+    }
+
+    func setHideKeyboardWithHardware(_ on: Bool) {
+        guard change(\.hideKeyboardWithHardware, on, "hide keyboard with hardware") else { return }
+        noteSend(.keyboard)
+        recomputeKeyboard(why: "hide setting changed")
+    }
+
+    /// The owner picks a quality. It is kept, and sent after a short wait when linked.
+    func setBitrate(mbit: Int) { if change(\.bitrateMbit, BitrateChoice.clamp(mbit), "bitrate target (Mbit/s)") { noteSend(.bitrate) } }
+    func setResolution(_ r: ResolutionChoice) { if change(\.resolution, r, "resolution (%)") { noteSend(.hello) } }
+    func setGuestScale(_ v: Double?) { if change(\.guestScale, v, "guest scale") { noteSend(.hello) } }
+    func setChroma422(_ on: Bool) { if change(\.chroma422, on, "sharper colour") { noteSend(.chroma) } }
+
+    func setSoundOn(_ on: Bool) {
+        if change(\.soundOn, on, "sound") { audio.setGain(SoundSettings.gain(on: settings.soundOn, volume: settings.volume)) }
+    }
+
+    func setVolume(_ v: Float) {
+        if change(\.volume, SoundSettings.clampVolume(v), "volume", quiet: true) { audio.setGain(SoundSettings.gain(on: settings.soundOn, volume: settings.volume)) }
+    }
+
+    // MARK: scroll direction
+
+    func scrollRaw(_ value: Float) {
+        if let r = scrollLearner.raw(value, at: LinkConnection.clock()) { learnedScroll(r) }
+    }
+
+    func scrollPan(deltaY: Double) {
+        panEvents += 1
+        if panEvents <= 3 { ScreenLog.log("scroll", "iPadOS scroll gesture #\(panEvents) deltaY=\(deltaY)") }
+        if let r = scrollLearner.pan(deltaY: deltaY, at: LinkConnection.clock()) { learnedScroll(r) }
+    }
+
+    private func learnedScroll(_ reverse: Bool) {
+        ScreenLog.log("scroll", "learned iPadOS direction: \(reverse ? "natural" : "standard") (was \(learnedScrollReverse.map { $0 ? "natural" : "standard" } ?? "not learned"))")
+        ScrollLearning.save(reverse)
+        learnedScrollReverse = reverse
+        applyInput()
+    }
+
+    // MARK: keyboard
+
+    private func padHardwareChanged() {
+        let now = GCKeyboard.coalesced != nil
+        guard now != padHardware else { return }
+        padHardware = now
+        ScreenLog.log("keyboard", "hardware keyboard on the iPad: \(now)")
+        noteSend(.keyboard)
+        recomputeKeyboard(why: "hardware keyboard")
+    }
+
+    /// The owner's keyboard button. Only where the decision puts the keyboard on this iPad.
+    func toggleKeyboard() {
+        guard settings.keyboardWish == .pad else { return }
+        guard keyboardMayShow else {
+            ScreenLog.log("keyboard", "button ignored: \(lastDecision)")
+            return
+        }
+        intent.toggle()
+        keepControls()
+        recomputeKeyboard(why: "button")
+    }
+
+    /// The system's hide key closed the keyboard.
+    func keyboardHidBySystem() {
+        guard padKeyboardOpen else { return }
+        intent.hidBySystem()
+        recomputeKeyboard(why: "system hide key")
+    }
+
+    /// Text from the on-screen keyboard, as key presses.
+    func typeText(_ text: String) {
+        var typed = 0
+        for ch in text.unicodeScalars.map(Character.init) {
+            guard let k = KeyText.key(for: ch) else { continue }
+            input.type(usage: k.usage, shift: k.shift)
+            typed += 1
+        }
+        if typed == 0, !text.isEmpty { ScreenLog.log("keyboard", "no key for the typed text") }
+    }
+
+    func typeBackspace() { input.type(usage: KeyText.backspace, shift: false) }
+
+    private var keyboardInputs: KeyboardPlacement.Inputs {
+        KeyboardPlacement.Inputs(linked: connection != nil && screen == .picture, wish: settings.keyboardWish, hideWithHardware: settings.hideKeyboardWithHardware,
+                                 phoneHardware: phoneKeyboard.hardware, padHardware: padHardware, wanted: true)
+    }
+
+    private var keyboardMayShow: Bool { KeyboardPlacement.venue(keyboardInputs) == .pad }
+
+    /// Runs the decision again. The same inputs and the same function as the phone's (KeyboardPlacement).
+    func recomputeKeyboard(why: String) {
+        var i = keyboardInputs
+        intent.update(wanted: phoneKeyboard.wanted, allowed: KeyboardPlacement.venue(i) == .pad)
+        i.wanted = intent.open
+        let venue = KeyboardPlacement.venue(i)
+        let text = KeyboardPlacement.text(i, venue)
+        if text != lastDecision {
+            lastDecision = text
+            ScreenLog.log("keyboard", "decision \(text) (\(why))")
+        }
+        let show = venue == .pad
+        if padKeyboardOpen != show { padKeyboardOpen = show }
+    }
+}
+
+/// What iPadOS does to the wheel, as learned. Kept across launches.
+enum ScrollLearning {
+    static let key = "screen.scrollLearnedReverse"
+
+    static func load(_ d: UserDefaults = .standard) -> Bool? { d.object(forKey: key) == nil ? nil : d.bool(forKey: key) }
+    static func save(_ v: Bool, _ d: UserDefaults = .standard) { d.set(v, forKey: key) }
 }
 
 extension Notification.Name {

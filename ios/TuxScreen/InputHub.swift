@@ -16,6 +16,21 @@ final class LinkTouchSink: TouchSink {
     func touchCancel() { send(.touchCancel) }
 }
 
+/// What the owner's settings do to the input before it is sent.
+struct InputConfig: Equatable {
+    var sendMouse = true
+    var sendKeyboard = true
+    var pointerSpeed = PointerSpeed.normal
+    var reverseScroll = true
+    /// The wheel is on the first axis of GameController's scroll.
+    var swapsAxes = true
+    /// The settings panel is open: nothing goes to the guest.
+    var paused = false
+
+    var mouseOn: Bool { sendMouse && !paused }
+    var keyboardOn: Bool { sendKeyboard && !paused }
+}
+
 /// A mouse and a keyboard as link messages, while the picture is on screen. Main thread only.
 /// Moves go out at most once per display frame. With the pointer lock held, GCMouse gives relative moves.
 /// With no lock, relative moves stop and the system pointer position is sent as touch slot 9 while the left button is down.
@@ -27,6 +42,9 @@ final class InputHub {
     private var mouse = MouseCoalescer()
     private var keys = KeyState()
     private var scroll = ScrollConverter(swapsAxes: true) // this mouse API gives the wheel on its first axis
+    private(set) var config = InputConfig()
+    /// GameController's vertical scroll value, for learning iPadOS's direction. Also called while the mouse is not sent.
+    var onVerticalScroll: ((Float) -> Void)?
     private var rawButtons: UInt8 = 0
     private var mice: [GCMouse] = []
     private var moves = 0
@@ -41,6 +59,18 @@ final class InputHub {
 
     init(send: @escaping (LinkMessage) -> Void) { self.send = send }
 
+    /// Applies the owner's settings at once. What a switch turns off is released first.
+    func apply(_ c: InputConfig) {
+        let old = config
+        guard c != old else { return }
+        if old.mouseOn, !c.mouseOn { releaseMouse() }
+        if old.keyboardOn, !c.keyboardOn { releaseKeys() }
+        config = c
+        if old.swapsAxes != c.swapsAxes { scroll = ScrollConverter(swapsAxes: c.swapsAxes) }
+        if !old.mouseOn, c.mouseOn { buttonsChanged() }
+        ScreenLog.log("input", "config mouse=\(c.mouseOn) keyboard=\(c.keyboardOn) speed=\(c.pointerSpeed) reverseScroll=\(c.reverseScroll) swapAxes=\(c.swapsAxes) paused=\(c.paused)")
+    }
+
     var lockHeld: Bool { scene?.pointerLockState?.isLocked == true }
 
     /// The scene whose pointer lock state counts.
@@ -52,7 +82,7 @@ final class InputHub {
     func attach() {
         guard !attached else { return }
         attached = true
-        scroll = ScrollConverter(swapsAxes: true) // this mouse API gives the wheel on its first axis
+        scroll = ScrollConverter(swapsAxes: config.swapsAxes)
         let target = LinkTarget { [weak self] in MainActor.assumeIsolated { self?.tick() } }
         let l = CADisplayLink(target: target, selector: #selector(LinkTarget.fire))
         l.isPaused = true
@@ -105,8 +135,17 @@ final class InputHub {
 
     /// Send up events for every held key and button. For resign-active, disconnect and disappear.
     func releaseAll() {
-        for usage in keys.releaseAll() { send(.key(usage: usage, down: false)) }
+        releaseKeys()
         rawButtons = 0
+        releaseMouse()
+    }
+
+    private func releaseKeys() {
+        for usage in keys.releaseAll() { send(.key(usage: usage, down: false)) }
+    }
+
+    /// Buttons up in the guest. The physical state stays: a button still held goes again when the mouse is sent.
+    private func releaseMouse() {
         for m in mouse.setButtons(0) { send(m) }
         mouse.reset()
     }
@@ -119,8 +158,17 @@ final class InputHub {
         key(raw, down)
     }
 
+    /// A key of the on-screen keyboard: shift, the key, up again. The guest has its own layout.
+    func type(usage: UInt8, shift: Bool) {
+        guard attached, config.keyboardOn else { return }
+        if shift { key(Int(KeyText.shift), true) }
+        key(Int(usage), true)
+        key(Int(usage), false)
+        if shift { key(Int(KeyText.shift), false) }
+    }
+
     private func key(_ raw: Int, _ down: Bool) {
-        guard attached, raw >= 0x04, raw <= 0xE7 else { return }
+        guard attached, raw >= 0x04, raw <= 0xE7, !down || config.keyboardOn else { return }
         let usage = UInt8(raw)
         if down ? keys.press(usage) : keys.release(usage) { send(.key(usage: usage, down: down)) }
     }
@@ -190,17 +238,19 @@ final class InputHub {
 
     /// GameController's Y runs upward, the guest's runs down.
     private func moved(_ dx: Float, _ dy: Float) {
-        guard attached else { return }
+        guard attached, config.mouseOn else { return }
         moves += 1
-        mouse.move(dx: dx, dy: -dy)
+        mouse.move(dx: dx * config.pointerSpeed, dy: -dy * config.pointerSpeed)
         wake()
     }
 
     private func scrolled(_ first: Float, _ second: Float) {
         guard attached else { return }
-        let (h, v) = scroll.hiRes(first, second, reverse: true)
+        onVerticalScroll?(config.swapsAxes ? first : second)
+        guard config.mouseOn else { return }
+        let (h, v) = scroll.hiRes(first, second, reverse: config.reverseScroll)
         scrolls += 1
-        if scrolls <= 5 { ScreenLog.log("mouse", "scroll raw=(\(first),\(second)) sent wheel=\(v) pan=\(h)") }
+        if scrolls <= 5 { ScreenLog.log("mouse", "scroll raw=(\(first),\(second)) sent wheel=\(v) pan=\(h) reverse=\(config.reverseScroll)") }
         guard h != 0 || v != 0 else { return }
         mouse.scroll(wheel: Int(v), pan: Int(h))
         wake()
@@ -209,7 +259,7 @@ final class InputHub {
     /// The guest has a USB mouse for this one: every move and button goes to it, with or without the pointer lock.
     private func buttonsChanged() {
         guard attached else { return }
-        for m in mouse.setButtons(rawButtons) { send(m) }
+        for m in mouse.setButtons(config.mouseOn ? rawButtons : 0) { send(m) }
         if lockHeld != lastLock {
             lastLock = lockHeld
             ScreenLog.log("mouse", "pointer lock \(lockHeld ? "held" : "not held") mice=\(mice.count) moves=\(moves)")

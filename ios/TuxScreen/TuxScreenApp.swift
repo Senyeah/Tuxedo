@@ -93,5 +93,5 @@ final class ScreenHostingController: UIHostingController<RootView> {
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
-    override var prefersPointerLocked: Bool { MainActor.assumeIsolated { model.screen == .picture } }
+    override var prefersPointerLocked: Bool { MainActor.assumeIsolated { model.screen == .picture && model.settings.sendMouse && !model.settingsOpen } }
 }
