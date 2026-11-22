@@ -1659,6 +1659,65 @@ static int32_t snd_read(Vdev *d, uint32_t cid, int ch) {
     return v;
 }
 
+/* The guest's four sound cards: the iPhone card is there at boot, the others hide in fixed slots until plugged. */
+static int snd_stops;
+static void snd_stopped(void *opaque) { (void)opaque; snd_stops++; }
+static uint64_t snd_cfg(int dev) { return VIRT_PCIE_ECAM + ((uint64_t)b.sound[dev]->vio.pci.slot << 15); }
+static void test_snd_cards(void) {
+    check("snd cards: the iPhone card is sound[0] and b.snd", b.sound[0] == b.snd && b.snd != NULL, 1);
+    for (int i = 1; i < HV_SND_DEVICES; i++) {
+        char what[64];
+        HvVirtioSnd *s = b.sound[i];
+        snprintf(what, sizeof what, "snd cards: %s has the fixed slot %d", hv_snd_dev_id(i), HV_SND_SLOT_FIRST + i - 1);
+        check(what, s && s->dev == i && s->vio.pci.slot == HV_SND_SLOT_FIRST + i - 1, 1);
+        snprintf(what, sizeof what, "snd cards: %s is hidden at boot", hv_snd_dev_id(i));
+        check(what, rd32(&m, snd_cfg(i)), 0xffffffff);
+    }
+    check("snd cards: ids and titles", !strcmp(hv_snd_dev_id(0), "iphone") && !strcmp(hv_snd_dev_title(1), "iPad") &&
+          !strcmp(hv_snd_dev_title(2), "iPhone display") && !strcmp(hv_snd_dev_title(3), "iPad display"), 1);
+    check("snd cards: id lookup", hv_snd_dev_by_id("ipad-display") == 3 && hv_snd_dev_by_id("nope") == -1 && hv_snd_dev_by_id(NULL) == -1, 1);
+
+    HvVirtioSnd *ipad = b.sound[1];
+    uint64_t cfg = snd_cfg(1), bar = VIRT_PCIE_MMIO + 0x1500000;
+    hv_virtio_snd_set_present(ipad, 1);
+    check("snd cards: a plug waits for the CPU thread", rd32(&m, cfg), 0xffffffff);
+    hv_virtio_snd_poll(ipad);
+    check("snd cards: a plugged card is a virtio sound device", rd32(&m, cfg), 0x10591af4);
+    check("snd cards: it is plugged now", hv_virtio_snd_present(ipad), 1);
+    check("snd cards: the pci class is multimedia audio", rd32(&m, cfg + 8) >> 8, 0x040100);
+
+    wr32(&m, cfg + 0x20, (uint32_t)bar);
+    wr32(&m, cfg + 0x24, (uint32_t)(bar >> 32));
+    wr16(cfg + 0x04, 0x6);
+    wr32(&m, bar + 0x00, 0);
+    check("snd cards: a plugged card answers on its BAR", rd32(&m, bar + 0x04), 1);
+    ipad->running = 1;
+    snd_stops = 0;
+    ipad->backend.stop = (void (*)(void *))snd_stopped;
+    hv_virtio_snd_set_present(ipad, 0);
+    hv_virtio_snd_poll(ipad);
+    check("snd cards: an unplugged card is gone from the bus scan", rd32(&m, cfg), 0xffffffff);
+    check("snd cards: an unplug ends a running stream", ipad->running == 0 && snd_stops == 1, 1);
+    check("snd cards: a hidden card still answers on its BAR (the driver tears it down)", rd32(&m, bar + 0x04), 1);
+    wr16(cfg + 0x04, 0x0);
+    hv_virtio_snd_set_present(ipad, 1);
+    hv_virtio_snd_poll(ipad);
+    check("snd cards: plugged again", rd32(&m, cfg), 0x10591af4);
+    check("snd cards: with no address and no enable bits, as a new device", (rd32(&m, cfg + 0x20) & ~0xfu) == 0 && (rd32(&m, cfg + 4) & 0x7) == 0, 1);
+
+    HvVirtioSnd *iphone = b.sound[0];
+    hv_virtio_snd_set_present(iphone, 0);
+    hv_virtio_snd_poll(iphone);
+    check("snd cards: the iPhone card cannot be unplugged", rd32(&m, snd_cfg(0)), 0x10591af4);
+    hv_virtio_snd_set_present(ipad, 0);
+    hv_virtio_snd_poll(ipad);
+    hv_virtio_snd_set_present(b.sound[2], 1);
+    hv_virtio_snd_apply_present(b.sound[2]);
+    check("snd cards: apply_present at boot is immediate", rd32(&m, snd_cfg(2)), 0x10591af4);
+    hv_virtio_snd_set_present(b.sound[2], 0);
+    hv_virtio_snd_poll(b.sound[2]);
+}
+
 static void test_snd_controls(void) {
     HvVirtioSnd *s = b.snd;
     Vdev d;
@@ -4035,6 +4094,7 @@ int main(void) {
     test_temperatures();
     test_temperature_tree();
     test_snd_controls();
+    test_snd_cards();
     test_touch();
     test_blk(disk_path);
     test_gpu3d(b.gpu);

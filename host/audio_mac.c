@@ -334,6 +334,7 @@ void hv_audio_set_dev_sink(int dev, HvAudioSink sink, void *opaque) {
     o->sink = sink, o->sink_op = opaque;
     pthread_mutex_unlock(&o->cb_mu);
     if (o->d) reconcile(o);
+    if (o->d && o->stream_on) log_state(o, sink ? "sink set" : "sink cleared");
     pthread_mutex_unlock(&mode_mu);
 }
 
