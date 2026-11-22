@@ -335,12 +335,15 @@ struct AdditionsPolicyTests {
         check("a pct out of range, of the wrong type, and an empty code are dropped", rich.job?.steps[3]?.pct == nil && rich.job?.steps[4]?.pct == nil
               && rich.job?.steps[4]?.code == nil && rich.job?.steps[3]?.status == .running)
         check("a skipped step has no code", rich.job?.steps[5]?.code == nil && rich.job?.steps[5]?.status == .skipped)
-        rich.apply(AdditionsFeed.decode(feed([(66, stepRaw(0, "\"status\":\"running\",\"msg\":\"Waiting for the internet\""))]))!)
+        rich.apply(AdditionsFeed.decode(feed([(68, stepRaw(6, "\"status\":\"skipped\",\"msg\":\"Skipped: it needs the account step\",\"needs\":\"user.setup\"")),
+                                              (69, stepRaw(7, "\"status\":\"skipped\",\"msg\":\"x\",\"needs\":7"))]))!)
+        check("needs names the step a skipped step needed", rich.job?.steps[6]?.needs == "user.setup" && rich.job?.steps[7]?.needs == nil)
+        rich.apply(AdditionsFeed.decode(feed([(76, stepRaw(0, "\"status\":\"running\",\"msg\":\"Waiting for the internet\""))]))!)
         check("a running event with no pct replaces the last one", rich.job?.steps[0]?.pct == nil)
-        rich.apply(AdditionsFeed.decode(feed([(67, stepRaw(0, "\"status\":\"ok\",\"msg\":\"Done\""))]))!)
+        rich.apply(AdditionsFeed.decode(feed([(77, stepRaw(0, "\"status\":\"ok\",\"msg\":\"Done\""))]))!)
         check("a finished step has no pct", rich.job?.steps[0] == .init(status: .ok, message: "Done"))
         let oldStep = AdditionsFeed.decode(feed([(70, step("jo", 0, "failed", "No network"))]))!
-        if case .step(_, _, _, _, let code, let pct) = oldStep.events[0].event { check("an old failed event has no code or pct", code == nil && pct == nil) }
+        if case .step(_, _, _, _, let code, let pct, let needs) = oldStep.events[0].event { check("an old failed event has no code, pct or needs", code == nil && pct == nil && needs == nil) }
         else { check("an old failed event decodes", false) }
 
         var local = AdditionsState()
