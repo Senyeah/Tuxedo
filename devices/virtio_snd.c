@@ -29,16 +29,6 @@
 #define CHMAP_FL 3
 #define CHMAP_FR 4
 
-static const struct { const char *id, *title; } DEVS[HV_SND_DEVICES] = {
-    {"iphone", "iPhone"}, {"ipad", "iPad"}, {"iphone-display", "iPhone display"}, {"ipad-display", "iPad display"}};
-const char *hv_snd_dev_id(int dev) { return dev >= 0 && dev < HV_SND_DEVICES ? DEVS[dev].id : NULL; }
-const char *hv_snd_dev_title(int dev) { return dev >= 0 && dev < HV_SND_DEVICES ? DEVS[dev].title : NULL; }
-int hv_snd_dev_by_id(const char *id) {
-    for (int i = 0; id && i < HV_SND_DEVICES; i++)
-        if (!strcmp(id, DEVS[i].id)) return i;
-    return -1;
-}
-
 static int logging(void) {
     static int on = -1;
     if (on < 0) on = getenv("HV_SND_LOG") != NULL;

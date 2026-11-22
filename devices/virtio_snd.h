@@ -30,9 +30,22 @@
 enum { HV_SND_IPHONE, HV_SND_IPAD, HV_SND_IPHONE_DISPLAY, HV_SND_IPAD_DISPLAY, HV_SND_DEVICES };
 /* PCI slots of the plug-in cards, fixed so the guest can name them (the iPhone card keeps the slot it always had). */
 #define HV_SND_SLOT_FIRST 24
-const char *hv_snd_dev_id(int dev);    /* "iphone", "ipad", "iphone-display", "ipad-display"; NULL out of range */
-const char *hv_snd_dev_title(int dev); /* what the guest's sound settings show */
-int hv_snd_dev_by_id(const char *id);  /* -1 if unknown */
+/* Header-only: the host's sound state (host/sound.c) names the cards without linking the device. */
+static const struct { const char *id, *title; } HV_SND_NAMES[HV_SND_DEVICES] = {
+    {"iphone", "iPhone"}, {"ipad", "iPad"}, {"iphone-display", "iPhone display"}, {"ipad-display", "iPad display"}};
+/* "iphone", "ipad", "iphone-display", "ipad-display"; NULL out of range */
+static inline const char *hv_snd_dev_id(int dev) { return dev >= 0 && dev < HV_SND_DEVICES ? HV_SND_NAMES[dev].id : NULL; }
+/* What the guest's sound settings show. */
+static inline const char *hv_snd_dev_title(int dev) { return dev >= 0 && dev < HV_SND_DEVICES ? HV_SND_NAMES[dev].title : NULL; }
+/* -1 if unknown */
+static inline int hv_snd_dev_by_id(const char *id) {
+    for (int i = 0; id && i < HV_SND_DEVICES; i++) {
+        const char *a = HV_SND_NAMES[i].id, *b = id;
+        while (*a && *a == *b) a++, b++;
+        if (!*a && !*b) return i;
+    }
+    return -1;
+}
 
 typedef struct HvVirtioSndBackend {
     /* Called on the CPU thread. Return 0 if the host can play this. */
