@@ -297,7 +297,7 @@ enum StorageReports {
                 for folder in node.children {
                     guard folder.isDirectory else { r.otherBytes += folder.total; continue }
                     let partial = folder.name.hasSuffix(StorageLayout.partialSuffix)
-                    if input.exporting.contains(folder.name) || (partial && input.exporting.contains(String(folder.name.dropLast(StorageLayout.partialSuffix.count)))) {
+                    if partial, input.exporting.contains(String(folder.name.dropLast(StorageLayout.partialSuffix.count))) { // an export writes under .partial
                         r.inProgressBytes += folder.total
                         continue
                     }
