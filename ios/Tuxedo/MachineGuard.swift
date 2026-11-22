@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+
+extension VirtualMachine {
+    /// The first-start setup has not finished: the guest says its account is not set up and the person has not
+    /// chosen Not now, or a setup issue is open. A legacy guest has no such setup.
+    var firstStartPending: Bool {
+        if install != nil { return false }
+        if let issue, issue.showing, issue.setupOpen { return true }
+        guard additionsPromptDismissed != true, let caps = additionsReport?.caps, !caps.legacy else { return false }
+        return caps.account?.configured == false
+    }
+}
+
+/// Remove, Export and Duplicate work on a machine that nothing else holds. One rule for the three.
+enum MachineGuard {
+    enum Operation: Equatable { case remove, export, duplicate }
+
+    enum Refusal: Error, Equatable {
+        case installing
+        case sessionNotOff
+        case firstStartPending
+        /// An export, a duplicate or an import of this machine runs.
+        case busy
+    }
+
+    /// `session`: the session phase of THIS machine (`.off` when the session holds another machine or none).
+    /// A session on a card (stopped, failed) is not off: Remove would pull the files out from under it.
+    static func refusal(for machine: VirtualMachine, session: SessionPhase, jobRunning: Bool = false, operation: Operation) -> Refusal? {
+        if machine.install != nil { return .installing }
+        if session != .off { return .sessionNotOff }
+        if jobRunning { return .busy }
+        if machine.firstStartPending { return .firstStartPending }
+        return nil
+    }
+}
+
+/// Configuration: what a person can change (SHARED 3.8, 2-control-centre 3.16).
+enum ConfigPolicy {
+    enum Item: CaseIterable {
+        case name, memory, processors, graphicsAcceleration, videoDecode, videoEncode, screenChoice, disk
+        case sharedFolders, portForwards, controlLinuxWith, onClose, requireFaceID
+    }
+
+    enum Availability: Equatable {
+        case editable
+        case locked      // lock icon, "Shut down this machine to change this."
+        case unreachable // the screen is not offered
+    }
+
+    struct Context: Equatable {
+        /// The session phase of this machine (`.off` when the session holds another machine or none).
+        var session: SessionPhase = .off
+        var installing = false
+        var diskMissing = false
+        var isPad = false
+    }
+
+    /// These are read when the machine starts, or change the disk under the guest.
+    static func lockedWhileNotOff(_ item: Item, isPad: Bool) -> Bool {
+        switch item {
+        case .memory, .processors, .graphicsAcceleration, .videoDecode, .videoEncode, .disk: return true
+        case .screenChoice: return isPad // a phone's choices apply at once
+        case .name, .sharedFolders, .portForwards, .controlLinuxWith, .onClose, .requireFaceID: return false
+        }
+    }
+
+    static func availability(_ item: Item, _ context: Context) -> Availability {
+        if context.installing { return .unreachable }
+        if context.diskMissing { return item == .name ? .editable : .unreachable } // only Name is editable
+        if context.session != .off, lockedWhileNotOff(item, isPad: context.isPad) { return .locked }
+        return .editable
+    }
+
+    /// The footer under a locked section and the top "Shut Down…" row show when anything is locked.
+    static func anyLocked(_ context: Context) -> Bool {
+        !context.installing && !context.diskMissing && context.session != .off
+    }
+
+    /// This machine's phase: the session's, when the session holds it.
+    static func phase(of id: UUID, in core: SessionMachine) -> SessionPhase { core.machine == id ? core.phase : .off }
+}

@@ -155,6 +155,40 @@ struct SessionGateTests {
         _ = ticket(checking.ask())
         SessionGate.passedThisLaunch = false
 
+        // Require Face ID, from the machine's field. Missing: the present rule. Each Launch: one check for each launch.
+        // Every Return: asks again after each return from the background.
+        SessionGate.passedThisLaunch = false
+        precondition(SessionGate.once(for: nil) == SessionGate.oncePerLaunch)
+        precondition(SessionGate.once(for: .eachLaunch) && !SessionGate.once(for: .everyReturn))
+        var launch = SessionGate(require: .eachLaunch)
+        let l1 = ticket(launch.ask())
+        launch.checked(l1, passed: false)
+        precondition(launch.phase == .refused && !SessionGate.passedThisLaunch) // the hole is closed: a refusal is no pass
+        launch.leave()
+        precondition(launch.phase == .refused) // leaving does not open it
+        let l2 = ticket(launch.ask()) // the list, "Show" or a return asks again
+        launch.checked(l2, passed: true)
+        precondition(launch.secretsUnlocked)
+        launch.leave()
+        precondition(launch.phase == .open) // each launch: a return does not ask
+        var every = SessionGate(require: .everyReturn)
+        precondition(SessionGate.passedThisLaunch) // another machine passed in this launch
+        let r1 = ticket(every.ask()) // every return: that pass does not carry over
+        every.checked(r1, passed: true)
+        every.leave()
+        precondition(every.phase == .away && !every.secretsUnlocked)
+        _ = ticket(every.ask()) // the return asks again
+        var fallback = SessionGate(require: nil)
+        precondition(fallback.ask() == .opened) // missing: the present rule, a pass this launch holds
+        // the field read when the machine is about to start
+        var chosen = SessionGate()
+        chosen.apply(.everyReturn)
+        precondition(ticket(chosen.ask()) > 0)
+        chosen.apply(.eachLaunch)
+        chosen.end()
+        precondition(chosen.ask() == .opened) // a pass in this launch holds for it now
+        SessionGate.passedThisLaunch = false
+
         // One Keychain service per machine, and back.
         let a = UUID(uuidString: "0D3A5F6E-1C2B-4E8F-9A7B-6C5D4E3F2A1B")!, b = UUID()
         precondition(WalletScope.id(a) == "0d3a5f6e-1c2b-4e8f-9a7b-6c5d4e3f2a1b")

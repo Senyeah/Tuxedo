@@ -60,6 +60,12 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var additionsPromptDismissed: Bool?
     /// Linux: install state (InstallQueue); missing means whole.
     var install: InstallState?
+    /// What happens when the person leaves the running machine. Missing: ask.
+    var onClose: OnClose?
+    /// How often Face ID is asked. Missing: once for each launch of the app.
+    var requireFaceID: RequireFaceID?
+    /// The problem this machine shows on its row until it is fixed or dismissed. Missing: none.
+    var issue: MachineIssue?
 
     var directory: URL { MachinePaths.directory(for: id) }
     var disk: URL { directory.appendingPathComponent("disk.img") }
@@ -146,6 +152,78 @@ struct InstallState: Codable, Equatable, Hashable {
         self.image = image
         self.keepDownload = keepDownload
     }
+}
+
+/// Configuration > Options > On Close. An unknown value (from a newer Tuxedo) reads as the default.
+enum OnClose: String, Codable, CaseIterable {
+    case askMe, shutDown, keepRunning
+
+    init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = Self(rawValue: raw) ?? .askMe
+    }
+}
+
+/// Configuration > Security > Require Face ID. An unknown value reads as the default.
+enum RequireFaceID: String, Codable, CaseIterable {
+    case eachLaunch, everyReturn
+
+    init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        self = Self(rawValue: raw) ?? .eachLaunch
+    }
+
+    /// SessionGate's `once`: a pass holds for the whole launch.
+    var once: Bool { self == .eachLaunch }
+}
+
+/// A problem saved on one machine (SHARED 3.1 "Needs attention"). The row shows it until a fix or a dismiss.
+struct MachineIssue: Codable, Equatable, Hashable {
+    enum Reason: String, Codable, CaseIterable {
+        case noInternet, stoppedAtStart, folderUnreadable, lowStorage, needsNewerTuxedo
+        case restartForSetup, restartForAdditions
+        case setupStopped, setupNeedsAttention, setupNeedsPassword
+        case other
+
+        init(from decoder: Decoder) throws {
+            let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+            self = Self(rawValue: raw) ?? .other
+        }
+    }
+
+    enum Fix: Equatable { case tryAgain, details, fixFolders, freeUpSpace, restartNow, start, show, changeAccountDetails }
+
+    var reason: Reason
+    var date = Date()
+    var dismissed = false
+    /// Log lines for Details.
+    var detail: String?
+
+    init(_ reason: Reason, date: Date = Date(), detail: String? = nil) {
+        self.reason = reason
+        self.date = date
+        self.detail = detail
+    }
+
+    var fix: Fix? {
+        switch reason {
+        case .noInternet: return .tryAgain
+        case .stoppedAtStart: return .details
+        case .folderUnreadable: return .fixFolders
+        case .lowStorage: return .freeUpSpace
+        case .needsNewerTuxedo, .other: return nil
+        case .restartForSetup, .restartForAdditions: return .restartNow
+        case .setupStopped: return .start
+        case .setupNeedsAttention: return .show
+        case .setupNeedsPassword: return .changeAccountDetails
+        }
+    }
+
+    /// Only an update fixes a machine that needs a newer Tuxedo: there is nothing to dismiss.
+    var dismissable: Bool { reason != .needsNewerTuxedo }
+    var showing: Bool { !dismissed }
+    /// The first-start setup has not finished: it stopped, or it waits for the person.
+    var setupOpen: Bool { [.setupStopped, .setupNeedsAttention, .setupNeedsPassword, .noInternet].contains(reason) }
 }
 
 /// A folder from the Files app that a Linux machine sees at /media/tux/<name> (docs/files-mount-plan.md).
@@ -309,6 +387,17 @@ private extension KeyedDecodingContainer {
     func lenient<T: Decodable>(_ type: T.Type, _ key: Key) -> T? {
         (try? decodeIfPresent(type, forKey: key)) ?? nil
     }
+
+    private struct Lossy<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
+
+    /// A list where each bad element is left out. nil for a missing key or a value that is not a list.
+    func lenientList<T: Decodable>(_ type: T.Type, _ key: Key) -> [T]? {
+        guard let items = lenient([Lossy<T>].self, key) else { return nil }
+        return items.compactMap(\.value)
+    }
 }
 
 /// A port on the phone's local networks that leads to a port in a Linux guest (host/net_forward.h).
@@ -333,12 +422,131 @@ enum MachinePaths {
     nonisolated static let installingMarker = "installing"
 }
 
-/// machine.json in an exported machine folder (LinuxUnpack and MachineFolder.exportInfo write it).
-struct MachineFile: Codable {
+/// A port forward as machine.json holds it.
+struct ExportedForward: Codable, Equatable {
+    var name: String?
+    var phonePort: Int
+    var guestPort: Int
+    var enabled: Bool
+}
+
+/// A shared folder as machine.json holds it: the link is device-bound, so only the name, the mode and the place text travel.
+struct ExportedFolder: Codable, Equatable {
+    var name: String
+    var mode: SharedFolder.Mode
+    var location: String?
+}
+
+enum MachineFileError: Error, Equatable {
+    case unreadable
+    /// Written by a newer Tuxedo: its fields may mean something this build does not know.
+    case newerFormat(Int)
+}
+
+/// machine.json in an exported or kept machine folder (SHARED 3.23). Every field but `format` is optional: an older
+/// file loads, and a value of the wrong type counts as missing.
+struct MachineFile: Codable, Equatable {
+    static let currentFormat = 2
+
+    /// Missing: format 1.
+    var format: Int?
     var name: String?
     var ramMB: Int?
     /// Missing: VirtualMachine.legacyGuestUser.
     var guestUser: String?
+    var osName: String?
+    var cpus: Int?
+    var screenWidth: Int?
+    var screenHeight: Int?
+    var screenFollowsExternal: Bool?
+    var lastExternalScreen: PixelSize?
+    var wholeScreen: Bool?
+    var accel: Bool?
+    var video: Bool?
+    var encode: Bool?
+    var touchInput: Bool?
+    var onClose: OnClose?
+    var requireFaceID: RequireFaceID?
+    var forwards: [ExportedForward]?
+    var folders: [ExportedFolder]?
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = c.lenient(Int.self, .format)
+        name = c.lenient(String.self, .name)
+        ramMB = c.lenient(Int.self, .ramMB)
+        guestUser = c.lenient(String.self, .guestUser)
+        osName = c.lenient(String.self, .osName)
+        cpus = c.lenient(Int.self, .cpus)
+        screenWidth = c.lenient(Int.self, .screenWidth)
+        screenHeight = c.lenient(Int.self, .screenHeight)
+        screenFollowsExternal = c.lenient(Bool.self, .screenFollowsExternal)
+        lastExternalScreen = c.lenient(PixelSize.self, .lastExternalScreen)
+        wholeScreen = c.lenient(Bool.self, .wholeScreen)
+        accel = c.lenient(Bool.self, .accel)
+        video = c.lenient(Bool.self, .video)
+        encode = c.lenient(Bool.self, .encode)
+        touchInput = c.lenient(Bool.self, .touchInput)
+        onClose = c.lenient(OnClose.self, .onClose)
+        requireFaceID = c.lenient(RequireFaceID.self, .requireFaceID)
+        forwards = c.lenientList(ExportedForward.self, .forwards)
+        folders = c.lenientList(ExportedFolder.self, .folders)
+    }
+
+    /// What a machine carries into its folder. The id, dates, disk size, report, wallet and picture stay behind.
+    init(_ machine: VirtualMachine) {
+        format = Self.currentFormat
+        name = machine.name
+        ramMB = machine.ramMB
+        guestUser = machine.guestUser
+        osName = machine.osName
+        cpus = machine.cpus
+        screenWidth = machine.screenWidth
+        screenHeight = machine.screenHeight
+        screenFollowsExternal = machine.screenFollowsExternal
+        lastExternalScreen = machine.lastExternalScreen
+        wholeScreen = machine.wholeScreen
+        accel = machine.accel
+        video = machine.video
+        encode = machine.encode
+        touchInput = machine.touchInput
+        onClose = machine.onClose
+        requireFaceID = machine.requireFaceID
+        forwards = machine.forwards.map { $0.map { ExportedForward(name: $0.name, phonePort: $0.phonePort, guestPort: $0.guestPort, enabled: $0.enabled) } }
+        folders = machine.folders.map { $0.map { ExportedFolder(name: $0.name, mode: $0.mode, location: $0.displayPath) } }
+    }
+
+    /// A machine for this file's folder. A folder comes back marked lost: the person chooses it again.
+    func machine(id: UUID = UUID(), diskBytes: Int64, fallbackName: String, fallbackRAMMB: Int) -> VirtualMachine {
+        var m = VirtualMachine(id: id, name: name ?? fallbackName, ramMB: ramMB ?? fallbackRAMMB, diskBytes: diskBytes)
+        m.guestUser = guestUser
+        m.osName = osName
+        m.cpus = cpus
+        m.screenWidth = screenWidth
+        m.screenHeight = screenHeight
+        m.screenFollowsExternal = screenFollowsExternal
+        m.lastExternalScreen = lastExternalScreen
+        m.wholeScreen = wholeScreen
+        m.accel = accel
+        m.video = video
+        m.encode = encode
+        m.touchInput = touchInput
+        m.onClose = onClose
+        m.requireFaceID = requireFaceID
+        m.forwards = forwards.flatMap { $0.isEmpty ? nil : $0.map { PortForward(name: $0.name, phonePort: $0.phonePort, guestPort: $0.guestPort, enabled: $0.enabled) } }
+        m.folders = folders.flatMap { $0.isEmpty ? nil : $0.map { SharedFolder(name: $0.name, bookmark: Data(), mode: $0.mode, displayPath: $0.location, lost: true) } }
+        return m
+    }
+
+    /// A file from a newer format is refused, not read as if it were this one.
+    static func read(_ data: Data) -> Result<MachineFile, MachineFileError> {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .failure(.unreadable) }
+        if let format = object["format"] as? Int, format > currentFormat { return .failure(.newerFormat(format)) }
+        guard let file = try? JSONDecoder().decode(MachineFile.self, from: data) else { return .failure(.unreadable) }
+        return .success(file)
+    }
 }
 
 /// What an exported machine folder holds.
@@ -349,16 +557,35 @@ enum MachineFolder {
     /// Files adopt moves or copies as they are; the packed disk is unpacked apart.
     static let files = required + ["disk.img"]
 
-    static func info(_ folder: URL) -> MachineFile? {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent("machine.json")) else { return nil }
-        return try? JSONDecoder().decode(MachineFile.self, from: data)
+    /// Files in a machine folder that nothing needs once its disk is elsewhere: the picture, the old machine.json, the markers, the memory file.
+    static let disposable = ["preview.jpg", "machine.json", MachinePaths.installedMarker, MachinePaths.installingMarker, "ram.tmp"]
+
+    static func read(_ folder: URL) -> Result<MachineFile, MachineFileError> {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("machine.json")) else { return .failure(.unreadable) }
+        return MachineFile.read(data)
     }
+
+    /// nil when the file is missing, damaged or from a newer format (read says which).
+    static func info(_ folder: URL) -> MachineFile? { try? read(folder).get() }
 
     /// machine.json for an export.
     static func exportInfo(_ machine: VirtualMachine) -> [String: Any] {
-        var info: [String: Any] = ["name": machine.name, "ramMB": machine.ramMB]
-        if let user = machine.guestUser { info["guestUser"] = user }
-        return info
+        guard let data = try? JSONEncoder().encode(MachineFile(machine)),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return ["name": machine.name, "ramMB": machine.ramMB] }
+        return object
+    }
+
+    static func infoData(_ machine: VirtualMachine) -> Data {
+        (try? JSONSerialization.data(withJSONObject: exportInfo(machine), options: [.sortedKeys])) ?? Data()
+    }
+
+    /// machine.json, and the installed marker when it is not there: a folder that names itself can be found again.
+    static func writeIdentity(of machine: VirtualMachine, in folder: URL) throws {
+        try infoData(machine).write(to: folder.appendingPathComponent("machine.json"), options: .atomic)
+        let marker = folder.appendingPathComponent(MachinePaths.installedMarker)
+        if !FileManager.default.fileExists(atPath: marker.path) {
+            try (machine.osName ?? "").write(to: marker, atomically: true, encoding: .utf8)
+        }
     }
 }
 
@@ -369,28 +596,79 @@ enum PreviewShape {
     }
 }
 
+/// A record of machines.json that did not decode. It is kept as it was, so a save does not lose it.
+struct RawRecord: Equatable {
+    var data: Data
+    var id: UUID?
+}
+
+/// machines.json, one record at a time.
+struct ListRead: Equatable {
+    var machines: [VirtualMachine]
+    var unreadable: [RawRecord]
+}
+
 enum MachineList {
-    /// nil when the list is damaged or from a newer Tuxedo. A machine whose disk is gone is dropped, unless it still installs.
+    private struct Lossy: Decodable {
+        let value: VirtualMachine?
+        init(from decoder: Decoder) throws { value = try? VirtualMachine(from: decoder) }
+    }
+
+    /// nil when the file is not a list at all. A bad record is left out and kept raw; the others load.
+    static func read(_ data: Data) -> ListRead? {
+        guard let objects = (try? JSONSerialization.jsonObject(with: data)) as? [Any],
+              let records = try? JSONDecoder().decode([Lossy].self, from: data), records.count == objects.count else { return nil }
+        var machines: [VirtualMachine] = []
+        var bad: [RawRecord] = []
+        for (record, object) in zip(records, objects) {
+            if let machine = record.value { machines.append(machine); continue }
+            let id = ((object as? [String: Any])?["id"] as? String).flatMap(UUID.init(uuidString:))
+            // Wrapped in a list, so a number or a string is kept too; the brackets come off.
+            if let wrapped = try? JSONSerialization.data(withJSONObject: [object]) {
+                bad.append(RawRecord(data: Data(wrapped.dropFirst().dropLast()), id: id))
+            }
+        }
+        return ListRead(machines: machines, unreadable: bad)
+    }
+
+    /// The records that load, minus a whole machine with no disk (partition keeps those). nil when the file is not a list.
     static func decode(_ data: Data, diskExists: (VirtualMachine) -> Bool = { FileManager.default.fileExists(atPath: $0.disk.path) }) -> [VirtualMachine]? {
-        guard let list = try? JSONDecoder().decode([VirtualMachine].self, from: data) else { return nil }
-        return list.filter { $0.install != nil || diskExists($0) } // an install has no disk yet
+        guard let read = read(data) else { return nil }
+        let parts = partition(read.machines, diskExists: diskExists)
+        return parts.whole + parts.installing
+    }
+
+    struct Parts: Equatable {
+        var whole: [VirtualMachine]
+        var installing: [VirtualMachine]
+        /// The record is there and the disk is not: the record is kept, the row says so.
+        var missingDisk: [VirtualMachine]
+    }
+
+    static func partition(_ machines: [VirtualMachine], diskExists: (VirtualMachine) -> Bool = { FileManager.default.fileExists(atPath: $0.disk.path) }) -> Parts {
+        var parts = Parts(whole: [], installing: [], missingDisk: [])
+        for m in machines {
+            if m.install != nil { parts.installing.append(m) } // an install has no disk yet
+            else if diskExists(m) { parts.whole.append(m) }
+            else { parts.missingDisk.append(m) }
+        }
+        return parts
     }
 
     /// A folder whose install finished but was never listed. Needs the marker, a machine.json and a disk,
     /// plus the files the guest boots from. `defaultRAMMB` is used when machine.json has none.
+    /// A machine.json from a newer format does not recover: the folder is kept as it is.
     static func recover(id: UUID, folder: URL, defaultRAMMB: Int) -> VirtualMachine? {
         let fm = FileManager.default
         let marker = folder.appendingPathComponent(MachinePaths.installedMarker)
         guard fm.fileExists(atPath: marker.path),
-              let data = try? Data(contentsOf: folder.appendingPathComponent("machine.json")),
-              let info = try? JSONDecoder().decode(MachineFile.self, from: data),
+              case .success(let info) = MachineFolder.read(folder),
               fm.fileExists(atPath: folder.appendingPathComponent("disk.img").path) else { return nil }
         guard fm.fileExists(atPath: folder.appendingPathComponent("u-boot.bin").path) else { return nil }
         let size = (try? fm.attributesOfItem(atPath: folder.appendingPathComponent("disk.img").path)[.size] as? Int64) ?? 0
-        var machine = VirtualMachine(id: id, name: info.name ?? "Linux", ramMB: info.ramMB ?? defaultRAMMB, diskBytes: size)
+        var machine = info.machine(id: id, diskBytes: size, fallbackName: "Linux", fallbackRAMMB: defaultRAMMB)
         let os = (try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        machine.osName = os.isEmpty ? nil : os
-        machine.guestUser = info.guestUser
+        if !os.isEmpty { machine.osName = os }
         return machine
     }
 

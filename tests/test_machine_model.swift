@@ -53,7 +53,7 @@ struct MachineModelTests {
         // A machine whose disk is gone is dropped; a damaged list is nil, not empty.
         precondition(MachineList.decode(data, diskExists: { $0.name == "Bookworm" })!.map(\.name) == ["Bookworm"])
         precondition(MachineList.decode(Data("{".utf8)) == nil)
-        precondition(MachineList.decode(Data(#"[{"id":"x"}]"#.utf8)) == nil)
+        precondition(MachineList.decode(Data(#"[{"id":"x"}]"#.utf8)) == [] && MachineList.read(Data(#"[{"id":"x"}]"#.utf8))?.unreadable.count == 1) // a bad record is left out, not the list
 
         // machine.json holds a name and a RAM size; other keys (an older file's kind, ecid, seed) are ignored.
         let file = try JSONDecoder().decode(MachineFile.self, from: Data(#"{"name":"D","ramMB":1024}"#.utf8))
@@ -157,11 +157,11 @@ struct MachineModelTests {
         precondition(MachineFolder.required == ["u-boot.bin", "machine.json"])
         precondition(MachineFolder.files.contains("u-boot.bin") && MachineFolder.files.contains("disk.img"))
         let exp = MachineFolder.exportInfo(VirtualMachine(name: "Deb", ramMB: 1024, diskBytes: 0))
-        precondition(Set(exp.keys) == ["name", "ramMB"] && exp["ramMB"] as? Int == 1024)
+        precondition(Set(exp.keys) == ["format", "name", "ramMB"] && exp["ramMB"] as? Int == 1024)
         let exported = try JSONDecoder().decode(MachineFile.self, from: JSONSerialization.data(withJSONObject: exp))
         precondition(exported.name == "Deb" && exported.ramMB == 1024 && exported.guestUser == nil)
         let expTux = MachineFolder.exportInfo(tuxMachine)
-        precondition(Set(expTux.keys) == ["name", "ramMB", "guestUser"])
+        precondition(Set(expTux.keys) == ["format", "name", "ramMB", "guestUser"])
         let expTuxBack = try JSONDecoder().decode(MachineFile.self, from: JSONSerialization.data(withJSONObject: expTux))
         precondition(expTuxBack.guestUser == "tux")
 

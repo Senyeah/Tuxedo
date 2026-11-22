@@ -37,7 +37,7 @@ struct FoldersSection: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { add($0) }
         VStack(alignment: .leading, spacing: 6) {
             if let error { Text(error).foregroundStyle(Desk.bad) }
-            if let note = FolderPolicy.addNote(count: folders.count, running: running, device: session.device) { Text(note) }
+            if let note = FolderPolicy.addNote(count: folders.count) { Text(note) }
             Text("Linux sees each folder at /media/tux/<name>. Changes apply at once while the machine runs.")
         }
         .font(.system(size: 13)).foregroundStyle(Desk.dim)

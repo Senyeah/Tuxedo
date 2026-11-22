@@ -103,9 +103,8 @@ struct FolderPolicyTests {
         check("and again in the next session", notices.first(id))
         check("the unreachable notice", FolderPolicy.unreachableNotice("Projects") == "Tuxedo cannot reach Projects. Pick it again in Details, Folders.")
         check("the download notice", FolderPolicy.downloadingNotice("a.pdf") == "Downloading a.pdf…")
-        check("add: at most 8", FolderPolicy.addNote(count: 8, running: false, device: false) != nil)
-        check("add: no device means a restart", FolderPolicy.addNote(count: 0, running: true, device: false)?.contains("restarts") == true)
-        check("add: fine", FolderPolicy.addNote(count: 1, running: true, device: true) == nil && FolderPolicy.addNote(count: 0, running: false, device: false) == nil)
+        check("add: at most 8", FolderPolicy.addNote(count: 8) != nil)
+        check("add: no note below the limit", FolderPolicy.addNote(count: 0) == nil && FolderPolicy.addNote(count: 7) == nil)
     }
 
     static func modes() {
@@ -190,6 +189,9 @@ struct FolderPolicyTests {
         check("a list without folders writes none", !String(decoding: try JSONEncoder().encode(list), as: UTF8.self).contains("folders"))
         let info = MachineFolder.exportInfo(machine)
         let infoText = String(decoding: try JSONSerialization.data(withJSONObject: info), as: UTF8.self)
-        check("an export of the machine leaves the folders out", info["folders"] == nil && !infoText.contains("bookmark") && !infoText.contains("Projects"))
+        let exportedFolders = info["folders"] as? [[String: Any]]
+        check("an export keeps the folder's name, mode and place, not its link",
+              exportedFolders?.count == 1 && exportedFolders?[0]["name"] as? String == "Projects" && exportedFolders?[0]["mode"] as? String == "copyOnWrite"
+              && exportedFolders?[0]["location"] as? String == "iCloud Drive › Projects" && !infoText.contains("bookmark"))
     }
 }

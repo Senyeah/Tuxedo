@@ -239,9 +239,8 @@ enum FolderPolicy {
     }
 
     /// What settings says about adding a folder.
-    static func addNote(count: Int, running: Bool, device: Bool) -> String? {
+    static func addNote(count: Int) -> String? {
         if count >= maxFolders { return "A machine can have \(maxFolders) folders." }
-        if running && !device { return "This machine started with no folders, so a folder added now shows in Linux after it restarts." }
         return nil
     }
 }

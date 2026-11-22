@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+
+/// A row at the top of Machines for one job or one problem that needs a person (2-control-centre 3.3).
+/// It carries no text: the screen writes it from `kind`, `machine`, `count`, `progress` and `detail`.
+struct MachineNotice: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case adding, addFailed
+        case duplicating, duplicateFailed
+        case exporting, exportFinished, exportFailed, exportStopped
+        case listUnreadable, listRestored, recordUnreadable
+        case machinesFound
+    }
+
+    var id = UUID()
+    var kind: Kind
+    var machine: String?
+    /// 0 to 1 for a job that runs.
+    var progress: Double?
+    var count: Int?
+    /// Free storage in bytes, for a failure for lack of space.
+    var bytes: Int64?
+    /// The full message for Details.
+    var detail: String?
+
+    /// A job that runs has no button until it can be cancelled.
+    var running: Bool { [.adding, .duplicating, .exporting].contains(kind) }
+    var dismissable: Bool { !running }
+}
+
+/// The notices in the order they arrived. A job's notice is replaced by its result, not added to.
+struct NoticeList: Equatable {
+    private(set) var items: [MachineNotice] = []
+
+    @discardableResult
+    mutating func post(_ notice: MachineNotice, replacing id: UUID? = nil) -> UUID {
+        if let id, let i = items.firstIndex(where: { $0.id == id }) {
+            var next = notice
+            next.id = id
+            items[i] = next
+            return id
+        }
+        items.append(notice)
+        return notice.id
+    }
+
+    mutating func progress(_ id: UUID, _ fraction: Double) {
+        guard let i = items.firstIndex(where: { $0.id == id }), items[i].running else { return }
+        items[i].progress = min(max(fraction, 0), 1)
+    }
+
+    /// A job ended and leaves no notice: the owner of the job removes its own, running or not.
+    mutating func remove(_ id: UUID) {
+        items.removeAll { $0.id == id }
+    }
+
+    /// A running notice cannot be dismissed.
+    mutating func dismiss(_ id: UUID) {
+        items.removeAll { $0.id == id && $0.dismissable }
+    }
+
+    func first(_ kind: MachineNotice.Kind) -> MachineNotice? { items.first { $0.kind == kind } }
+}

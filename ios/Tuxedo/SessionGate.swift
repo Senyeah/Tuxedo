@@ -45,11 +45,23 @@ struct SessionGate: Equatable {
     private(set) var ticket = 0
     private var testUnlocked = false
 
-    private let once: Bool
+    private var once: Bool
 
     init(check: Check = .faceID, once: Bool = false) {
         self.check = check
         self.once = once
+    }
+
+    /// `require` is the machine's field. Missing: the present rule (oncePerLaunch).
+    init(check: Check = .faceID, require: RequireFaceID?) {
+        self.init(check: check, once: Self.once(for: require))
+    }
+
+    static func once(for require: RequireFaceID?) -> Bool { require?.once ?? oncePerLaunch }
+
+    /// The machine about to start says how often to ask. An open session keeps what it has until it ends.
+    mutating func apply(_ require: RequireFaceID?) {
+        once = Self.once(for: require)
     }
 
     private var remembered: Bool { once && check == .faceID && Self.passedThisLaunch }
