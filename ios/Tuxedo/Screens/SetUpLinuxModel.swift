@@ -200,7 +200,7 @@ enum SetUpLinuxModel {
             }
             row.note = "Pairing stops after 5 minutes."
             if p.backgroundLimited {
-                row.detail.append("Open Settings now. Tuxedo can wait only 30 seconds in the background.")
+                row.detail.append("Open Settings at once, because Tuxedo can wait only 30 seconds in the background.")
             }
             row.buttons = [SetUpLinuxButton(action: .openSettings, title: "Open Settings"),
                            SetUpLinuxButton(action: .cancelPairing, title: "Cancel Pairing")]
@@ -467,7 +467,7 @@ enum SetUpLinuxModel {
     /// The method the person chose, without the app's own type (this file has no UIKit).
     enum JITMethodKind: Equatable { case automatic, stikDebug, trollStore, jailbreak, builtIn }
 
-    static let otherWaysIntro = "Choose how to give Tuxedo permission to run Linux."
+    static let otherWaysIntro = "Tuxedo needs special permission to run Linux. Choose how to give it to your device."
 
     static func otherWays(_ f: OtherWaysFacts) -> [OtherWay] {
         let helperOK = f.helper == .available

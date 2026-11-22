@@ -505,7 +505,7 @@ struct SetUpLinuxTests {
         eq(SetUpLinuxModel.otherWays(f)[3].done, false)
         f.debuggedAtLaunch = true
         eq(SetUpLinuxModel.otherWays(f)[4].done, true)
-        eq(SetUpLinuxModel.otherWaysIntro, "Choose how to give Tuxedo permission to run Linux.")
+        eq(SetUpLinuxModel.otherWaysIntro, "Tuxedo needs special permission to run Linux. Choose how to give it to your device.")
         eq(SetUpLinuxModel.pairingFileSteps(device: "iPad").count, 3)
         eq(SetUpLinuxModel.jailbreakNote(jailbroken: false, debuggedAtLaunch: false, device: "iPad"), "No jailbreak was found on this iPad.")
         eq(SetUpLinuxModel.jailbreakNote(jailbroken: true, debuggedAtLaunch: false, device: "iPad"), nil)
