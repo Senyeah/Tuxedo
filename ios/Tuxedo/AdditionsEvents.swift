@@ -18,7 +18,8 @@ struct AdditionsDoneInfo: Equatable {
 enum AdditionsEvent: Equatable {
     case report(AdditionsReport)
     case ack(job: String)
-    case step(job: String, index: Int, status: AdditionsStepStatus, message: String)
+    /// code (on failed) and pct (on running) are new and optional: an older guest sends neither.
+    case step(job: String, index: Int, status: AdditionsStepStatus, message: String, code: String? = nil, pct: Int? = nil)
     case log(job: String, text: String)
     case done(job: String, ok: Bool, reboot: Bool, info: AdditionsDoneInfo)
     case badMedia(n: Int, why: String)
@@ -73,7 +74,10 @@ struct AdditionsFeed: Equatable {
         case "step":
             guard let job = e["job"] as? String, let i = e["i"] as? Int, i >= 0,
                   let status = (e["status"] as? String).flatMap(AdditionsStepStatus.init(rawValue:)) else { return nil }
-            return .step(job: job, index: i, status: status, message: e["msg"] as? String ?? "")
+            // pct stays 0...100; a number of another type or range is left out, and so is an empty code
+            let pct = (e["pct"] as? Int).flatMap { (0...100).contains($0) ? $0 : nil }
+            let code = (e["code"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return .step(job: job, index: i, status: status, message: e["msg"] as? String ?? "", code: code, pct: pct)
         case "log":
             guard let job = e["job"] as? String, let text = e["text"] as? String else { return nil }
             return .log(job: job, text: text)
@@ -101,6 +105,17 @@ struct AdditionsJobProgress: Equatable {
     struct Step: Equatable {
         var status: AdditionsStepStatus
         var message: String
+        /// Why a step failed (no_network, no_space, apt, apt_update, account_refused, password_refused, cancelled).
+        var code: String?
+        /// Percent of a running step, 0 to 100, when the guest knows it.
+        var pct: Int?
+
+        init(status: AdditionsStepStatus, message: String, code: String? = nil, pct: Int? = nil) {
+            self.status = status
+            self.message = message
+            self.code = code
+            self.pct = pct
+        }
     }
 
     var id: String
@@ -180,10 +195,10 @@ struct AdditionsState: Equatable {
         case .ack(let id):
             guard track(id) else { return }
             job?.taken = true
-        case .step(let id, let i, let status, let message):
+        case .step(let id, let i, let status, let message, let code, let pct):
             guard track(id) else { return }
             job?.taken = true
-            job?.steps[i] = .init(status: status, message: message)
+            job?.steps[i] = .init(status: status, message: message, code: code, pct: pct)
         case .log(let id, let text):
             guard track(id) else { return }
             job?.taken = true
