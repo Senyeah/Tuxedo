@@ -253,6 +253,28 @@ struct StorageReportTests {
         firmwarePart.machines = .dir("Machines", [.dir("Linux images", [.file(diskName(desktop), 300 * mb), .file(fwName(desktop), 2 * mb), .file(fwName(desktop) + ".part", 1 * mb)])])
         check(StorageReports.make(firmwarePart).saved.first?.urls.count == 1, "a firmware part in the folder keeps the firmware")
 
+        // Firmware that a queued install needs stays out of a saved row, and a held firmware part is not an unfinished download.
+        var heldFw2 = lone
+        heldFw2.held = [image("other", firmware: "aaaaaaaaaaaa")]
+        let rf = StorageReports.make(heldFw2)
+        check(rf.saved.first?.urls.count == 1 && rf.saved.first?.bytes == 300 * mb && rf.inProgressBytes == 2 * mb, "firmware held by another install is not offered with the disk")
+        var heldPart = base()
+        let fwOwner = image("other", firmware: "aaaaaaaaaaaa")
+        heldPart.known = [fwOwner]
+        heldPart.held = [fwOwner]
+        heldPart.machines = .dir("Machines", [.dir("Linux images", [.file(fwName(fwOwner) + ".part", 1 * mb), .file(fwName(fwOwner) + ".part.validator", 1)])])
+        let rp = StorageReports.make(heldPart)
+        check(rp.unfinished.isEmpty && rp.inProgressBytes == 1 * mb + 1, "a held firmware part is in progress")
+        // a firmware part with no owner is an unfinished download
+        var freePart = heldPart
+        freePart.held = []
+        check(StorageReports.make(freePart).unfinished.count == 1, "a firmware part nobody holds is unfinished")
+
+        // A version that holds ".part.next." in its text still matches only its own parked part.
+        let tricky = image("foo", version: "1.part.next.5")
+        check(DownloadNames.base(ofPartLike: diskName(tricky) + ".part.next.9") == diskName(tricky), "parked base is cut at the last marker")
+        check(DownloadNames.belongs(diskName(tricky) + ".part.next.9", to: [tricky]) && !DownloadNames.belongs(diskName(tricky) + ".part.next.9", to: [image("foo", version: "1")]), "a parked part belongs to its own image only")
+
         // A deep folder is counted whole.
         var deep = StorageNode.file("disk.img", 5 * mb)
         for i in 0..<20 { deep = .dir("d\(i)", [deep]) }
