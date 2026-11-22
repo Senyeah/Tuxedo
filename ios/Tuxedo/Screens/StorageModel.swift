@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import SwiftUI
+
+/// What the Storage screen and its sheet read. Sizes come from the report only; until it arrives the state is `scanning`.
+@MainActor
+final class StorageModel: ObservableObject {
+    enum State { case scanning, loaded(StorageReport) }
+
+    @Published private(set) var state: State = .scanning
+    private let loader: @MainActor () async -> StorageReport
+    private let remover: @MainActor ([FreeUpPlan.Item]) -> (freed: Int64, skipped: [String])
+    private var loading = false
+
+    init(loader: @escaping @MainActor () async -> StorageReport = { await StorageModel.live() },
+         remover: @escaping @MainActor ([FreeUpPlan.Item]) -> (freed: Int64, skipped: [String]) = { StorageScan.freeUp($0) }) {
+        self.loader = loader
+        self.remover = remover
+    }
+
+    var report: StorageReport? {
+        if case .loaded(let r) = state { return r }
+        return nil
+    }
+
+    var plan: FreeUpPlan? { report.map(FreeUpPlan.make) }
+
+    static func live() async -> StorageReport {
+        var report = await StorageScan.report()
+        #if DEBUG
+        if let free = ScreensDebug.freeBytes { report.freeBytes = free }
+        #endif
+        return report
+    }
+
+    /// Keeps the old figures on screen while it counts again.
+    func load() {
+        guard !loading else { return }
+        loading = true
+        Task {
+            let r = await loader()
+            state = .loaded(r)
+            loading = false
+        }
+    }
+
+    /// Deletes through `StorageScan.freeUp`, which checks again that each item is not in use.
+    func freeUp(_ items: [FreeUpPlan.Item]) -> (freed: Int64, skipped: [String]) {
+        let result = remover(items)
+        load()
+        return result
+    }
+}
+
+extension StorageReport.Segment {
+    var title: String {
+        switch self {
+        case .machines: return "Machines"
+        case .keptMachines: return "Kept Machines"
+        case .savedSystemFiles: return "Saved System Files"
+        case .downloads: return "Downloads"
+        case .exports: return "Exports"
+        case .other: return "Other"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .machines: return .blue
+        case .keptMachines: return .indigo
+        case .savedSystemFiles: return .teal
+        case .downloads: return .purple
+        case .exports: return .cyan
+        case .other: return .gray
+        }
+    }
+}
+
+extension FreeUpPlan.Group {
+    var title: String {
+        switch self {
+        case .unfinishedDownloads: return "Unfinished Downloads"
+        case .savedSystemFiles: return "Saved System Files"
+        case .keptMachines: return "Kept Machines"
+        case .exports: return "Exports"
+        }
+    }
+}
+
+extension FreeUpPlan.Item {
+    /// "352 MB, 21/11/2026", or the size alone with no date.
+    var detail: String {
+        [ByteText.string(bytes), date?.formatted(date: .numeric, time: .omitted)].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+extension View {
+    /// The one prominent control: glass on iOS 26 and later, the system prominent style before.
+    @ViewBuilder func prominentGlass() -> some View {
+        if #available(iOS 26.0, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
+    }
+}
+
+/// A delete the person asked for, waiting for the dialog.
+struct PendingDelete: Identifiable {
+    let id = UUID()
+    var items: [FreeUpPlan.Item]
+    var confirmation: FreeUpPlan.Confirmation
+}
