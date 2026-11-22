@@ -4,10 +4,16 @@ import SwiftUI
 /// Free Up Space: nothing is checked at the start, and the files go only through `StorageScan.freeUp`.
 struct FreeUpSheet: View {
     @ObservedObject var model: StorageModel
-    @State private var selection: Set<String> = ScreensDebug.wants("free-up-selected") ? ["unfinished:debian-console-20261115.hvsparse.lzfse", "kept:Work Debian"] : []
-    @State private var skipped: [String] = ScreensDebug.wants("free-up-skipped") ? ["“Debian 13 (desktop)” is in use now."] : []
+    @State private var selection: Set<String>
+    @State private var skipped: [String]
     @State private var confirming: FreeUpPlan.Confirmation?
     @Environment(\.dismiss) private var dismiss
+
+    init(model: StorageModel, selection: Set<String>? = nil, skipped: [String]? = nil) {
+        self.model = model
+        _selection = State(initialValue: selection ?? (ScreensDebug.wants("free-up-selected") ? ["unfinished:debian-desktop-20261115.hvsparse.lzfse", "kept:Work Debian"] : FreeUpPlan(items: [], shortBy: nil).initialSelection))
+        _skipped = State(initialValue: skipped ?? (ScreensDebug.wants("free-up-skipped") ? ["“Debian 13 (desktop)” is in use now."] : []))
+    }
 
     private var plan: FreeUpPlan { model.plan ?? FreeUpPlan(items: [], shortBy: nil) }
 
