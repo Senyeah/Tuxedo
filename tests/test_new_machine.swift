@@ -79,6 +79,19 @@ struct NewMachineTests {
         check("Continue is on for the terminal", chosen.canContinue)
         check("nothing at all", !model([]).canContinue && model([]).options.allSatisfy { $0.availability == .missing })
 
+        // a row that cannot be installed gives way
+        var fallback = model([console])
+        check("the first row is selected but missing", !fallback.selected.isAvailable)
+        fallback.ensureAvailable()
+        check("the first available row takes over", fallback.system == .plasma && fallback.selected.isAvailable && fallback.canContinue && fallback.name == "Debian Plasma")
+        var kept = model()
+        kept.choose(.xfce)
+        kept.ensureAvailable()
+        check("an available choice stays", kept.system == .xfce)
+        var none = model([])
+        none.ensureAvailable()
+        check("nothing available: nothing changes", none.system == .tuxedoDesktop)
+
         // needs a newer app
         let newer = model([image("desktop", disk: 1, unpacked: 1, minBuild: 999), console])
         check("minBuild above the app", newer.options[0].availability == .needsNewerApp && !newer.canContinue)

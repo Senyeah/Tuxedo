@@ -12,6 +12,16 @@ struct NewMachineSetUpPage: View {
     private func problem(_ field: NewMachineStore.Field, _ text: String?) -> String? { store.touched.contains(field) ? text : nil }
 
     var body: some View {
+        ScrollViewReader { proxy in form.onAppear { scrollForDebug(proxy) } }
+    }
+
+    private func scrollForDebug(_ proxy: ScrollViewProxy) {
+        #if DEBUG
+        if NewMachineDebug.scrollsToStorage { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { proxy.scrollTo("storage", anchor: .bottom) } }
+        #endif
+    }
+
+    private var form: some View {
         Form {
             Section {
                 labeled("Machine Name") {
@@ -76,6 +86,7 @@ struct NewMachineSetUpPage: View {
             } header: {
                 Text("Storage").textCase(nil)
             }
+            .id("storage")
         }
         .navigationTitle("Set Up")
         .navigationBarTitleDisplayMode(.inline)

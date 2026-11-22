@@ -50,6 +50,7 @@ final class NewMachineStore: ObservableObject {
         model = m
         installer.$catalogue.receive(on: DispatchQueue.main).sink { [weak self] list in
             self?.model.images = Self.images(list)
+            self?.model.ensureAvailable()
             self?.refreshStorage()
         }.store(in: &bag)
         installer.$queue.throttle(for: .milliseconds(500), scheduler: DispatchQueue.main, latest: true).sink { [weak self] _ in self?.refreshStorage() }.store(in: &bag)

@@ -5,6 +5,7 @@ import SwiftUI
 /// Debug builds only: launch environment and drive commands that put the New Machine assistant in a state.
 ///   TUX_UI_NM="system=plasma;fill=1;page=setup|customize|folders;touched=1"   the model, filled with made-up values
 ///   TUX_UI_NM_LIST=loading|offline|empty|bad|newer|custom                    the System page's list state
+///   TUX_UI_NM_SCROLL=storage                                                 Set Up scrolls to its Storage section
 ///   TUX_UI_NM_FREE=BYTES                                                     a made-up free space
 ///   TUX_UI_ROUTE=installing:down|check|hold|wifi|internet|storage|other|disk|openapp|prep|finish|ready|stopping|
 ///                fail-server|fail-notfound|fail-damaged|fail-storage|fail-newer|fail-prepare
@@ -20,6 +21,8 @@ final class NewMachineDebug: ObservableObject {
     @Published var installing: String?
     /// Machines the drive script made, by name, so a check can name one that was cancelled.
     static var created: [String: UUID] = [:]
+
+    static var scrollsToStorage: Bool { env["TUX_UI_NM_SCROLL"] == "storage" }
 
     static var forcedFree: Int64? { env["TUX_UI_NM_FREE"].flatMap { Int64($0) } }
 

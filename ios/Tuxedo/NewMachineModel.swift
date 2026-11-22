@@ -166,6 +166,12 @@ struct NewMachineModel: Equatable {
     /// Continue needs a system that can be installed.
     var canContinue: Bool { selected.isAvailable }
 
+    /// After the list changes: a selected row that cannot be installed gives way to the first one that can.
+    mutating func ensureAvailable() {
+        guard !selected.isAvailable, let first = options.first(where: \.isAvailable) else { return }
+        choose(first.system)
+    }
+
     /// Choosing a row sets what depends on it: the name unless the person typed one, and touch or pointer.
     mutating func choose(_ next: NewMachineSystem) {
         system = next
