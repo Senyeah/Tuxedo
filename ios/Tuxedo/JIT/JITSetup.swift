@@ -114,6 +114,9 @@ final class JITCoordinator: ObservableObject {
         Readiness.shared.$machine.sink { [weak self] machine in
             MainActor.assumeIsolated { self?.mirror(machine) }
         }.store(in: &bag)
+        Readiness.shared.$starting.sink { [weak self] starting in
+            MainActor.assumeIsolated { self?.updateBusy(starting: starting) }
+        }.store(in: &bag)
         Readiness.shared.$txmPresent.sink { [weak self] value in
             MainActor.assumeIsolated { self?.txmPresent = value }
         }.store(in: &bag)
@@ -288,15 +291,14 @@ final class JITCoordinator: ObservableObject {
         let old = mirrored
         mirrored = m
         prepared = m.facts.checked
-        let nowBusy = m.connect.isActive || m.checkBusy || Readiness.shared.starting
-        if busy != nowBusy { busy = nowBusy }
+        updateBusy(starting: Readiness.shared.starting)
         guard m.connect != old.connect || m.check != old.check else { return }
 
         switch m.connect {
         case .idle, .cancelled:
             break
         case .checking, .connectingVPN, .startingHelper, .waitingHelper, .waitingExternal, .retrying, .preparing, .claimingRegion:
-            status = connectStatus(m)
+            if let text = connectStatus(m) { status = text }
             error = nil
             connectionProblem = nil
             advice = nil
@@ -341,6 +343,11 @@ final class JITCoordinator: ObservableObject {
         }
     }
 
+    private func updateBusy(starting: Bool) {
+        let now = starting || mirrored.connect.isActive || mirrored.checkBusy
+        if busy != now { busy = now }
+    }
+
     private func connectStatus(_ m: ReadinessMachine) -> String? {
         switch m.connect {
         case .preparing: return "Checking LocalDevVPN and the Developer Disk Image…"
@@ -358,8 +365,8 @@ final class JITCoordinator: ObservableObject {
     private func text(for failure: ConnectFailure) -> String? {
         switch failure {
         case .noPairing: return nil
-        case .vpnMissing: return "LocalDevVPN is not installed. Install it, then tap Try Again."
-        case .vpnNotConnected: return "LocalDevVPN is not connected. Open it and tap Connect."
+        case .vpnMissing: return "LocalDevVPN is not installed; install it from the App Store and try again."
+        case .vpnNotConnected: return "LocalDevVPN is not connected."
         case .helperTimeout:
             return "The helper did not attach within 90 seconds. Check that LocalDevVPN is connected, then try again."
         case .unreachable(let message), .cellularOnly(let message), .pairingRefused(let message):

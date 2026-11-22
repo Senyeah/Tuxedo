@@ -80,8 +80,7 @@ enum JITBootstrap {
     /// recovering from that in-process -- without a debugger there is no
     /// executable memory at all, and asking again later is precisely what does
     /// not work. So claim it first and hold it.
-    ///
-    /// Blocks (the claim takes seconds). Only Readiness's worker queue calls it; never the main thread.
+    /// Blocks for seconds: off the main thread only.
     @discardableResult
     static func prewarm() -> Bool {
         assert(!Thread.isMainThread, "JITBootstrap.prewarm blocks; run it off the main thread")
@@ -186,8 +185,7 @@ enum JITBootstrap {
     /// The one try at making the region without a debugger has been made (it is not repeated: the answer will not change).
     nonisolated(unsafe) static private var selfGrantTried = false
 
-    /// Whether Tuxedo has JIT now: a debugger marked it, or the region is already held. Reads only (one csops call, one atomic):
-    /// it claims nothing. `claimRegion()` does the claiming.
+    /// Whether Tuxedo has JIT now. Reads only; `claimRegion()` claims.
     static var ready: Bool {
         if prewarmed || isLive { return true }
         #if targetEnvironment(simulator)
@@ -200,16 +198,15 @@ enum JITBootstrap {
         #endif
     }
 
-    /// Takes the region when a debugger is attached or the device can make it itself, then reports `ready`.
-    /// Blocks: off the main thread only.
+    /// Takes the region when a debugger is attached or the device can make it itself. Blocks: off the main thread only.
     static func claimRegion() -> Bool {
         assert(!Thread.isMainThread, "JITBootstrap.claimRegion blocks; run it off the main thread")
         if prewarmed || isLive { return true }
         #if !targetEnvironment(simulator)
         guard debuggedFlag || canGrantOwnJIT else { return ready }
         #endif
-        _ = prewarm()
-        return ready
+        let claimed = prewarm()   // true also where MAP_JIT works and nothing is attached
+        return claimed || ready
     }
 
     /// True once this process has told StikDebug to let go.
@@ -338,7 +335,7 @@ enum JITBootstrap {
         return rc == 0 ? flags : nil
     }
 
-    /// `canOpenURL` is main-thread API. Off the main thread (the region claim reads this) the last answer from the main thread counts.
+    /// `canOpenURL` is main-thread API; off it, the last main-thread answer counts.
     static var isStikDebugInstalled: Bool {
         guard Thread.isMainThread else { return stikDebugSeen }
         let installed = URL(string: "stikjit://").map(UIApplication.shared.canOpenURL) ?? false
@@ -407,7 +404,7 @@ enum JITBootstrap {
     /// This backgrounds Tuxedo — iOS switches to StikDebug, which attaches over the
     /// debugserver protocol, runs the script, and relaunches us. Everything after
     /// this point happens in a *new* foreground pass of the app.
-    /// `installed` is the answer Readiness got off the main thread: reading `isTrollStoreInstalled` here would block.
+    /// `installed` comes from Readiness's off-main probe.
     @MainActor
     static func requestTrollStoreAttach(installed: Bool) -> Bool {
         TuxLog.log("jit", "requestTrollStoreAttach() -- handing off to TrollStore")

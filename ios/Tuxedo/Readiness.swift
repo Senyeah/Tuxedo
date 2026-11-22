@@ -4,12 +4,7 @@ import Foundation
 import Network
 import SwiftUI
 
-/// Runs the readiness machine (ReadinessMachine.swift) and publishes it. Screens read `machine` and call the methods here.
-///
-/// Threading: the machine and every `@Published` value live on the main actor, and only do cheap work there. Everything
-/// that blocks runs on `work`, one serial queue: the region claim (`prewarm`, seconds), csops polls, the SpringBoard
-/// probe, `getifaddrs`, pairing-file reads. Results come back as events. The helper request (`NSExtension`) is started
-/// on the main actor and returns at once; it reports by callback.
+/// Runs the readiness machine and publishes it; everything that blocks runs on the serial queue `work`.
 @MainActor
 final class Readiness: ObservableObject {
     static let shared = Readiness()
@@ -45,6 +40,8 @@ final class Readiness: ObservableObject {
     private var vpnPolling = false
     private var setupPolling = false
     private var started = false
+    /// Bumped by a stored pairing, so a refresh that read the disk before it does not write the old answer back.
+    private var pairingEpoch = 0
     private var installedRead = false
     private var stikDebugInstalled = false
     private var pairingBag = Set<AnyCancellable>()
@@ -117,6 +114,7 @@ final class Readiness: ObservableObject {
 
     /// A pairing file was stored (on this device or imported).
     func pairingStored() {
+        pairingEpoch += 1
         send(.pairingFinished)
     }
 
@@ -135,24 +133,30 @@ final class Readiness: ObservableObject {
         var hasPairing: Bool
         var vpnConnected: Bool?
         var ready: Bool
+        var held: Bool
         var trollStore: Bool
         var jailbroken: Bool
     }
 
     /// Reads every fact. The blocking reads run on `work`.
     func refresh(includeVPN: Bool) async {
+        let epoch = pairingEpoch
         let sampled: Sampled = await offMain {
             Sampled(hasPairing: JITPairingFileStore.exists,
                     vpnConnected: includeVPN ? LocalDevVPN.isConnected(log: false) : nil,
                     ready: JITBootstrap.ready,
+                    held: JITBootstrap.prewarmed || JITBootstrap.isLive,
                     trollStore: JITBootstrap.isTrollStoreInstalled,
                     jailbroken: JITBootstrap.isJailbroken)
         }
         if trollStoreProbe != sampled.trollStore { trollStoreProbe = sampled.trollStore }
         if jailbroken != sampled.jailbroken { jailbroken = sampled.jailbroken }
         var f = machine.facts
-        f.hasPairing = sampled.hasPairing
-        f.checked = sampled.hasPairing && UserDefaults.standard.bool(forKey: Self.checkedKey)
+        if epoch == pairingEpoch {
+            f.hasPairing = sampled.hasPairing
+            f.checked = sampled.hasPairing && UserDefaults.standard.bool(forKey: Self.checkedKey)
+        }
+        f.regionHeld = f.regionHeld || sampled.held
         if let connected = sampled.vpnConnected { f.vpnConnected = connected }
         // canOpenURL logs when a scheme is not declared, so it is asked at connect and poll time, not every second.
         if includeVPN || !installedRead {
@@ -175,7 +179,7 @@ final class Readiness: ObservableObject {
     private func watchLaunch() async {
         await refresh(includeVPN: false)
         if machine.facts.canGrantOwnJIT || JITBootstrap.debuggedAtLaunch { send(.launchClaim) }
-        while !Task.isCancelled, !isLive {
+        while !Task.isCancelled, !machine.facts.regionHeld {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             await refresh(includeVPN: false)
             if await offMain({ JITBootstrap.debuggedFlag }) { send(.debuggerSeen) }
@@ -258,11 +262,8 @@ final class Readiness: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let held = await offMain { JITBootstrap.claimRegion() }
-            let failure = JITBootstrap.lastFailure
-            var f = machine.facts
-            if held { f.launchReady = true }
-            send(.facts(f))
-            send(.regionResult(held: held, failure: failure))
+            send(.regionResult(held: held, failure: JITBootstrap.lastFailure))
+            objectWillChange.send()   // lastFailure is read by views and changes with no machine change
         }
     }
 
@@ -353,16 +354,6 @@ final class Readiness: ObservableObject {
     func offMain<T>(_ body: @escaping () -> T) async -> T {
         await withCheckedContinuation { continuation in
             work.async { continuation.resume(returning: body()) }
-        }
-    }
-}
-
-extension ReadinessMachine {
-    /// The setup check, or a reset of its files, is running.
-    var checkBusy: Bool {
-        switch check {
-        case .connecting, .preparing, .retrying, .resetting: return true
-        case .idle, .failed: return false
         }
     }
 }
