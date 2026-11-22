@@ -382,7 +382,12 @@ struct InstallQueueTests {
         // offline at launch
         facts = InstallQueue.RestoreFacts()
         r = InstallQueue.restore([(a, saved(.downloading))], facts: facts, network: .offline)
-        check(r.commands.isEmpty && r.queue.wait(a) == .internet, "offline at launch waits")
+        check(r.commands == [.startTransfer(image: "x")] && r.queue.wait(a) == .internet, "offline at launch waits")
+        r = InstallQueue.restore([(a, saved(.downloading))], facts: facts, network: .needsWiFi)
+        check(r.commands.isEmpty && r.queue.wait(a) == .wifi, "no Wi-Fi at launch waits")
+        facts.liveTransfers = ["x"]
+        r = InstallQueue.restore([(a, saved(.downloading))], facts: facts, network: .needsWiFi)
+        check(r.commands == [.stopTransfer(image: "x")], "no Wi-Fi at launch stops the system's transfer")
     }
 
     // MARK: pause and resume
@@ -540,14 +545,19 @@ struct InstallQueueTests {
     static func network() {
         var s = Sim()
         _ = s.add(a, x)
-        check(s.go(.network(.offline)) == [.stopTransfer(image: "x")], "offline stops the download")
+        check(s.go(.network(.offline)).isEmpty, "offline does not stop the transfer: it waits for the network by itself")
         check(s.wait(a) == .internet && s.q.row(a) == .waitingInternet, "waiting for the internet")
-        s.go(.transferStopped(image: "x"))
-        check(s.go(.network(.needsWiFi)).isEmpty && s.wait(a) == .wifi && s.q.row(a) == .waitingWiFi, "waiting for Wi-Fi")
-        check(s.go(.network(.ok)) == [.startTransfer(image: "x")] && s.phase(a) == .downloading, "online: it starts by itself")
+        s.go(.transferProgress(image: "x", received: 10))
+        check(s.go(.network(.ok)).isEmpty && s.phase(a) == .downloading && s.q.job(for: a)?.received == 10, "online again: no restart, no lost bytes")
 
-        // a stop that has not landed when the network is back: the start waits for it
-        s.go(.network(.offline))
+        // Wi-Fi only: the download stops, and starts by itself when Wi-Fi is back
+        check(s.go(.network(.needsWiFi)) == [.stopTransfer(image: "x")], "no Wi-Fi: stop")
+        check(s.wait(a) == .wifi && s.q.row(a) == .waitingWiFi, "waiting for Wi-Fi")
+        s.go(.transferStopped(image: "x"))
+        check(s.go(.network(.ok)) == [.startTransfer(image: "x")] && s.phase(a) == .downloading, "Wi-Fi again: it starts by itself")
+
+        // a stop that has not landed when Wi-Fi is back: the start waits for it
+        s.go(.network(.needsWiFi))
         s.go(.network(.ok))
         check(s.phase(a) == .downloading, "no gap on a short drop")
         check(s.go(.transferStopped(image: "x")) == [.startTransfer(image: "x")], "starts after the stop")
@@ -557,13 +567,18 @@ struct InstallQueueTests {
         _ = s.add(a, x)
         s.go(.transferChecking(image: "x", done: 1, total: 9))
         check(s.go(.network(.offline)).isEmpty && s.phase(a) == .checking, "checking goes on offline")
+        check(s.go(.network(.needsWiFi)).isEmpty && s.phase(a) == .checking, "and without Wi-Fi")
+        s.go(.network(.ok))
         _ = s.go(.transferReady(image: "x"))
         check(s.phase(a) == .preparing, "and so does the disk")
 
-        // enqueue offline
+        // enqueue offline: the transfer is started, it waits for the network
         s = Sim()
         s.go(.network(.offline))
-        check(s.add(a, x).isEmpty && s.wait(a) == .internet, "enqueue offline waits")
+        check(s.add(a, x) == [.startTransfer(image: "x")] && s.wait(a) == .internet, "enqueue offline waits")
+        s = Sim()
+        s.go(.network(.needsWiFi))
+        check(s.add(a, x).isEmpty && s.wait(a) == .wifi, "enqueue without Wi-Fi does not start")
         check(s.add(b, img("z", down: 10, fw: 10), present: true) == [.startPrepare(b)], "files present need no network")
 
         // the app in the background
@@ -652,6 +667,15 @@ struct InstallQueueTests {
         check(s.q.spaceStillNeeded == 600 + 2 * 2000 + 2000 + (1 << 30), "the queue's space is the download left once and a disk each: \(s.q.spaceStillNeeded)")
         s.go(.cancel(b, deleteFile: false))
         check(s.q.spaceStillNeeded == InstallSpace.peak(unpacked: 2000, downloadLeft: 600), "a cancelled machine no longer counts")
+        // the check before an install equals the queue after it
+        var e = Sim()
+        _ = e.add(a, x)
+        e.go(.transferProgress(image: "x", received: 400))
+        let predicted = e.q.spaceIfAdding(y, received: 50)
+        _ = e.add(b, y, received: 50)
+        check(predicted == e.q.spaceStillNeeded, "space if adding is the space after adding: \(predicted) vs \(e.q.spaceStillNeeded)")
+        check(e.q.spaceIfAdding(x, received: 0) == InstallSpace.queueNeeded(downloadsLeft: [600, 950], unpackedForEachMachine: [2000, 2000, 2000]), "a shared image counts its download once")
+        check(InstallQueue().spaceIfAdding(x, received: 0) == InstallSpace.peak(unpacked: 2000, downloadLeft: 1000), "an empty queue gives the install's own peak")
     }
 
     static func limits() {

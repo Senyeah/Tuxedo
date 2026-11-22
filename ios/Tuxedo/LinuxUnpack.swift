@@ -8,6 +8,7 @@ enum LinuxUnpack {
     enum Stage { case decode, unpack }
 
     static let defaultDiskBytes: Int64 = 16 << 30
+    static let wrongSizeText = "The disk decoded to the wrong size. Delete the download and try again."
 
     /// The disk size to make: the default 16 GB, but never below what the image already holds.
     static func diskBytes(chosen: Int64?, for image: LinuxImage) -> Int64 {
@@ -137,7 +138,7 @@ enum LinuxUnpack {
             let disk = dir.appendingPathComponent("disk.img")
             let decoded = try decode(files.disk, to: packed, progress: { progress(.decode, $0, $1) }, cancelled: cancelled)
             if image.unpackedBytes > 0 && decoded != image.unpackedBytes {
-                throw LinuxError.text("The disk decoded to the wrong size. Delete the download and try again.")
+                throw LinuxError.text(wrongSizeText)
             }
             try sparseUnpack(packed, to: disk, cancelled: cancelled) { progress(.unpack, $0, $1) }
             try? fm.removeItem(at: packed)

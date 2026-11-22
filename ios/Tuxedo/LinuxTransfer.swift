@@ -110,7 +110,14 @@ final class LinuxTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
     func stop(_ imageID: String) {
         wanted.lock(); wantedImages.remove(imageID); wanted.unlock()
         queue.addOperation { [self] in
-            guard let job = jobs[imageID] else { events(imageID, .stopped); return }
+            guard let job = jobs[imageID] else {
+                // no job here, but the system may still run a task from before a relaunch
+                session.getAllTasks { [self] tasks in
+                    tasks.filter { tag(of: $0)?.i == imageID }.forEach { $0.cancel() }
+                    queue.addOperation { [self] in events(imageID, .stopped) }
+                }
+                return
+            }
             job.stopping = true
             job.hash?.cancel()
             job.task?.cancel()

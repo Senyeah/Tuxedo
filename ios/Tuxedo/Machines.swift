@@ -31,7 +31,9 @@ enum GuestMemory {
 final class Machines: ObservableObject {
     static let shared = Machines()
 
+    /// Whole machines. A machine that is still installing is in `installing` until its disk is ready.
     @Published private(set) var all: [VirtualMachine] = []
+    @Published private(set) var installing: [VirtualMachine] = []
     @Published private(set) var importing: String?
     @Published var lastError: String?
 
@@ -65,7 +67,7 @@ final class Machines: ObservableObject {
             TuxLog.log("machines", "the list of machines could not be read: no machine folder is removed")
             return
         }
-        let known = Set(all.map(\.id))
+        let known = Set((all + installing).map(\.id))
         let fm = FileManager.default
         let items = (try? fm.contentsOfDirectory(at: Self.root, includingPropertiesForKeys: nil)) ?? []
         for item in items {
@@ -237,6 +239,7 @@ final class Machines: ObservableObject {
         machine.guestUser = all[i].guestUser
         machine.additionsReport = all[i].additionsReport
         machine.additionsPromptDismissed = all[i].additionsPromptDismissed
+        machine.install = all[i].install
         all[i] = machine
         save()
     }
@@ -272,6 +275,32 @@ final class Machines: ObservableObject {
         try? FileManager.default.removeItem(at: Self.directory(for: id))
         KeychainStore.removeAll(machine: id)
         all.removeAll { $0.id == id }
+        installing.removeAll { $0.id == id }
+        save()
+    }
+
+    /// A machine the installer has started: listed apart from the whole ones, kept across a relaunch.
+    func addInstalling(_ machine: VirtualMachine) {
+        installing.removeAll { $0.id == machine.id }
+        installing.append(machine)
+        save()
+    }
+
+    /// The installer's state for a machine that is still installing.
+    func setInstall(_ id: UUID, _ state: InstallState) {
+        guard let i = installing.firstIndex(where: { $0.id == id }), installing[i].install != state else { return }
+        installing[i].install = state
+        save()
+    }
+
+    /// The install is done: the machine is whole and joins the list.
+    func finishInstall(_ id: UUID) {
+        guard let i = installing.firstIndex(where: { $0.id == id }) else { return }
+        var machine = installing.remove(at: i)
+        machine.install = nil
+        machine.diskBytes = machine.logicalDiskBytes
+        all.removeAll { $0.id == id }
+        all.append(machine)
         save()
     }
 
@@ -297,13 +326,14 @@ final class Machines: ObservableObject {
             TuxLog.log("machines", "machines.json (\(data.count) bytes) could not be read")
             return
         }
-        all = list
+        all = list.filter { $0.install == nil }
+        installing = list.filter { $0.install != nil }
     }
 
     private func save() {
         try? FileManager.default.createDirectory(at: Self.root, withIntermediateDirectories: true)
         excludeFromBackup()
-        if let data = try? JSONEncoder().encode(all) { try? data.write(to: listURL, options: .atomic) }
+        if let data = try? JSONEncoder().encode(all + installing) { try? data.write(to: listURL, options: .atomic) }
     }
 
     private func message(_ text: String) -> NSError {

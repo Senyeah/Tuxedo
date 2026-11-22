@@ -252,11 +252,24 @@ struct InstallQueue {
     }
 
     /// Bytes the queue still needs on top of what is free now.
-    var spaceStillNeeded: Int64 {
+    var spaceStillNeeded: Int64 { space(adding: nil) }
+
+    /// The same with one more install: an image that is already in the queue counts its download once.
+    func spaceIfAdding(_ image: InstallImage, received: Int64) -> Int64 { space(adding: (image, received)) }
+
+    private func space(adding extra: (image: InstallImage, received: Int64)?) -> Int64 {
         let live = ordered.filter { isActive($0.id) && !$0.downloadOnly && $0.state.phase != .finishing }
-        let left = jobs.values.filter { j in live.contains { $0.state.image.id == j.image.id } }
-            .map { max($0.image.downloadBytes - $0.received, 0) }
-        return InstallSpace.queueNeeded(downloadsLeft: left, unpackedForEachMachine: live.map { $0.state.image.unpackedBytes })
+        var left: [String: Int64] = [:]
+        for e in live {
+            let image = e.state.image
+            left[image.id] = max(image.downloadBytes - (jobs[image.id]?.received ?? 0), 0)
+        }
+        var unpacked = live.map { $0.state.image.unpackedBytes }
+        if let extra {
+            if left[extra.image.id] == nil { left[extra.image.id] = max(extra.image.downloadBytes - extra.received, 0) }
+            unpacked.append(extra.image.unpackedBytes)
+        }
+        return InstallSpace.queueNeeded(downloadsLeft: Array(left.values), unpackedForEachMachine: unpacked)
     }
 
     private static func clamp(_ done: Int64, _ total: Int64) -> Double {
@@ -604,7 +617,7 @@ struct InstallQueue {
             guard var job = jobs[image] else { continue }
             let wanted = entries.values.contains { $0.state.image.id == image && wantsJob($0) }
             if job.phase == .downloading || job.phase == .checking,
-               !wanted || (job.phase == .downloading && network != .ok) {
+               !wanted || (job.phase == .downloading && network == .needsWiFi) {
                 job.phase = .stopping
                 jobs[image] = job
                 cmds.append(.stopTransfer(image: image))
@@ -625,7 +638,7 @@ struct InstallQueue {
 
         // 2. start jobs, earliest machine first, up to the limit
         var running = jobs.values.filter { [.downloading, .checking, .stopping].contains($0.phase) }.count
-        if network == .ok {
+        if network != .needsWiFi { // offline still starts: the transfer waits for the network by itself
             let starts = jobs.keys.filter { image in
                 jobs[image]!.phase == .idle && entries.values.contains { $0.state.image.id == image && wantsJob($0) }
             }.sorted { firstOrder($0) < firstOrder($1) }
@@ -640,14 +653,17 @@ struct InstallQueue {
         for e in ordered where wantsJob(e) {
             guard let job = jobs[e.state.image.id] else { continue }
             switch job.phase {
-            case .downloading: set(e.id, .downloading)
-            case .checking: set(e.id, .checking)
+            case .downloading:
+                if network == .offline { set(e.id, .waiting, wait: .internet) } else { set(e.id, .downloading) }
+            case .checking: set(e.id, .checking) // the check needs no network
             case .ready: break
             case .idle, .stopping:
-                if network != .ok {
-                    set(e.id, .waiting, wait: network == .offline ? .internet : .wifi)
+                if network == .needsWiFi {
+                    set(e.id, .waiting, wait: .wifi)
                 } else if let other = owner(otherThan: e.state.image.id) {
                     set(e.id, .waiting, wait: .otherMachine(other))
+                } else if network == .offline {
+                    set(e.id, .waiting, wait: .internet)
                 } else if job.phase == .stopping, e.state.phase == .queued || e.state.phase == .waiting {
                     set(e.id, .downloading)
                 } else if job.phase == .idle {
@@ -681,7 +697,7 @@ struct InstallQueue {
     /// The machine a waiting one is named after: the earliest one on a transfer of another image.
     private func owner(otherThan image: String) -> UUID? {
         entries.values
-            .filter { $0.state.image.id != image && [.downloading, .checking].contains($0.state.phase) }
+            .filter { $0.state.image.id != image && jobs[$0.state.image.id].map { [.downloading, .checking].contains($0.phase) } == true && wantsJob($0) }
             .min { $0.order < $1.order }?.id
     }
 
