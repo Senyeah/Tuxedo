@@ -13,6 +13,8 @@ struct RowDisplay: Equatable {
     var control: ListRowState.Control
     var controlLabel: String?
     var voice: String
+    /// A saved reason can be longer than one line.
+    var twoLines = false
 
     /// `nameOf` gives the name of another machine for a waiting row.
     init(_ state: ListRowState, offLine: String = "Linux", issue: MachineIssue? = nil, nameOf: (UUID) -> String? = { _ in nil }, waitingFor: String? = nil) {
@@ -55,6 +57,7 @@ struct RowDisplay: Equatable {
             default: reason = .other
             }
             text = MachineText.reason(reason, detail: issue?.detail)
+            twoLines = true
             if case .restartNeeded = state {} else { symbol = "exclamationmark.triangle.fill"; tone = .warn }
         }
         switch control {

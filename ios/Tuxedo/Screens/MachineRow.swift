@@ -64,7 +64,7 @@ struct MachineRow: View {
                 }
                 Text(display.text).font(.footnote)
                     .foregroundStyle(selected ? Color.white : (display.tone == .warn ? Color.primary : Color.secondary))
-                    .lineLimit(stacked ? nil : (display.longControl ? 2 : 1))
+                    .lineLimit(stacked ? nil : (display.longControl || display.twoLines ? 2 : 1))
                     .minimumScaleFactor(stacked ? 1 : 0.8)
             }
             if let progress = display.progress { ProgressView(value: progress).padding(.top, 2) }

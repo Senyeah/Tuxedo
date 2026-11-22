@@ -56,7 +56,9 @@ struct MachinePageBody: View {
         .navigationTitle(machine.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { MachineMenu(machine: machine, state: state) } label: { Label("More", systemImage: "ellipsis") } } }
-        .safeAreaInset(edge: .bottom) { if !regular { actions.padding(.horizontal, 16).padding(.vertical, 8) } }
+        .safeAreaInset(edge: .bottom) {
+            if !regular { actions.padding(.horizontal, 16).padding(.vertical, 8).background(.bar, ignoresSafeAreaEdges: .bottom) } // rows scroll under a bar, not under bare buttons
+        }
     }
 
     // MARK: Header
