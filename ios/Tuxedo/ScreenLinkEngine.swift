@@ -138,10 +138,14 @@ final class TuxScreenEngine: ScreenLinkEngine {
     }
     var onSoundLocal: ((SoundDevice?) -> Void)? {
         didSet {
-            TuxScreenEngine.localHandler.withLock { $0 = onSoundLocal }
-            tux_vm_audio_set_local_hook(onSoundLocal == nil ? nil : { dev in
+            let handler = onSoundLocal
+            TuxScreenEngine.localHandler.withLock { $0 = handler }
+            tux_vm_audio_set_local_hook(handler == nil ? nil : { dev in
                 // Under an engine lock: only note it, on the main actor.
-                DispatchQueue.main.async { TuxScreenEngine.localHandler.withLock { $0 }?(SoundDevice(rawValue: Int(dev))) }
+                DispatchQueue.main.async {
+                    let h = TuxScreenEngine.localHandler.withLock { $0 }
+                    MainActor.assumeIsolated { h?(SoundDevice(rawValue: Int(dev))) }
+                }
             })
         }
     }

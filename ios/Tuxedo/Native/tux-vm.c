@@ -610,8 +610,14 @@ void tux_vm_sound_view(uint8_t *plugged, uint8_t *guest_has, int *guest_default,
     HvSoundView v;
     hv_sound_get(&v);
     uint8_t p = 0, g = 0;
-    for (int i = 0; i < HV_SND_DEVICES; i++) p |= (uint8_t)(v.present[i] << i), g |= (uint8_t)(v.guest_has[i] << i);
-    *plugged = p, *guest_has = g, *guest_default = v.guest_default, *helper = v.helper;
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        p |= (uint8_t)(v.present[i] << i);
+        g |= (uint8_t)(v.guest_has[i] << i);
+    }
+    *plugged = p;
+    *guest_has = g;
+    *guest_default = v.guest_default;
+    *helper = v.helper;
 }
 void tux_vm_sound_set_hook(void (*hook)(void *user), void *user) { hv_sound_set_hook(hook, user); }
 void tux_vm_audio_set_local_hook(void (*hook)(int dev)) { hv_audio_local_changed = hook; }
