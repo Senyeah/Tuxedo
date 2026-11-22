@@ -93,7 +93,44 @@ enum MachinesDebug {
         ]
     }
 
+    /// TUX_UI_DRIVE="start NAME;wait 20;leave;shutdown;rename A|B;duplicate A|B;removekeep NAME;rescan": the real actions
+    /// of the screens, one after the other, each logged to tux.log as "ui-drive".
+    @MainActor static func drive(_ c: MachinesController) {
+        guard let script = env["TUX_UI_DRIVE"] else { return }
+        Task { @MainActor in
+            let machines = Machines.shared, owner = SessionOwner.shared
+            @MainActor func named(_ n: String) -> VirtualMachine? { (machines.all).first { $0.name == n } }
+            for raw in script.split(separator: ";") {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+                let arg = parts.count > 1 ? parts[1] : ""
+                TuxLog.log("ui-drive", line)
+                switch parts[0] {
+                case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(arg) ?? 1) * 1e9))
+                case "start": if let m = named(arg) { c.start(m) }
+                case "leave": owner.debugLeaveAndReturn(away: 600)
+                case "show": if let m = owner.machine { c.show(m) }
+                case "shutdown": c.shutDown()
+                case "waitoff":
+                    for _ in 0..<600 where owner.phase != .off { try? await Task.sleep(nanoseconds: 200_000_000) }
+                    TuxLog.log("ui-drive", "session phase \(owner.phase)")
+                case "rename":
+                    let p = arg.components(separatedBy: "|")
+                    if p.count == 2, let m = named(p[0]) { c.rename(m.id, to: p[1]) }
+                case "duplicate":
+                    let p = arg.components(separatedBy: "|")
+                    if p.count == 2, let m = named(p[0]) { c.duplicate(m.id, name: p[1]); try? await Task.sleep(nanoseconds: 3_000_000_000) }
+                case "removekeep": if let m = named(arg) { c.remove(m.id, mode: .keepFiles) }
+                case "rescan": c.rescan()
+                case "list": TuxLog.log("ui-drive", "machines: " + machines.all.map { "\($0.name) [\(c.state(of: $0))]" }.joined(separator: ", "))
+                default: TuxLog.log("ui-drive", "unknown command")
+                }
+            }
+        }
+    }
+
     @MainActor static func apply(_ c: MachinesController, select: @escaping (UUID) -> Void) {
+        drive(c)
         let first = entries()?.first?.id
         let second = entries().flatMap { $0.count > 1 ? $0[1].id : nil }
         let route = env["TUX_UI_ROUTE"] ?? ""

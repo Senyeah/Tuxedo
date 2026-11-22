@@ -34,13 +34,14 @@ struct MachineRow: View {
     @Environment(\.dynamicTypeSize) private var type
 
     private var stacked: Bool { type.isAccessibilitySize }
+    private var longControl: Bool { !display.isCircleX && (display.controlLabel?.count ?? 0) > 8 }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             if !compactRow, !stacked {
                 MachinePicture(machine: machine).frame(width: 64, height: 40)
             }
-            if stacked {
+            if stacked || longControl {
                 VStack(alignment: .leading, spacing: 8) { text; control }
             } else {
                 text
@@ -55,8 +56,8 @@ struct MachineRow: View {
 
     private var text: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(machine.name).font(.headline).lineLimit(stacked ? nil : 1)
-            Text(MachineText.summary(machine)).font(.subheadline).foregroundStyle(.secondary).lineLimit(stacked ? nil : 1)
+            Text(machine.name).font(.headline)
+            Text(MachineText.summary(machine)).font(.subheadline).foregroundStyle(.secondary)
             HStack(spacing: 6) {
                 if display.spinner { ProgressView().controlSize(.small) }
                 else if let symbol = display.symbol { Image(systemName: symbol).font(.caption).foregroundStyle(display.color) }

@@ -39,12 +39,12 @@ struct MachineBanners: View {
         }
         if showSetup {
             BannerRow(text: MachineText.setupBanner, symbol: "exclamationmark.triangle.fill", tone: .warn,
-                      button: MachineText.setupButton) { JITCoordinator.shared.showSetup = true }
+                      button: MachineText.setupButton, action: { JITCoordinator.shared.showSetup = true })
         }
         ForEach(notices) { notice in NoticeView(notice: notice) }
         if showLow {
             BannerRow(text: MachineText.lowStorage(free: shownFree), symbol: "internaldrive", tone: .warn,
-                      button: MachineText.freeUp) { c.showSettings = true }
+                      button: MachineText.freeUp, action: { c.showSettings = true })
         }
         if let toast = c.toast {
             BannerRow(text: toast.text, symbol: "info.circle", tone: .plain,

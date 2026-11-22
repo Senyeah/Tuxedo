@@ -108,7 +108,7 @@ struct MachinePageBody: View {
             valueRow("Memory", MemoryAmount.text(machine.ramMB) + " GB", footer: memoryPlan)
             valueRow("Processors", "\(cpus)")
             if state != .diskMissing {
-                destination("Disk") { LabeledContent("Disk", value: "\(ByteText.string(Int64(max(machine.bytesUsed, 0)))) used of \(ByteText.string(machine.logicalDiskBytes))") }
+                destination("Disk") { LabeledContent("Disk", value: "\(Self.gb(machine.bytesUsed)) used of \(Self.gb(machine.logicalDiskBytes))") }
                 destination("Shared Folders") { LabeledContent("Shared Folders", value: "\(machine.folders?.count ?? 0)") }
                 destination("Tuxedo Additions") { LabeledContent("Tuxedo Additions", value: machine.additionsReport == nil ? "Not installed" : "Installed") }
             }
@@ -123,6 +123,8 @@ struct MachinePageBody: View {
             } footer: { if locked { Text("Shut down this machine to change this.") } }
         }
     }
+
+    static func gb(_ bytes: Int64) -> String { String(format: "%.1f GB", Double(max(bytes, 0)) / Double(1 << 30)) }
 
     private var memoryPlan: String? {
         let plan = GuestMemory.plan(machine, free: free)
@@ -169,7 +171,7 @@ struct MachinePageBody: View {
         }
         if state.canShutDown {
             Spacer()
-            Button("Shut Down") { c.prompt = .shutDown(machine.id) }.tuxGlass()
+            Button("Shut Down") { c.prompt = .shutDown(machine.id) }
         }
         if state.control == .forceStop {
             Button("Force Stop", role: .destructive) { c.prompt = .forceStop(machine.id) }

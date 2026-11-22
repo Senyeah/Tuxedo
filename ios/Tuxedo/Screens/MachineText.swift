@@ -12,7 +12,7 @@ enum MachineText {
     }
 
     static func summary(_ m: VirtualMachine) -> String {
-        "\(m.osName ?? "Linux") · \(MemoryAmount.text(m.ramMB)) GB memory"
+        "\(m.osName ?? "Linux") · \(MemoryAmount.text(m.ramMB))\u{00A0}GB memory"
     }
 
     static func reason(_ reason: MachineIssue.Reason, detail: String?) -> String {

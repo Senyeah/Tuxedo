@@ -128,8 +128,10 @@ struct MachinesScreen: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button { c.showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+        if sizeClass != .regular { // the iPad sidebar has its own Settings row
+            ToolbarItem(placement: .topBarLeading) {
+                Button { c.showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+            }
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
