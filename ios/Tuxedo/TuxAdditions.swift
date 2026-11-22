@@ -39,6 +39,9 @@ final class TuxAdditions: ObservableObject {
     /// The step of the job that sets up the account, and the name it sets; saved as guestUser when that step is ok.
     private var accountStep: (index: Int, name: String)?
     private var startTimer: Task<Void, Never>?
+    /// First-start setup runs the job: it gets the new events, and the account prompt stays quiet.
+    var eventSink: (([AdditionsEvent]) -> Void)?
+    var promptSuppressed = false
 
     init() {
         isDemo = false
@@ -93,6 +96,8 @@ final class TuxAdditions: ObservableObject {
         plan = []
         promptRequest = nil
         accountStep = nil
+        eventSink = nil
+        promptSuppressed = false
     }
 
     var running: Bool { poller != nil }
@@ -147,7 +152,7 @@ final class TuxAdditions: ObservableObject {
     /// Gives the job to the agent. The password goes in the engine's memory and is not kept here. Never with no media or
     /// with the media out: no agent would run it.
     @discardableResult
-    func start(job: AdditionsJob) -> Bool {
+    func start(job: AdditionsJob, armTimer: Bool = true) -> Bool {
         guard hasMedia else {
             lastError = AdditionsText.notInThisApp
             return false
@@ -176,7 +181,7 @@ final class TuxAdditions: ObservableObject {
         plan = job.steps.map { $0.title(catalogue) }
         if let i = job.accountStepIndex, let name = job.accountName { accountStep = (i, name) } else { accountStep = nil }
         if AdditionsPolicy.leavesAccountUnset(job: job.accountName, caps: state.caps) { dismissPrompt() } // the person chose to leave it
-        armStartTimer(job.id)
+        if armTimer { armStartTimer(job.id) }
         TuxLog.log("additions", "\(job) set") // the job's description holds no password
         return true
     }
@@ -245,11 +250,14 @@ final class TuxAdditions: ObservableObject {
         guard machine != nil else { return }
         let before = state.report
         let wasRunning = state.running
+        let known = state.lastK
         state.apply(feed)
         if wasRunning, state.job?.stopped != nil { hv_additions_job_clear() } // the launcher refused the media: no agent has the job
         if state.report != before, let report = state.report { save(report) }
         saveGuestUser()
         evaluatePrompt()
+        let fresh = feed.events.filter { $0.k > known }.map(\.event)
+        if !fresh.isEmpty { eventSink?(fresh) }
         if AdditionsPolicy.shouldNudge(gap: state.gap, inserted: state.inserted, jobRunning: state.running, lastNudge: lastNudge, now: Date()) {
             TuxLog.log("additions", "events missed: asking for a new report")
             nudge()
@@ -271,7 +279,7 @@ final class TuxAdditions: ObservableObject {
     }
 
     private func evaluatePrompt() {
-        guard promptRequest == nil, hasMedia, trigger.shouldFire(report: state.report, dismissed: promptDismissed) else { return }
+        guard !promptSuppressed, promptRequest == nil, hasMedia, trigger.shouldFire(report: state.report, dismissed: promptDismissed) else { return }
         guard insert() else { // no media or it did not open: no wizard (Details says why)
             TuxLog.log("additions", "the account is not set up, but the media is not in: no prompt")
             return

@@ -252,23 +252,28 @@ struct NewMachineModel: Equatable {
         user.hasPrefix("systemd-") || (user.hasPrefix("_") && user.count > 1) || reservedUsers(for: image).contains(user)
     }
 
-    var userNameProblem: String? {
-        if userName.isEmpty { return "Enter a user name." }
-        if !AdditionsPolicy.validUserName(userName) { return "Use lowercase letters, numbers, - or _, starting with a letter or _, up to 32 characters." }
-        if Self.isReserved(userName, image: selected.image) { return "Linux already uses this name. Choose another name." }
+    /// `extra`: names the guest refused for this machine; they are blocked as well.
+    static func userNameProblem(_ user: String, image: LinuxImage?, extra: Set<String> = []) -> String? {
+        if user.isEmpty { return "Enter a user name." }
+        if !AdditionsPolicy.validUserName(user) { return "Use lowercase letters, numbers, - or _, starting with a letter or _, up to 32 characters." }
+        if isReserved(user, image: image) || extra.contains(user) { return "Linux already uses this name. Choose another name." }
         return nil
     }
 
-    var passwordProblem: String? {
+    static func passwordProblem(_ password: String) -> String? {
         if password.isEmpty { return "Enter a password." }
-        if password.count < Self.passwordMinLength { return "Use at least \(Self.passwordMinLength) characters." }
+        if password.count < passwordMinLength { return "Use at least \(passwordMinLength) characters." }
         return AdditionsPolicy.passwordProblem(password, confirm: password)
     }
 
-    var confirmProblem: String? {
+    static func confirmProblem(_ password: String, _ confirm: String) -> String? {
         guard !password.isEmpty else { return nil }
         return confirm == password ? nil : AdditionsText.passwordMismatch
     }
+
+    var userNameProblem: String? { Self.userNameProblem(userName, image: selected.image) }
+    var passwordProblem: String? { Self.passwordProblem(password) }
+    var confirmProblem: String? { Self.confirmProblem(password, confirm) }
 
     // MARK: Hardware
 

@@ -13,7 +13,25 @@ enum SessionAuth {
         case failed(String)
     }
 
-    static func check(_ name: String) async -> Outcome {
+    /// The context of the last check that passed, for the first-start password read (one Face ID prompt for a Start).
+    private static var passed: (context: LAContext, at: Date)?
+    static let contextReuse: TimeInterval = 300
+
+    static func recentContext(now: Date = Date()) -> LAContext? {
+        guard let kept = passed, now.timeIntervalSince(kept.at) < contextReuse else {
+            passed = nil
+            return nil
+        }
+        return kept.context
+    }
+
+    /// The app left the screen or the device locked: no read may reuse the check.
+    static func clearContext() {
+        passed?.context.invalidate()
+        passed = nil
+    }
+
+    static func check(_ name: String, reason: String? = nil) async -> Outcome {
         #if targetEnvironment(simulator)
         TuxLog.log("session", "face id: skipped in the simulator")
         return .passed
@@ -26,8 +44,9 @@ enum SessionAuth {
             return .failed(message(error))
         }
         do {
-            try await context.evaluatePolicy(policy, localizedReason: "Unlock \(name) and its saved passwords.")
+            try await context.evaluatePolicy(policy, localizedReason: reason ?? "Unlock \(name) and its saved passwords.")
             TuxLog.log("session", "face id: passed")
+            passed = (context, Date())
             return .passed
         } catch {
             TuxLog.log("session", "face id: refused (\((error as NSError).code))")

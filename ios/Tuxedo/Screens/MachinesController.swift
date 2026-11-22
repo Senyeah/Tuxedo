@@ -14,6 +14,7 @@ enum MachinePrompt: Identifiable, Equatable {
     case duplicate(UUID)
     case export(UUID)
     case details(UUID)
+    case setupNotFinished(UUID)
 
     var id: String {
         switch self {
@@ -27,13 +28,14 @@ enum MachinePrompt: Identifiable, Equatable {
         case .duplicate(let i): return "dup-\(i)"
         case .export(let i): return "export-\(i)"
         case .details(let i): return "details-\(i)"
+        case .setupNotFinished(let i): return "setup-\(i)"
         }
     }
 
     /// The machine the prompt is about.
     var machineID: UUID? {
         switch self {
-        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i): return i
+        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i), .setupNotFinished(let i): return i
         case .otherRunning(_, let n): return n
         case .lowSpace: return nil
         }
@@ -42,7 +44,7 @@ enum MachinePrompt: Identifiable, Equatable {
     /// Shown as a sheet, not an alert.
     var isSheet: Bool {
         switch self {
-        case .duplicate, .export, .details, .remove: return true
+        case .duplicate, .export, .details, .remove, .setupNotFinished: return true
         default: return false
         }
     }
@@ -204,8 +206,15 @@ final class MachinesController: ObservableObject {
         if connecting == m.id, owner.core.machine != m.id { return .starting }
         return ListRow.state(machine: m, core: owner.core, gateCovered: owner.gate.covered, now: now,
                              install: LinuxInstaller.shared.queue.row(m.id),
-                             files: RowFiles(diskPresent: m.install != nil || (diskPresent[m.id] ?? true)),
+                             files: RowFiles(diskPresent: m.install != nil || (diskPresent[m.id] ?? true), setupPasswordMissing: Self.passwordMissing(m)),
                              startQueued: queued == m.id, job: machines.jobs[m.id])
+    }
+
+    /// An open plan needs the account and its saved password is gone. Only a machine with such a plan asks the Keychain.
+    private static func passwordMissing(_ m: VirtualMachine) -> Bool {
+        guard m.install == nil, let plan = m.firstStart, plan.isOpen,
+              let account = plan.steps.first(where: { $0.id == FirstStartPlan.accountStep }), account.status != .done, account.status != .skipped else { return false }
+        return !FirstBootSecret.exists(m.id)
     }
 
     func display(_ machine: VirtualMachine, state: ListRowState? = nil) -> RowDisplay {
@@ -399,7 +408,8 @@ final class MachinesController: ObservableObject {
     func perform(_ control: ListRowState.Control, on m: VirtualMachine) {
         switch control {
         case .start: start(m)
-        case .show, .unlock: show(m)
+        case .show, .unlock:
+            if state(of: m) == .setupNeedsAttention { present(.setupNotFinished(m.id)) } else { show(m) }
         case .cancel: cancelWait(m.id)
         case .forceStop: askForceStop(m)
         case .cancelInstallation: present(.cancelInstall(m.id))
@@ -411,7 +421,9 @@ final class MachinesController: ObservableObject {
             case .details: present(.details(m.id))
             case .freeUpSpace: openStorage()
             case .start, .tryAgain: machines.clearIssue(of: m.id); start(m)
-            case .show, .restartNow, .changeAccountDetails, .fixFolders: show(m)
+            case .changeAccountDetails: present(.setupNotFinished(m.id))
+            case .show: if state(of: m) == .setupNeedsAttention { present(.setupNotFinished(m.id)) } else { show(m) }
+            case .restartNow, .fixFolders: show(m)
             }
         case .none: break
         }

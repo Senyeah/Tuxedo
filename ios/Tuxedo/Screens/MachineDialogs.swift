@@ -11,7 +11,7 @@ struct MachineDialogs: ViewModifier {
     private var machine: VirtualMachine? { c.prompt.flatMap { p in promptID(p) }.flatMap(c.machine) }
     private func promptID(_ p: MachinePrompt) -> UUID? {
         switch p {
-        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i): return i
+        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i), .setupNotFinished(let i): return i
         case .otherRunning(_, let n): return n
         case .lowSpace: return nil
         }
@@ -53,10 +53,12 @@ struct MachineDialogs: ViewModifier {
                 case .export(let id): if let m = c.machine(id) { ExportSheet(machine: m) }
                 case .details(let id): if let m = c.machine(id) { IssueDetailsSheet(machine: m) }
                 case .remove(let id): if let m = c.machine(id) { RemoveSheet(machine: m) }
+                case .setupNotFinished(let id): if let m = c.machine(id) { SavedSetupSheet(machine: m) }
                 default: EmptyView()
                 }
             }
             .modifier(NewMachinePresenter())
+            .modifier(FirstStartPresenterAttachment())
             .sheet(item: Binding(get: { c.installing.map(InstallingTarget.init) }, set: { if $0 == nil { c.installing = nil } })) { target in
                 NewMachineInstalling(id: target.id)
             }
@@ -74,7 +76,7 @@ struct MachineDialogs: ViewModifier {
 
     private var sheetPrompt: MachinePrompt? {
         switch c.prompt {
-        case .duplicate?, .export?, .details?, .remove?: return c.prompt
+        case .duplicate?, .export?, .details?, .remove?, .setupNotFinished?: return c.prompt
         default: return nil
         }
     }
@@ -227,5 +229,16 @@ struct IssueDetailsSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { c.prompt = nil } } }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// Debug builds attach the first-start fixtures; a Release build attaches nothing.
+struct FirstStartPresenterAttachment: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        content.modifier(FirstStartDebugPresenter())
+        #else
+        content
+        #endif
     }
 }

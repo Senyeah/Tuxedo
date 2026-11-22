@@ -27,6 +27,7 @@ final class SessionOwner: ObservableObject {
 
     let display = DisplayRouter()
     let additions = TuxAdditions()
+    let firstStart = FirstStartSession.live()
     let screenLink = ScreenLink(peers: .shared, engine: TuxScreenEngine())
     let console = ConsoleModel()
 
@@ -108,6 +109,13 @@ final class SessionOwner: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncAdditionsPhase() } }
             .store(in: &cancellables)
+        firstStart.$runner
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncAdditionsPhase() } }
+            .store(in: &cancellables)
+        firstStart.awake = { [weak self] on in
+            if on { UIApplication.shared.isIdleTimerDisabled = true } else { self?.screenKeepsAwake() }
+        }
         // After the change: the value read inside is then the new one.
         display.$externalPixels.dropFirst()
             .receive(on: DispatchQueue.main)
@@ -141,6 +149,7 @@ final class SessionOwner: ObservableObject {
         center.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
+                    SessionAuth.clearContext()
                     guard let self, self.core.machine != nil else { return }
                     if SessionGate.away(scene: .active, appInBackground: false, deviceLocking: true).lock { self.leaveGate(deviceLocking: true) } // the device locks
                 }
@@ -155,7 +164,7 @@ final class SessionOwner: ObservableObject {
             }
             .store(in: &cancellables)
         center.publisher(for: UIApplication.didEnterBackgroundNotification)
-            .sink { [weak self] _ in MainActor.assumeIsolated { if self?.core.machine != nil { self?.setBackground(true) } } }
+            .sink { [weak self] _ in MainActor.assumeIsolated { SessionAuth.clearContext(); if self?.core.machine != nil { self?.setBackground(true) } } }
             .store(in: &cancellables)
         center.publisher(for: UIApplication.willEnterForegroundNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { if self?.core.machine != nil { self?.setBackground(false) } } }
@@ -286,7 +295,7 @@ final class SessionOwner: ObservableObject {
 
     /// The input the screen holds: it goes when the screen goes, the machine stays.
     private func releaseScreenInput() {
-        UIApplication.shared.isIdleTimerDisabled = false
+        UIApplication.shared.isIdleTimerDisabled = firstStart.keepsAwake
         tux_vm_screen_touch_cancel()
         tux_vm_set_touch_mode(0)
         StickyKeys.shared.releaseAll()
@@ -504,6 +513,9 @@ final class SessionOwner: ObservableObject {
         }
     }
 
+    /// Setup is over: the screen sleeps again unless the machine's own screen is up.
+    private func screenKeepsAwake() { UIApplication.shared.isIdleTimerDisabled = screenClose != nil }
+
     // MARK: Additions sheets
 
     /// Opens the wizard now, or when Details has closed.
@@ -522,8 +534,9 @@ final class SessionOwner: ObservableObject {
     private func syncAdditionsPhase() {
         guard let m = current, core.machine != nil else { return }
         let job = additions.state.running
-        let account = m.guestUser != nil
-        if (job || wizard != nil || pendingWizard != nil) && !account { core.send(.setupBegan) } else if core.phase == .firstStartSetup { core.send(.setupEnded) }
+        let planned = firstStart.isActive // the plan's own account step is setup, not an update
+        let account = m.guestUser != nil && !planned
+        if (job || planned || wizard != nil || pendingWizard != nil) && !account { core.send(.setupBegan) } else if core.phase == .firstStartSetup { core.send(.setupEnded) }
         if job && account { core.send(.updateBegan) } else if core.phase == .updatingAdditions { core.send(.updateEnded) }
         objectWillChange.send()
     }
@@ -610,7 +623,10 @@ final class SessionOwner: ObservableObject {
         started = Date()
         additions.begin(current ?? machine) // after the boot: the engine made a new, empty log of events
         // The prompt on the Installed screen asked for the wizard: it waits at Connect until the guest answers
-        if SetupHint.take(machine.id), additions.insert() { openWizard(AdditionsWizardRequest()) }
+        let hint = SetupHint.take(machine.id)
+        let planned = firstStart.begin(machine: current ?? machine, guest: additions)
+        additions.promptSuppressed = planned // a machine with a plan never gets the old prompt or wizard
+        if !planned, hint, additions.insert() { openWizard(AdditionsWizardRequest()) }
         var used = Machines.shared.all.first { $0.id == machine.id } ?? machine // keeps lastExternalScreen
         used.lastUsed = started
         Machines.shared.update(used)
@@ -706,6 +722,7 @@ final class SessionOwner: ObservableObject {
         typing = false
         showDetails = false
         wizard = nil
+        firstStart.end()
         additions.stop()
         confirmStop = false
         StickyKeys.shared.releaseAll()
@@ -740,6 +757,7 @@ final class SessionOwner: ObservableObject {
         KeychainStore.shared.setUnlocked(false)
         FolderSession.shared.end()
         ForwardSession.shared.end()
+        firstStart.end()
         additions.stop()
         screenLink.end()
         if let presentation { LegacyExternalDisplay.shared.end(presentation) }
@@ -825,6 +843,7 @@ final class SessionOwner: ObservableObject {
         } else if gate.covered {
             return
         }
+        firstStart.setBackground(away)
         let was = tux_vm_paused() != 0
         tux_vm_set_background(away ? 1 : 0) // sound keeps only a machine without acceleration running; it pauses when the sound stops
         let now = tux_vm_paused() != 0

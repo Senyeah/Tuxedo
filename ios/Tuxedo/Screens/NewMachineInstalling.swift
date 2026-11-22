@@ -38,7 +38,7 @@ struct NewMachineInstalling: View {
                     mobileData: Binding(get: { installer.queue.mobileOK.contains(id) }, set: { installer.setMobileData(id, $0) }), offered: installer.cancelInfo(id)?.offered ?? false,
                     pause: { installer.pause(id) }, resume: { installer.resume(id) }, retry: { _ = installer.retry(id) },
                     freeUp: { c.openStorage() }, cancel: { confirmCancel = true },
-                    start: { SetupHint.request(machine.id); dismiss(); c.start(machine) })
+                    start: { if machine.firstStart?.isOpen != true { SetupHint.request(machine.id) }; dismiss(); c.start(machine) })
                 .navigationTitle(machine.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Hide") { dismiss() } } }
