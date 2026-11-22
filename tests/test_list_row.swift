@@ -3,8 +3,8 @@ import Foundation
 
 // The machine row (ListRow): ONE state from the session (SessionMachine.rowState), the install queue (InstallRow), the
 // files, a queued start and the saved issue. The precedence is written down here, one test for each clash:
-//   1 session holds the machine and is not off   2 an install runs   3 disk missing   4 a start waits
-//   5 a saved issue that is not dismissed        6 install finished (ready)   7 off
+//   1 session holds the machine and is not off   2 an install runs   3 a job holds the disk   4 disk missing   5 a start waits
+//   6 a saved issue that is not dismissed        7 install finished (ready)   8 off
 @main
 struct ListRowTests {
     static var failures = 0
@@ -24,8 +24,8 @@ struct ListRowTests {
     static let here = RowFiles(diskPresent: true), gone = RowFiles(diskPresent: false)
 
     static func row(_ m: VirtualMachine? = nil, core: SessionMachine = SessionMachine(), gate: Bool = false, now: TimeInterval = 0,
-                    install: InstallRow? = nil, files: RowFiles = here, queued: Bool = false) -> ListRowState {
-        ListRow.state(machine: m ?? machine, core: core, gateCovered: gate, now: now, install: install, files: files, startQueued: queued)
+                    install: InstallRow? = nil, files: RowFiles = here, queued: Bool = false, job: MachineJob? = nil) -> ListRowState {
+        ListRow.state(machine: m ?? machine, core: core, gateCovered: gate, now: now, install: install, files: files, startQueued: queued, job: job)
     }
 
     static func session(_ steps: [SessionEvent], of id: UUID = me) -> SessionMachine {
@@ -134,6 +134,15 @@ struct ListRowTests {
         var both = installing
         both.issue = MachineIssue(.lowStorage)
         check("2>5 install over an issue", row(both, install: .downloading(percent: 1)) == .downloading(percent: 1))
+        // a job over the rest below it
+        check("1>job a session over a job", row(core: running, job: .exporting) == .running)
+        check("2>job an install over a job", row(installing, install: .waitingWiFi, job: .duplicating) == .waitingWiFi)
+        check("job alone", row(job: .exporting) == .busy(.exporting) && row(job: .duplicating) == .busy(.duplicating))
+        check("job>3 a job over a missing disk", row(files: gone, job: .exporting) == .busy(.exporting))
+        check("job>4 a job over a queued start", row(queued: true, job: .exporting) == .busy(.exporting))
+        check("job>5 a job over an issue", row(issue, job: .duplicating) == .busy(.duplicating))
+        check("job>6 a job over ready", row(install: .ready, job: .exporting) == .busy(.exporting))
+        check("a job has no control", ListRowState.busy(.exporting).control == .none)
         // 3 over the rest
         check("3>4 missing disk over a queued start", row(files: gone, queued: true) == .diskMissing)
         check("3>5 missing disk over an issue", row(issue, files: gone) == .diskMissing)

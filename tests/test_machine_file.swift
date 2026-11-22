@@ -81,6 +81,12 @@ struct MachineFileTests {
         check("wrong types read as missing", odd.name == "A" && odd.ramMB == nil && odd.accel == nil && odd.folders == nil)
         check("a bad forward is left out, a good one stays", odd.forwards?.count == 1 && odd.forwards?[0].phonePort == 8080)
 
+        // a name from a file never becomes a path part: ".." and "" fall back, a slash is swapped
+        for (json, expected) in [(#"{"name":".."}"#, "Fallback"), (#"{"name":""}"#, "Fallback"), (#"{"name":"a/b"}"#, "a-b"), (#"{"name":"Fine"}"#, "Fine")] {
+            guard case .success(let f) = MachineFile.read(Data(json.utf8)) else { return check("read \(json)", false) }
+            check("name in \(json)", f.machine(diskBytes: 0, fallbackName: "Fallback", fallbackRAMMB: 1).name == expected)
+        }
+
         // what an export of the real record carries (3.23)
         let m = MachineList.read(Data(realRecord.utf8))!.machines[0]
         var machine = m
@@ -171,7 +177,7 @@ struct MachineFileTests {
         let read = MachineList.read(Data(json.utf8))!
         check("unknown enum values keep the record", read.machines.count == 1 && read.unreadable.isEmpty)
         let m = read.machines[0]
-        check("they read as the defaults", m.onClose == .askMe && m.requireFaceID == .eachLaunch && m.issue?.reason == .other)
+        check("they read as the safe values (ask, and the stricter Face ID)", m.onClose == .askMe && m.requireFaceID == .everyReturn && m.issue?.reason == .other)
         check("each launch asks once, every return does not", RequireFaceID.eachLaunch.once && !RequireFaceID.everyReturn.once)
 
         // an issue: a fix for each reason, and what can be dismissed

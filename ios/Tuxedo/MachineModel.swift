@@ -1,6 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
+/// A machine name, as a name and as a folder name. Every place a name becomes a path uses folderName.
+enum MachineName {
+    enum Problem: Equatable { case empty, dotName, slash, control }
+
+    /// nil when the name may be saved.
+    static func problem(_ name: String) -> Problem? {
+        let s = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return .empty }
+        if s == "." || s == ".." { return .dotName }
+        if s.contains("/") { return .slash }
+        if s.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) { return .control }
+        return nil
+    }
+
+    /// A name from a file: as it is when valid, with the slash and control characters swapped when not, the fallback when empty or a dot name.
+    static func cleaned(_ name: String?, fallback: String) -> String {
+        guard let name else { return folderName(for: fallback) }
+        switch problem(name) {
+        case nil: return name.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .empty?, .dotName?: return folderName(for: fallback)
+        case .slash?, .control?: return folderName(for: name)
+        }
+    }
+
+    /// Safe as one folder name in Files: no slash, colon or control character, no leading dot, 1 to 100 characters.
+    static func folderName(for name: String) -> String {
+        var s = String(String.UnicodeScalarView(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
+        s = s.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: "\\", with: "-")
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix(".") { s.removeFirst() }
+        s = String(s.prefix(100)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? "Machine" : s
+    }
+}
+
+
 /// A size in pixels, saved with a machine.
 struct PixelSize: Codable, Hashable {
     var width: Int
@@ -164,13 +200,13 @@ enum OnClose: String, Codable, CaseIterable {
     }
 }
 
-/// Configuration > Security > Require Face ID. An unknown value reads as the default.
+/// Configuration > Security > Require Face ID. An unknown value reads as the stricter one.
 enum RequireFaceID: String, Codable, CaseIterable {
     case eachLaunch, everyReturn
 
     init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        self = Self(rawValue: raw) ?? .eachLaunch
+        self = Self(rawValue: raw) ?? .everyReturn
     }
 
     /// SessionGate's `once`: a pass holds for the whole launch.
@@ -520,7 +556,7 @@ struct MachineFile: Codable, Equatable {
 
     /// A machine for this file's folder. A folder comes back marked lost: the person chooses it again.
     func machine(id: UUID = UUID(), diskBytes: Int64, fallbackName: String, fallbackRAMMB: Int) -> VirtualMachine {
-        var m = VirtualMachine(id: id, name: name ?? fallbackName, ramMB: ramMB ?? fallbackRAMMB, diskBytes: diskBytes)
+        var m = VirtualMachine(id: id, name: MachineName.cleaned(name, fallback: fallbackName), ramMB: ramMB ?? fallbackRAMMB, diskBytes: diskBytes)
         m.guestUser = guestUser
         m.osName = osName
         m.cpus = cpus
@@ -655,13 +691,12 @@ enum MachineList {
         return parts
     }
 
-    /// A folder whose install finished but was never listed. Needs the marker, a machine.json and a disk,
-    /// plus the files the guest boots from. `defaultRAMMB` is used when machine.json has none.
-    /// A machine.json from a newer format does not recover: the folder is kept as it is.
+    /// A finished install that was never listed: marker, readable machine.json, disk and firmware, and no installing marker.
     static func recover(id: UUID, folder: URL, defaultRAMMB: Int) -> VirtualMachine? {
         let fm = FileManager.default
         let marker = folder.appendingPathComponent(MachinePaths.installedMarker)
-        guard fm.fileExists(atPath: marker.path),
+        guard !fm.fileExists(atPath: folder.appendingPathComponent(MachinePaths.installingMarker).path), // a job still fills it
+              fm.fileExists(atPath: marker.path),
               case .success(let info) = MachineFolder.read(folder),
               fm.fileExists(atPath: folder.appendingPathComponent("disk.img").path) else { return nil }
         guard fm.fileExists(atPath: folder.appendingPathComponent("u-boot.bin").path) else { return nil }
@@ -670,19 +705,6 @@ enum MachineList {
         let os = (try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !os.isEmpty { machine.osName = os }
         return machine
-    }
-
-    enum Leftover { case recover(VirtualMachine), remove, keep }
-
-    /// What to do with a machine folder that the list does not name. Only a folder that this app started and did not
-    /// finish (the installing marker, no installed marker) is removed. A folder with no marker is not ours to delete:
-    /// it can be a copy that is not complete yet, and its disk can be the only one.
-    static func leftover(id: UUID, folder: URL, defaultRAMMB: Int) -> Leftover {
-        if let machine = recover(id: id, folder: folder, defaultRAMMB: defaultRAMMB) { return .recover(machine) }
-        let fm = FileManager.default
-        let installing = fm.fileExists(atPath: folder.appendingPathComponent(MachinePaths.installingMarker).path)
-        let installed = fm.fileExists(atPath: folder.appendingPathComponent(MachinePaths.installedMarker).path)
-        return installing && !installed ? .remove : .keep
     }
 
     static let tabTitle = "Machines"

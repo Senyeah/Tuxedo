@@ -2,7 +2,6 @@
 import Foundation
 
 /// The one state a machine row shows (SHARED 3.1, line 3 and the trailing control).
-/// SessionPhase.swift's MachineRowState is only the session's part of this.
 enum ListRowState: Equatable {
     // The session holds the machine (SessionMachine.rowState)
     case starting, running, settingUp, updatingAdditions, locked, stoppedUnexpectedly
@@ -21,6 +20,7 @@ enum ListRowState: Equatable {
     case downloadStopped(InstallFailure)
     case readyToStart
     // Files, a queued start, the saved issue
+    case busy(MachineJob) // an export or a duplicate reads its disk
     case diskMissing
     case waitingToStart
     case setupStopped, setupNeedsAttention, setupNeedsPassword
@@ -46,6 +46,7 @@ enum ListRowState: Equatable {
         case .waitingWiFi, .waitingInternet, .waitingStorage, .waitingOther, .waitingDisk, .downloading, .preparing: return .cancelInstallation
         case .onHold, .downloadStopped: return .resume
         case .openApp, .finishing, .cancelling: return .none
+        case .busy: return .none
         case .diskMissing: return .remove
         case .setupNeedsPassword: return .fix(.changeAccountDetails)
         case .restartNeeded: return .fix(.restartNow)
@@ -65,13 +66,14 @@ enum ListRow {
     /// of theirs. Precedence, strongest first:
     ///  1. the session holds this machine and is not off (live, locked, stopped unexpectedly, or ended while away)
     ///  2. an install runs for it (a queue row that is not `ready`, or an unfinished install record with no row yet)
-    ///  3. the disk is missing
-    ///  4. a start waits for the running machine to shut down
-    ///  5. a saved issue that is not dismissed
-    ///  6. the install is finished and not yet forgotten (`ready`)
-    ///  7. off
+    ///  3. a job (export, duplicate) holds the disk
+    ///  4. the disk is missing
+    ///  5. a start waits for the running machine to shut down
+    ///  6. a saved issue that is not dismissed
+    ///  7. the install is finished and not yet forgotten (`ready`)
+    ///  8. off
     static func state(machine: VirtualMachine, core: SessionMachine, gateCovered: Bool, now: TimeInterval,
-                      install: InstallRow?, files: RowFiles, startQueued: Bool) -> ListRowState {
+                      install: InstallRow?, files: RowFiles, startQueued: Bool, job: MachineJob? = nil) -> ListRowState {
         let held = core.machine == machine.id
         let session = core.rowState(for: machine.id, locked: held && gateCovered, now: now)
         if let state = sessionState(session) { return state }
@@ -79,6 +81,7 @@ enum ListRow {
         if machine.install != nil || (install != nil && install != .ready) {
             return installState(install ?? .openApp) // a record with no queue row yet: the app has to be open
         }
+        if let job { return .busy(job) }
         if !files.diskPresent { return .diskMissing }
         if startQueued { return .waitingToStart }
         if let issue = machine.issue, issue.showing { return issueState(issue.reason) }

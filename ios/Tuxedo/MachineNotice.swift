@@ -2,7 +2,6 @@
 import Foundation
 
 /// A row at the top of Machines for one job or one problem that needs a person (2-control-centre 3.3).
-/// It carries no text: the screen writes it from `kind`, `machine`, `count`, `progress` and `detail`.
 struct MachineNotice: Identifiable, Equatable {
     enum Kind: Equatable {
         case adding, addFailed
@@ -10,6 +9,7 @@ struct MachineNotice: Identifiable, Equatable {
         case exporting, exportFinished, exportFailed, exportStopped
         case listUnreadable, listRestored, recordUnreadable
         case machinesFound
+        case saveFailed, folderKept
     }
 
     var id = UUID()
@@ -42,6 +42,12 @@ struct NoticeList: Equatable {
         }
         items.append(notice)
         return notice.id
+    }
+
+    /// One notice of a kind: a second post replaces the first.
+    @discardableResult
+    mutating func postOnce(_ notice: MachineNotice) -> UUID {
+        post(notice, replacing: items.first { $0.kind == notice.kind }?.id)
     }
 
     mutating func progress(_ id: UUID, _ fraction: Double) {

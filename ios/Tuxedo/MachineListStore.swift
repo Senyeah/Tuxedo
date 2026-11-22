@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// machines.json and its backup. A list that cannot be read is never overwritten by an empty one:
-/// the backup stands in, the damaged file is copied aside before the first save, and a bad record is kept as it was.
-/// Pure file work (no UIKit); Machines owns the instance.
+/// machines.json and its backup. Pure file work (no UIKit); Machines owns the instance.
 final class MachineListStore {
     enum Source: Equatable {
         case none        // no list and no backup: a first launch
         case list        // machines.json read (some records may be bad)
         case backup      // machines.json was damaged or gone, machines.json.bak stood in
-        case unreadable  // neither could be read
+        case unreadable  // damaged, and no backup
+        case locked      // cannot be read now (protected data, permission): try again later
     }
 
     struct Loaded: Equatable {
@@ -17,53 +16,123 @@ final class MachineListStore {
         var source: Source
     }
 
+    enum Saved: Equatable {
+        case saved
+        case refusedUnread          // the list was not read in this launch
+        case refusedLoss([UUID])    // it would drop records the file holds
+        case failed
+        var ok: Bool { self == .saved }
+    }
+
+    enum Read { case data(Data), missing, blocked }
+
     let root: URL
     var listURL: URL { root.appendingPathComponent("machines.json") }
     var backupURL: URL { root.appendingPathComponent("machines.json.bak") }
 
-    /// The file in machines.json is damaged and no copy of it exists yet.
+    private let reader: (URL) throws -> Data
+    /// The list was read, or there was none: saving is allowed.
+    private(set) var trusted = false
+    var needsReload: Bool { !trusted }
     private var damagedPending = false
+    private var pendingRemovals: Set<UUID> = []
 
-    init(root: URL) { self.root = root }
-
-    func load() -> Loaded {
-        let fm = FileManager.default
-        let listExists = fm.fileExists(atPath: listURL.path)
-        if listExists, let data = try? Data(contentsOf: listURL), let read = MachineList.read(data) {
-            return Loaded(read: read, source: .list)
-        }
-        if let data = try? Data(contentsOf: backupURL), let read = MachineList.read(data) {
-            damagedPending = listExists
-            return Loaded(read: read, source: .backup)
-        }
-        damagedPending = listExists
-        return Loaded(read: ListRead(machines: [], unreadable: []), source: listExists ? .unreadable : .none)
+    init(root: URL, reader: @escaping (URL) throws -> Data = { try Data(contentsOf: $0) }) {
+        self.root = root
+        self.reader = reader
     }
 
-    /// False when nothing was written: an empty save over a list that could not be read.
+    func read(_ url: URL) -> Read {
+        do { return .data(try reader(url)) } catch {
+            let e = error as NSError
+            if e.domain == NSCocoaErrorDomain && (e.code == NSFileReadNoSuchFileError || e.code == NSFileNoSuchFileError) { return .missing }
+            if e.domain == NSPOSIXErrorDomain && e.code == Int(ENOENT) { return .missing }
+            return .blocked // permission, protected data, a failing disk: not the same as damaged
+        }
+    }
+
+    func load() -> Loaded {
+        let empty = ListRead(machines: [], unreadable: [])
+        let list = read(listURL)
+        if case .blocked = list { trusted = false; return Loaded(read: empty, source: .locked) }
+        if case .data(let data) = list, let parsed = MachineList.read(data) {
+            trusted = true
+            damagedPending = false
+            return Loaded(read: parsed, source: .list)
+        }
+        var damaged = false
+        if case .data = list { damaged = true }
+        switch read(backupURL) {
+        case .blocked:
+            trusted = false
+            return Loaded(read: empty, source: .locked)
+        case .data(let data):
+            if let parsed = MachineList.read(data) {
+                trusted = true
+                damagedPending = damaged
+                return Loaded(read: parsed, source: .backup)
+            }
+        case .missing: break
+        }
+        damagedPending = damaged
+        trusted = !damaged
+        return Loaded(read: empty, source: damaged ? .unreadable : .none)
+    }
+
+    /// A rescan found the machines in their folders: the damaged file is copied aside at the next save, and saving is allowed.
+    func acceptRescan() {
+        if damagedPending { trusted = true }
+    }
+
+    /// These ids leave the file at the next successful save.
+    func willRemove(_ ids: [UUID]) { pendingRemovals.formUnion(ids) }
+
+    /// The record keys this build knows; others on disk are kept.
+    static let knownKeys: Set<String> = Set(Mirror(reflecting: VirtualMachine(name: "", ramMB: 0, diskBytes: 0)).children.compactMap(\.label))
+
     @discardableResult
-    func save(_ machines: [VirtualMachine], keeping unreadable: [RawRecord] = []) -> Bool {
-        if damagedPending && machines.isEmpty && unreadable.isEmpty { return false }
+    func save(_ machines: [VirtualMachine], keeping unreadable: [RawRecord] = []) -> Saved {
+        guard trusted else { return .refusedUnread }
+        if damagedPending && machines.isEmpty && unreadable.isEmpty { return .refusedUnread }
         let fm = FileManager.default
+        var oldObjects: [[String: Any]] = []
+        var oldData: Data?
+        var oldIDs: Set<UUID> = []
+        switch read(listURL) {
+        case .blocked: return .refusedUnread // cannot check what is there
+        case .missing: break
+        case .data(let data):
+            if let parsed = MachineList.read(data), !damagedPending {
+                oldData = data
+                oldIDs = Set(parsed.machines.map(\.id)).union(parsed.unreadable.compactMap(\.id))
+                oldObjects = ((try? JSONSerialization.jsonObject(with: data)) as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+            }
+        }
+        let written = Set(machines.map(\.id)).union(unreadable.compactMap(\.id))
+        let lost = oldIDs.subtracting(written).subtracting(pendingRemovals)
+        if !lost.isEmpty { return .refusedLoss(lost.sorted { $0.uuidString < $1.uuidString }) }
+
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         if damagedPending {
-            guard (try? fm.copyItem(at: listURL, to: freshDamagedURL())) != nil else { return false }
+            guard (try? fm.copyItem(at: listURL, to: freshDamagedURL())) != nil || !fm.fileExists(atPath: listURL.path) else { return .failed }
             damagedPending = false
         }
-        guard let encoded = try? JSONEncoder().encode(machines) else { return false }
-        var data = encoded
-        if !unreadable.isEmpty {
-            data = Data(encoded.dropLast()) // the closing bracket
-            if !machines.isEmpty { data.append(Data(",".utf8)) }
-            data.append(unreadable.map(\.data).reduce(into: Data()) { all, raw in
-                if !all.isEmpty { all.append(Data(",".utf8)) }
-                all.append(raw)
-            })
-            data.append(Data("]".utf8))
+        var byID: [String: [String: Any]] = [:]
+        for o in oldObjects { if let id = o["id"] as? String { byID[id.uppercased()] = o } }
+        var objects: [Any] = []
+        for m in machines {
+            guard let encoded = try? JSONEncoder().encode(m), var o = (try? JSONSerialization.jsonObject(with: encoded)) as? [String: Any] else { return .failed }
+            if let old = byID[m.id.uuidString.uppercased()] { for (k, v) in old where !Self.knownKeys.contains(k) && o[k] == nil { o[k] = v } }
+            objects.append(o)
         }
-        do { try data.write(to: listURL, options: .atomic) } catch { return false }
-        try? data.write(to: backupURL, options: .atomic) // each good save
-        return true
+        for raw in unreadable {
+            if let o = try? JSONSerialization.jsonObject(with: raw.data, options: .fragmentsAllowed) { objects.append(o) }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: objects) else { return .failed }
+        if let oldData { try? oldData.write(to: backupURL, options: .atomic) } // the backup is the previous good file
+        do { try data.write(to: listURL, options: .atomic) } catch { return .failed }
+        pendingRemovals.removeAll()
+        return .saved
     }
 
     private func freshDamagedURL() -> URL {
@@ -80,22 +149,27 @@ final class MachineListStore {
     struct Rescan: Equatable {
         /// Folders that finished installing and were never listed, or whose record is bad.
         var recovered: [VirtualMachine] = []
-        /// Folders this app started and did not finish.
+        /// Folders a job of this app was filling, with nothing worth keeping.
         var removable: [URL] = []
+        /// Everything else, with the folders that hold a real disk apart.
         var kept: [URL] = []
+        var keptWithDisk: [URL] = []
     }
 
-    /// The machine folders that the list does not name. `known`: ids in the list. `badRecordIDs`: ids of records that did
-    /// not decode; their folders may be recovered, never removed.
-    static func rescan(root: URL, known: Set<UUID>, badRecordIDs: Set<UUID> = [], defaultRAMMB: Int) -> Rescan {
+    /// The machine folders the list does not name; `skip` holds jobs in flight, `badRecordIDs` records that did not decode.
+    static func rescan(root: URL, known: Set<UUID>, skip: Set<UUID> = [], badRecordIDs: Set<UUID> = [], defaultRAMMB: Int) -> Rescan {
         var result = Rescan()
         let items = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            guard let id = UUID(uuidString: item.lastPathComponent), !known.contains(id) else { continue }
-            switch MachineList.leftover(id: id, folder: item, defaultRAMMB: defaultRAMMB) {
-            case .recover(let machine): result.recovered.append(machine)
-            case .remove: if badRecordIDs.contains(id) { result.kept.append(item) } else { result.removable.append(item) }
-            case .keep: result.kept.append(item)
+            guard let id = UUID(uuidString: item.lastPathComponent), !known.contains(id), !skip.contains(id) else { continue }
+            let (facts, machine) = MachineList.facts(id: id, folder: item, defaultRAMMB: defaultRAMMB)
+            switch LaunchCleanup.decide(facts) {
+            case .recover: if let machine { result.recovered.append(machine) }
+            case .remove:
+                if badRecordIDs.contains(id) { result.kept.append(item) } else { result.removable.append(item) }
+            case .keep:
+                result.kept.append(item)
+                if facts.diskBytes >= LaunchCleanup.trivialBytes { result.keptWithDisk.append(item) }
             }
         }
         return result

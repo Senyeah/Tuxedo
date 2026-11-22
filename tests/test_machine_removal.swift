@@ -166,10 +166,21 @@ struct MachineRemovalTests {
         defer { try? fm.removeItem(at: f.base) }
         let (_, dirA) = try machineFolder(f, name: "Gone", disk: "DELETE-ME")
         let (_, dirB) = try machineFolder(f, name: "Stays", disk: "NOT-THIS-ONE")
-        MachineRemoval.deleteFiles(directory: dirA)
+        try MachineRemoval.deleteFiles(directory: dirA, inside: f.machines)
         check("Delete Files erases the folder and its disk", !fm.fileExists(atPath: dirA.path))
         check("another machine is not touched", read(dirB.appendingPathComponent("disk.img")) == "NOT-THIS-ONE")
-        MachineRemoval.deleteFiles(directory: dirA) // twice is harmless
+        try MachineRemoval.deleteFiles(directory: dirA, inside: f.machines) // twice is harmless
+        do { try MachineRemoval.deleteFiles(directory: f.base, inside: f.machines); check("a delete of the parent throws", false) } catch {}
+        do { try MachineRemoval.deleteFiles(directory: f.machines, inside: f.machines); check("a delete of the root throws", false) } catch {}
+        do { try MachineRemoval.deleteFiles(directory: f.machines.appendingPathComponent(".."), inside: f.machines); check("a delete of .. throws", false) } catch {}
+        check("the machines are still there", read(dirB.appendingPathComponent("disk.img")) == "NOT-THIS-ONE")
+        // a machine named ".." keeps its files inside Removed Machines
+        for hostile in ["..", ".", "../..", "/"] {
+            let (h, dirH) = try machineFolder(f, name: hostile, disk: "HOSTILE-\(hostile.count)")
+            let kept = try MachineRemoval.keepFiles(machine: h, from: dirH, removedRoot: f.removed)
+            check("name \(hostile.debugDescription) is kept inside Removed Machines", PathGuard.isStrictlyInside(kept, root: f.removed) && read(kept.appendingPathComponent("disk.img")) == "HOSTILE-\(hostile.count)")
+        }
+        check("the base folder is intact", fm.fileExists(atPath: f.machines.path) && fm.fileExists(atPath: f.removed.path))
         // Keep Files never erases a disk: the bytes survive any order of success
         let (m, dirC) = try machineFolder(f, name: "Kept", disk: "SURVIVES")
         let dest = try MachineRemoval.keepFiles(machine: m, from: dirC, removedRoot: f.removed)

@@ -829,7 +829,7 @@ ios-gfx-ldflags:
 .PHONY: ios-gfx-ldflags
 
 # The machine list: lists from before Linux guests still decode, and a Linux folder is recovered like a Mac's.
-$(B)/test_machine_model: ios/Tuxedo/MachineModel.swift ios/Tuxedo/ForwardPolicy.swift tests/test_machine_model.swift | $(B)
+$(B)/test_machine_model: ios/Tuxedo/MachineModel.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/ForwardPolicy.swift tests/test_machine_model.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-machine-model: $(B)/test_machine_model
@@ -838,21 +838,21 @@ test-machine-model: $(B)/test_machine_model
 
 # Machines model (UX stage B): machine.json format 2, the list store, row states, guard and config policy,
 # memory rule, Keep Files and Delete Files, Duplicate. Pure Swift, no UIKit.
-$(B)/test_machine_file: ios/Tuxedo/MachineModel.swift tests/test_machine_file.swift | $(B)
+$(B)/test_machine_file: ios/Tuxedo/MachineModel.swift ios/Tuxedo/LaunchCleanup.swift tests/test_machine_file.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-machine-file: $(B)/test_machine_file
 	$<
 .PHONY: test-machine-file
 
-$(B)/test_machine_store: ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineListStore.swift ios/Tuxedo/MachineNotice.swift tests/test_machine_store.swift | $(B)
+$(B)/test_machine_store: ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineListStore.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineNotice.swift tests/test_machine_store.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-machine-store: $(B)/test_machine_store
 	$<
 .PHONY: test-machine-store
 
-$(B)/test_list_row: ios/Tuxedo/MachineModel.swift ios/Tuxedo/SessionPhase.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/ListRow.swift tests/test_list_row.swift | $(B)
+$(B)/test_list_row: ios/Tuxedo/MachineModel.swift ios/Tuxedo/SessionPhase.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/MachineGuard.swift ios/Tuxedo/ListRow.swift tests/test_list_row.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-list-row: $(B)/test_list_row
@@ -873,21 +873,35 @@ test-guest-memory-rule: $(B)/test_guest_memory_rule
 	$<
 .PHONY: test-guest-memory-rule
 
-$(B)/test_machine_removal: ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineRemoval.swift tests/test_machine_removal.swift | $(B)
+$(B)/test_machine_removal: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift ios/Tuxedo/MachineRemoval.swift tests/test_machine_removal.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-machine-removal: $(B)/test_machine_removal
 	$<
 .PHONY: test-machine-removal
 
-$(B)/test_machine_duplicate: ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineDuplicate.swift ios/Tuxedo/MachineListStore.swift tests/test_machine_duplicate.swift | $(B)
+$(B)/test_machine_duplicate: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineDuplicate.swift ios/Tuxedo/MachineListStore.swift tests/test_machine_duplicate.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-machine-duplicate: $(B)/test_machine_duplicate
 	$<
 .PHONY: test-machine-duplicate
 
-test-machines-model: test-machine-model test-machine-file test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
+$(B)/test_path_safety: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift tests/test_path_safety.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-path-safety: $(B)/test_path_safety
+	$<
+.PHONY: test-path-safety
+
+$(B)/test_launch_cleanup: ios/Tuxedo/MachineModel.swift ios/Tuxedo/LaunchCleanup.swift tests/test_launch_cleanup.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-launch-cleanup: $(B)/test_launch_cleanup
+	$<
+.PHONY: test-launch-cleanup
+
+test-machines-model: test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
 .PHONY: test-machines-model
 
 # I7: the Linux catalogue, hashes, space and build checks, and the download bookkeeping.

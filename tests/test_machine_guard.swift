@@ -87,6 +87,13 @@ struct MachineGuardTests {
         setup.additionsReport = unconfigured()
         check("session before job", G.refusal(for: setup, session: .running, jobRunning: true, operation: .export) == .sessionNotOff)
         check("job before setup", G.refusal(for: setup, session: .off, jobRunning: true, operation: .export) == .busy)
+        // may it start
+        check("a whole machine may start", G.mayStart(whole(), job: nil) == nil)
+        check("not while a job reads its disk", G.mayStart(whole(), job: .exporting) == .busy && G.mayStart(whole(), job: .duplicating) == .busy)
+        check("not while it installs", G.mayStart(installing, job: nil) == .installing)
+        var pendingStart = whole()
+        pendingStart.additionsReport = unconfigured()
+        check("a machine with a pending setup may start (that is how it ends)", G.mayStart(pendingStart, job: nil) == nil)
         // the session of THIS machine
         var core = SessionMachine()
         let me = UUID(), other = UUID()

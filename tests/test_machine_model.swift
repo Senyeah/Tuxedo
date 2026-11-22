@@ -112,8 +112,8 @@ struct MachineModelTests {
         // An install or an import that stopped part way.
         precondition(what(f2) == "remove")
         precondition(what(f3) == "remove")
-        // Stopped between the two markers: complete, so listed again.
-        precondition(what(f4) == "recover")
+        // Both markers: the installing one says a job fills it.
+        precondition(what(f4) == "keep") // a job still fills it, or died: never recovered
         // Both markers but not bootable: kept for the person to look at, never deleted.
         precondition(what(f5) == "keep")
 

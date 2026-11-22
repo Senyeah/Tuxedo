@@ -2,8 +2,7 @@
 import Foundation
 
 extension VirtualMachine {
-    /// The first-start setup has not finished: the guest says its account is not set up and the person has not
-    /// chosen Not now, or a setup issue is open. A legacy guest has no such setup.
+    /// The guest says its account is not set up and the person has not chosen Not now, or a setup issue is open.
     var firstStartPending: Bool {
         if install != nil { return false }
         if let issue, issue.showing, issue.setupOpen { return true }
@@ -12,7 +11,10 @@ extension VirtualMachine {
     }
 }
 
-/// Remove, Export and Duplicate work on a machine that nothing else holds. One rule for the three.
+/// A job of this app that holds a machine's disk.
+enum MachineJob: Equatable { case exporting, duplicating }
+
+/// Remove, Export and Duplicate work on a machine that nothing else holds. One rule for the three; mayStart is the fourth.
 enum MachineGuard {
     enum Operation: Equatable { case remove, export, duplicate }
 
@@ -24,8 +26,13 @@ enum MachineGuard {
         case busy
     }
 
+    /// May this machine start now? A job that reads its disk, or an unfinished install, says no.
+    static func mayStart(_ machine: VirtualMachine, job: MachineJob?) -> Refusal? {
+        if machine.install != nil { return .installing }
+        return job == nil ? nil : .busy
+    }
+
     /// `session`: the session phase of THIS machine (`.off` when the session holds another machine or none).
-    /// A session on a card (stopped, failed) is not off: Remove would pull the files out from under it.
     static func refusal(for machine: VirtualMachine, session: SessionPhase, jobRunning: Bool = false, operation: Operation) -> Refusal? {
         if machine.install != nil { return .installing }
         if session != .off { return .sessionNotOff }

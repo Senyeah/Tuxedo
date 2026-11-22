@@ -149,10 +149,24 @@ struct MachineDuplicateTests {
         check("nothing was made", folders(root) == [source.id.uuidString])
         check("exactly 1 GB is allowed", (try? MachineDuplicate.run(source: source, from: dir, newName: "Exact", root: root, free: least)) != nil)
         check("an unknown figure is allowed", (try? MachineDuplicate.run(source: source, from: dir, newName: "Unknown", root: root, free: 0)) != nil)
-        do { _ = try MachineDuplicate.run(source: source, from: dir, newName: "   ", root: root, free: 0); check("an empty name is refused", false) } catch let e as MachineDuplicate.Failure { check("emptyName", e == .emptyName) } catch {}
+        do { _ = try MachineDuplicate.run(source: source, from: dir, newName: "   ", root: root, free: 0); check("an empty name is refused", false) } catch let e as MachineDuplicate.Failure { check("invalidName", e == .invalidName) } catch {}
+        for bad in [".", "..", " .. ", "a/b", "../x", "a\u{0}b"] {
+            do { _ = try MachineDuplicate.run(source: source, from: dir, newName: bad, root: root, free: 0); check("name \(bad.debugDescription) is refused", false) } catch let e as MachineDuplicate.Failure { check("invalidName for \(bad.debugDescription)", e == .invalidName) } catch {}
+        }
+        check("no hostile name touched the root", folders(root).count == 3 && fm.fileExists(atPath: dir.path))
+        // while it copies, the marker names the source (launch cleanup may remove the folder only then)
+        var seen: String?
+        let probe = try MachineDuplicate.run(source: source, from: dir, newName: "Probe", root: root, free: 0, newID: UUID(), copy: { from, to in
+            seen = seen ?? (try? String(contentsOf: to.deletingLastPathComponent().appendingPathComponent("installing"), encoding: .utf8))
+            try fm.copyItem(at: from, to: to)
+        })
+        check("the installing marker names the source", seen.flatMap(JobMarker.duplicateSource) == source.id && probe.id != source.id)
+        let fixed = UUID()
+        let withID = try MachineDuplicate.run(source: source, from: dir, newName: "Fixed id", root: root, free: 0, newID: fixed)
+        check("the caller can choose the new id", withID.id == fixed && fm.fileExists(atPath: root.appendingPathComponent(fixed.uuidString).path))
         try fm.removeItem(at: dir.appendingPathComponent("disk.img"))
         do { _ = try MachineDuplicate.run(source: source, from: dir, newName: "NoDisk", root: root, free: 0); check("no disk is refused", false) } catch let e as MachineDuplicate.Failure { check("noDisk", e == .noDisk) } catch {}
-        check("and nothing is left by it", folders(root).count == 3)
+        check("and nothing is left by it", folders(root).count == 5)
     }
 
     static func names() {

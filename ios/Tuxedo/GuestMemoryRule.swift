@@ -2,7 +2,6 @@
 import Foundation
 
 /// The engine's room rule for guest RAM (SHARED 3.12), the same one GuestMemory.prepare applies at start.
-/// Pure: the caller reads the free storage and the largest mapping.
 enum GuestMemoryRule {
     /// The engine rounds down to this.
     static let stepMB: UInt64 = 512

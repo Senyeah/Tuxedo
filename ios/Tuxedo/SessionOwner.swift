@@ -314,7 +314,7 @@ final class SessionOwner: ObservableObject {
     }
 
     private func startSession(_ m: VirtualMachine) {
-        guard core.send(.start(m.id)) == .accepted else { return }
+        guard Machines.shared.startRefusal(m.id) == nil, core.send(.start(m.id)) == .accepted else { return } // a job holds the disk
         machine = m
         gate = Self.makeGate()
         inactive = scenePhase != .active

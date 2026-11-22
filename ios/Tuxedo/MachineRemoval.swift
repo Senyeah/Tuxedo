@@ -31,14 +31,7 @@ enum MachineRemoval {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(removedFolder, isDirectory: true)
     }
 
-    /// A name that is safe as a folder name in Files.
-    static func folderName(for name: String) -> String {
-        var s = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        while s.hasPrefix(".") { s.removeFirst() }
-        s = String(s.prefix(100)).trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.isEmpty ? "Machine" : s
-    }
+    static func folderName(for name: String) -> String { MachineName.folderName(for: name) }
 
     /// "Work Debian", then "Work Debian 2", "Work Debian 3": a folder that exists is never reused.
     static func uniqueFolder(named name: String, in root: URL, exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL {
@@ -52,9 +45,7 @@ enum MachineRemoval {
         return url
     }
 
-    /// Keep Files: disk.img, u-boot.bin and a fresh machine.json go to `removedRoot/<name>`. The picture, the markers and
-    /// the temporary files are deleted. Nothing is deleted before the disk is in its new place; a failed move puts every
-    /// file back and leaves the machine as it was. The wallet and the list are the caller's.
+    /// Keep Files: moves disk.img, u-boot.bin and a new machine.json to `removedRoot/<name>`; a failed move restores all.
     @discardableResult
     static func keepFiles(machine: VirtualMachine, from directory: URL, removedRoot: URL,
                           move: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }) throws -> URL {
@@ -65,6 +56,7 @@ enum MachineRemoval {
 
         try fm.createDirectory(at: removedRoot, withIntermediateDirectories: true)
         var dest = uniqueFolder(named: machine.name, in: removedRoot)
+        guard PathGuard.isStrictlyInside(dest, root: removedRoot) else { throw Failure.moveFailed("outside Removed Machines") }
         while true { // a clash from a second Tuxedo process or a late file: take the next name
             do { try fm.createDirectory(at: dest, withIntermediateDirectories: false); break } catch {
                 if fm.fileExists(atPath: dest.path) { dest = uniqueFolder(named: machine.name, in: removedRoot); continue }
@@ -104,7 +96,6 @@ enum MachineRemoval {
     }
 
     /// The picture, the markers and the temporary files; then the folder if nothing else is in it.
-    /// An unknown file keeps its folder: it is not ours to delete.
     static func clearLeftovers(in directory: URL) {
         let fm = FileManager.default
         for name in (try? fm.contentsOfDirectory(atPath: directory.path)) ?? [] {
@@ -115,7 +106,7 @@ enum MachineRemoval {
     }
 
     /// Delete Files: the folder, disk included. The only call that destroys a disk.
-    static func deleteFiles(directory: URL) {
-        try? FileManager.default.removeItem(at: directory)
+    static func deleteFiles(directory: URL, inside root: URL) throws {
+        try PathGuard.remove(directory, inside: root)
     }
 }
