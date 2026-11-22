@@ -26,6 +26,7 @@ struct MachineGuardTests {
     static func main() {
         pending()
         refusals()
+        jobs()
         config()
         if failures > 0 { exit(1) }
         print("machine guard: ok")
@@ -99,6 +100,24 @@ struct MachineGuardTests {
         let me = UUID(), other = UUID()
         core.send(.start(other))
         check("another machine's session is not this machine's", ConfigPolicy.phase(of: me, in: core) == .off && ConfigPolicy.phase(of: other, in: core) == .starting)
+    }
+
+    static func jobs() {
+        var board = JobBoard()
+        let a = UUID(), b = UUID(), c = UUID()
+        let export = board.begin([a], .exporting)
+        check("an export holds its machine", board.jobs[a] == .exporting && board.isLive(export))
+        let dup = board.begin([b, c], .duplicating)
+        check("a duplicate holds both ids", board.jobs[b] == .duplicating && board.jobs[c] == .duplicating)
+        check("a cancel clears the hold at once", board.end(export) && board.jobs[a] == nil && !board.isLive(export))
+        check("the other job is untouched", board.jobs[b] == .duplicating)
+        check("a late finish of the cancelled export is told so", !board.end(export))
+        // a new job on the same machine after a cancel is not cleared by the old job's late finish
+        let again = board.begin([a], .exporting)
+        check("the old token does not clear the new job", !board.end(export) && board.jobs[a] == .exporting && board.isLive(again))
+        check("a normal finish counts", board.end(dup) && board.jobs[b] == nil && board.jobs[c] == nil)
+        check("and the new job ends", board.end(again) && board.jobs.isEmpty)
+        check("it may start once the job is gone", MachineGuard.mayStart(whole(), job: board.jobs[a]) == nil)
     }
 
     static func config() {

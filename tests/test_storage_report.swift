@@ -334,6 +334,23 @@ struct StorageReportTests {
         check(StorageWalk.remove([heldItem], facts: .init()).freed == 10 && !fm.fileExists(atPath: heldFile.path), "and goes when nothing holds it")
         try? fm.removeItem(at: tmp)
 
+        // One scan at a time: a request during a scan runs once more after it, and only once.
+        var gate = ReloadGate()
+        check(gate.request(), "the first request starts a scan")
+        check(!gate.request() && !gate.request(), "requests during a scan wait")
+        check(gate.finished(), "a request came in: run again")
+        check(!gate.finished() && !gate.running, "then it is idle")
+        check(gate.request(), "an idle gate starts again")
+        check(!gate.finished() && !gate.running && !gate.pending, "no request, no rerun")
+
+        // Sizes: one decimal at most, a word for a figure that is not a size.
+        check(SizeText.string(nil) == "Unknown", "unknown")
+        check(SizeText.string(0) == "None", "a real zero")
+        check(SizeText.string(4096) == "Under 1 MB", "a small file")
+        check(SizeText.string(8_400_000) == "8.4 MB" && SizeText.string(352_000_000) == "352 MB", "megabytes")
+        check(SizeText.string(69_020_000_000) == "69 GB" && SizeText.string(31_460_000_000) == "31.5 GB", "gigabytes, one decimal at most")
+        check(SizeText.reading(0) == "Unknown" && SizeText.reading(5_500_000_000) == "5.5 GB", "a reading of zero is unknown")
+
         if failures > 0 { fputs("test_storage_report: \(failures) of \(checks) checks failed\n", stderr); exit(1) }
         print("test_storage_report: ok (\(checks) checks)")
     }

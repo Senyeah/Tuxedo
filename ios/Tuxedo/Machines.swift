@@ -78,6 +78,17 @@ final class Machines: ObservableObject {
     @Published var lastExport: URL?
 
     private let duplicateCancel = JobCancel()
+    private var board = JobBoard() { didSet { jobs = board.jobs } }
+    private var exportToken: UUID?
+    private var packing = false
+    private var cleanedUp = false
+    /// The last start that was refused, for a screen to show. Cleared by a start that is allowed.
+    @Published private(set) var lastStartRefusal: StartRefusal?
+
+    struct StartRefusal: Equatable {
+        var machine: UUID
+        var refusal: MachineGuard.Refusal
+    }
     private var reportedFolders: Set<String> = []
     private let store = MachineListStore(root: MachinePaths.root)
 
@@ -123,6 +134,7 @@ final class Machines: ObservableObject {
     /// After unlock and when the app is active: a list that could not be read is read again; missing disks are looked for.
     func refresh() {
         if store.needsReload { ingest(store.load(), merging: all + installing + missingDisk) }
+        if !cleanedUp { removeLeftovers() } // the launch pass, once the list could be read
         recheckDisks()
     }
 
@@ -140,6 +152,7 @@ final class Machines: ObservableObject {
             TuxLog.log("machines", "the list of machines could not be read: no machine folder is removed")
             return
         }
+        cleanedUp = true
         let result = scan()
         if !result.recovered.isEmpty {
             list(result.recovered)
@@ -297,7 +310,9 @@ final class Machines: ObservableObject {
     /// May this machine start now? The session's start path asks.
     func startRefusal(_ id: UUID) -> MachineGuard.Refusal? {
         guard let machine = (all + installing + missingDisk).first(where: { $0.id == id }) else { return nil }
-        return MachineGuard.mayStart(machine, job: jobs[id])
+        let refusal = MachineGuard.mayStart(machine, job: jobs[id])
+        lastStartRefusal = refusal.map { StartRefusal(machine: id, refusal: $0) }
+        return refusal
     }
 
     private var freeBytes: Int64 {
@@ -308,7 +323,7 @@ final class Machines: ObservableObject {
 
     /// Exports to Documents/Exports, which the Files app reaches.
     func export(_ machine: VirtualMachine) {
-        guard exporting == nil, importing == nil else { return }
+        guard exporting == nil, importing == nil, !packing else { return } // a cancelled export may still be packing its partial folder
         if let refusal = refusal(for: machine, .export) {
             lastError = refusal.message
             notices.post(MachineNotice(kind: .exportFailed, machine: machine.name, detail: refusal.message))
@@ -318,19 +333,25 @@ final class Machines: ObservableObject {
         exported = 0
         lastExport = nil
         lastError = nil
-        jobs[machine.id] = .exporting
+        let token = board.begin([machine.id], .exporting)
+        exportToken = token
         let noticeID = notices.post(MachineNotice(kind: .exporting, machine: machine.name, progress: 0))
         UIApplication.shared.isIdleTimerDisabled = true // a locked screen would suspend the app mid-way
         Task {
             defer {
-                exporting = nil
-                jobs[machine.id] = nil
-                UIApplication.shared.isIdleTimerDisabled = false
+                if board.end(token) { // not cancelled: the cancel already cleared all this
+                    exporting = nil
+                    exportToken = nil
+                    UIApplication.shared.isIdleTimerDisabled = false
+                }
             }
             do {
-                lastExport = try await writeExport(machine)
+                let folder = try await writeExport(machine, token: token)
+                guard board.isLive(token) else { return }
+                lastExport = folder
                 notices.post(MachineNotice(kind: .exportFinished, machine: machine.name), replacing: noticeID)
             } catch {
+                guard board.isLive(token) else { return }
                 lastError = error.localizedDescription
                 notices.post(MachineNotice(kind: .exportFailed, machine: machine.name, detail: error.localizedDescription), replacing: noticeID)
                 TuxLog.log("machines", "export of \(machine.name) failed: \(error.localizedDescription)")
@@ -338,7 +359,17 @@ final class Machines: ObservableObject {
         }
     }
 
-    private func writeExport(_ machine: VirtualMachine) async throws -> URL {
+    /// Lets go of the export now: the machine may start and another export may begin. The packer cannot be stopped, so its
+    /// result is dropped and its partial folder is removed when it ends.
+    func cancelExport() {
+        guard let token = exportToken, board.end(token) else { return }
+        exportToken = nil
+        exporting = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        notices.first(.exporting).map { notices.post(MachineNotice(kind: .exportStopped, machine: $0.machine), replacing: $0.id) }
+    }
+
+    private func writeExport(_ machine: VirtualMachine, token: UUID) async throws -> URL {
         let fm = FileManager.default
         let exports = Self.inbox.appendingPathComponent(StorageLayout.exportsFolder, isDirectory: true)
         let (final, partial) = ExportFolder.paths(for: machine.name, in: exports)
@@ -357,6 +388,8 @@ final class Machines: ObservableObject {
             try fm.copyItem(at: machine.firmware, to: partial.appendingPathComponent("u-boot.bin"))
             try JSONSerialization.data(withJSONObject: MachineFolder.exportInfo(machine)).write(to: partial.appendingPathComponent("machine.json"))
             let source = machine.disk.path, target = partial.appendingPathComponent(Self.packedDisk).path
+            packing = true
+            defer { packing = false }
             let ok = await Task.detached { () -> Bool in
                 hv_sparse_pack_progress(source, target, { done, total, _ in
                     let fraction = Double(done) / Double(max(total, 1))
@@ -364,6 +397,7 @@ final class Machines: ObservableObject {
                 }, nil) == 0
             }.value
             guard ok else { throw message("The disk could not be written (not enough space?).") }
+            guard board.isLive(token) else { throw message("The export was stopped.") } // cancelled while packing: nothing is published
             try ExportFolder.publish(partial: partial, final: final, inside: exports)
         } catch {
             try? PathGuard.remove(partial, inside: exports)
@@ -381,11 +415,10 @@ final class Machines: ObservableObject {
         guard let source = all.first(where: { $0.id == id }) else { throw MachineDuplicate.Failure.noDisk }
         if let refusal = refusal(for: source, .duplicate) { throw refusal }
         let newID = UUID()
-        jobs[id] = .duplicating
-        jobs[newID] = .duplicating // a rescan must not list the folder while the copy fills it
+        let token = board.begin([id, newID], .duplicating) // a rescan must not list the new folder while the copy fills it
         duplicateCancel.reset()
         let noticeID = notices.post(MachineNotice(kind: .duplicating, machine: source.name))
-        defer { jobs[id] = nil; jobs[newID] = nil }
+        defer { board.end(token) }
         let root = Self.root, free = freeBytes, flag = duplicateCancel
         do {
             let copy = try await Task.detached {
@@ -532,6 +565,7 @@ final class Machines: ObservableObject {
         let wasAll = all.contains { $0.id == id }, wasInstalling = installing.contains { $0.id == id }
         dropRecord(id)
         guard persist() else {
+            store.cancelRemoval([id])
             restore(machine, whole: wasAll, installing: wasInstalling)
             throw MachineRemoval.Failure.moveFailed("The list of machines could not be saved.")
         }
@@ -542,6 +576,7 @@ final class Machines: ObservableObject {
             case .deleteFiles: try MachineRemoval.deleteFiles(directory: machine.directory, inside: Self.root)
             }
         } catch {
+            store.cancelRemoval([id])
             restore(machine, whole: wasAll, installing: wasInstalling)
             persist()
             throw error
@@ -599,14 +634,29 @@ final class Machines: ObservableObject {
     /// A refused or failed save shows one notice; memory keeps the change for the next good save.
     @discardableResult
     private func persist() -> Bool {
-        let outcome = store.save(all + installing + missingDisk, keeping: unreadableRecords)
+        var outcome = store.save(all + installing + missingDisk, keeping: unreadableRecords)
+        if case .refusedLoss = outcome, let merged = store.reconcile(all + installing + missingDisk, keeping: unreadableRecords) {
+            // the file changed under us: what is only on disk joins memory, then the save goes again
+            let known = Set((all + installing + missingDisk).map(\.id))
+            let parts = MachineList.partition(merged.machines.filter { !known.contains($0.id) })
+            all += parts.whole
+            installing += parts.installing
+            missingDisk += parts.missingDisk
+            unreadableRecords = merged.unreadable
+            TuxLog.log("machines", "machines.json changed outside the app: its other records were kept")
+            outcome = store.save(all + installing + missingDisk, keeping: unreadableRecords)
+        }
         excludeFromBackup()
         if outcome.ok {
             notices.first(.saveFailed).map { notices.remove($0.id) }
+            if store.backupFailed {
+                TuxLog.log("machines", "machines.json.bak could not be written")
+                notices.postOnce(MachineNotice(kind: .saveFailed, problem: .backupFailed))
+            }
             return true
         }
         TuxLog.log("machines", "the list was not saved: \(outcome)")
-        notices.postOnce(MachineNotice(kind: .saveFailed, detail: "\(outcome)"))
+        notices.postOnce(MachineNotice(kind: .saveFailed, problem: outcome.problem))
         return false
     }
 

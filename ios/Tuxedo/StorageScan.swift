@@ -46,4 +46,20 @@ enum StorageScan {
         LinuxInstaller.shared.downloadsRemoved()
         return result
     }
+
+    /// Like `freeUp`, but each file removal runs off the main actor. Per item: the facts are read on the main actor,
+    /// and the check and the removal follow in one step (`StorageWalk.remove`), so each item is checked right before its delete.
+    static func freeUpOffMain(_ items: [FreeUpPlan.Item], progress: (Int) -> Void = { _ in }) async -> (freed: Int64, skipped: [String]) {
+        var freed: Int64 = 0
+        var skipped: [String] = []
+        for (n, item) in items.enumerated() {
+            let facts = facts()
+            let r = await Task.detached(priority: .utility) { StorageWalk.remove([item], facts: facts) }.value
+            freed += r.freed
+            skipped += r.skipped
+            progress(n + 1)
+        }
+        LinuxInstaller.shared.downloadsRemoved()
+        return (freed, skipped)
+    }
 }

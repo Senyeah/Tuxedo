@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 
-/// The seams to the Settings screens. Until they land, both present the present SettingsView; the merge swaps each body
-/// for `SettingsScreen()` and `StorageScreen()` (with its Free Up Space sheet).
 struct SettingsEntry: View {
-    var body: some View { SettingsView() }
+    var body: some View { SettingsScreen() }
 }
 
+/// Storage opened from a low-space notice, outside Settings.
 struct StorageEntry: View {
-    var body: some View { SettingsView() }
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            StorageScreen()
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
 }
