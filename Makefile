@@ -625,13 +625,19 @@ test-link-codec: $(B)/test_link_codec
 test-link-transport: $(B)/test_link_transport
 	$<
 # Tuxedo Screen (iPad app): picture and touch mapping, mouse coalescing, key state, scroll, sound queue.
-SCREEN_SRC = ios/TuxScreen/ScreenLogic.swift ios/TuxScreen/MouseLogic.swift ios/TuxScreen/SettingsLogic.swift ios/Shared/TouchMapping.swift ios/Link/LinkMessage.swift ios/Link/KeyboardPlacement.swift ios/Link/SoundDevices.swift
+SCREEN_SRC = ios/TuxScreen/ScreenLogic.swift ios/TuxScreen/MouseLogic.swift ios/TuxScreen/SettingsLogic.swift ios/Shared/TouchMapping.swift ios/Link/LinkMessage.swift ios/Link/KeyboardPlacement.swift ios/Link/SoundDevices.swift \
+  ios/TuxScreen/RelayLogic.swift
 
 $(B)/test_screen_logic: $(SCREEN_SRC) tests/test_screen_logic.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
-test-screen-logic: $(B)/test_screen_logic
+# The relay to a display: the target, sizes, each target's settings, the displays, the dimming and the trackpad's gestures. Pure.
+$(B)/test_screen_relay: $(SCREEN_SRC) ios/TuxScreen/TrackpadGesture.swift ios/Shared/PadGestureTiming.swift tests/test_screen_relay.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-screen-logic: $(B)/test_screen_logic $(B)/test_screen_relay
 	$(B)/test_screen_logic
+	$(B)/test_screen_relay
 .PHONY: test-screen-logic
 
 # The iPad's jitter buffer for the sound: target delay, fades, overrun, drift. Pure, no AVFoundation.

@@ -31,9 +31,9 @@ struct Trackpad: UIViewRepresentable {
         /// The emulated pad's sensor, in the Magic Trackpad 2's own units.
         private static let sensorW: Int32 = 8134
         private static let sensorH: Int32 = 5206
-        private static let holdTime: TimeInterval = 0.4
-        private static let tapTime: TimeInterval = 0.3
-        private static let tapDistance: CGFloat = 8
+        private static let holdTime = PadGestureTiming.holdTime
+        private static let tapTime = PadGestureTiming.tapTime
+        private static let tapDistance = PadGestureTiming.tapDistance
 
         private struct Finger { var touch: UITouch; var id: Int32 }
 
@@ -212,7 +212,7 @@ struct Trackpad: UIViewRepresentable {
                     clicked(1, at: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
                 }
             }
-            if mostFingers >= 4, !cancelled, travelled < Self.tapDistance * 3, Date().timeIntervalSince(started) < Self.tapTime * 2 {
+            if mostFingers >= 4, !cancelled, travelled < PadGestureTiming.revealDistance, Date().timeIntervalSince(started) < PadGestureTiming.revealTime {
                 NotificationCenter.default.post(name: Trackpad.revealTap, object: nil)
                 feedback?.padReveal()
             }

@@ -15,13 +15,7 @@ enum ResolutionChoice: Int, CaseIterable {
 extension ScreenMetrics {
     /// The pixel size for a resolution choice. Native is the plain size. A smaller one is rounded to even numbers.
     static func pixels(points: CGSize, scale: CGFloat, resolution: ResolutionChoice) -> (width: UInt32, height: UInt32) {
-        let native = pixels(points: points, scale: scale)
-        guard resolution != .native else { return native }
-        func part(_ v: UInt32) -> UInt32 {
-            let even = (CGFloat(v) * resolution.factor / 2).rounded() * 2
-            return UInt32(min(max(even, 2), CGFloat(UInt16.max - 1)))
-        }
-        return (part(native.width), part(native.height))
+        scaled(pixels(points: points, scale: scale), resolution: resolution)
     }
 }
 
@@ -89,6 +83,9 @@ struct ScreenSettings: Equatable {
     var resolution = ResolutionChoice.native
     /// nil: automatic.
     var guestScale: Double?
+    /// The same two choices while the picture is on a display: each target keeps its own.
+    var displayResolution = ResolutionChoice.native
+    var displayGuestScale: Double?
     var chroma422 = false
     var soundOn = true
     var volume: Float = 1
@@ -98,6 +95,7 @@ struct ScreenSettings: Equatable {
         static let swapScrollAxes = "screen.scrollSwapAxes", sendKeyboard = "screen.sendKeyboard", keyboardOn = "screen.keyboardOn"
         static let hideKeyboard = "screen.keyboardHideWithHardware", resolution = "screen.resolutionPercent", guestScale = "screen.guestScale"
         static let soundOn = "screen.soundOn", volume = "screen.volume"
+        static let displayResolution = "screen.display.resolutionPercent", displayGuestScale = "screen.display.guestScale"
     }
 
     static func load(_ d: UserDefaults = .standard) -> ScreenSettings {
@@ -113,6 +111,8 @@ struct ScreenSettings: Equatable {
         s.bitrateMbit = BitrateChoice.load(d)
         if d.object(forKey: Key.resolution) != nil { s.resolution = .from(percent: d.integer(forKey: Key.resolution)) }
         if d.object(forKey: Key.guestScale) != nil, GuestScaleChoice.choices.contains(d.double(forKey: Key.guestScale)) { s.guestScale = d.double(forKey: Key.guestScale) }
+        if d.object(forKey: Key.displayResolution) != nil { s.displayResolution = .from(percent: d.integer(forKey: Key.displayResolution)) }
+        if d.object(forKey: Key.displayGuestScale) != nil, GuestScaleChoice.choices.contains(d.double(forKey: Key.displayGuestScale)) { s.displayGuestScale = d.double(forKey: Key.displayGuestScale) }
         s.chroma422 = ChromaChoice.load(d)
         s.soundOn = bool(Key.soundOn, true)
         if d.object(forKey: Key.volume) != nil { s.volume = SoundSettings.clampVolume(Float(d.double(forKey: Key.volume))) }
@@ -131,10 +131,15 @@ struct ScreenSettings: Equatable {
         BitrateChoice.save(bitrateMbit, d)
         d.set(resolution.rawValue, forKey: Key.resolution)
         if let guestScale { d.set(guestScale, forKey: Key.guestScale) } else { d.removeObject(forKey: Key.guestScale) }
+        d.set(displayResolution.rawValue, forKey: Key.displayResolution)
+        if let displayGuestScale { d.set(displayGuestScale, forKey: Key.displayGuestScale) } else { d.removeObject(forKey: Key.displayGuestScale) }
         ChromaChoice.save(chroma422, d)
         d.set(soundOn, forKey: Key.soundOn)
         d.set(Double(SoundSettings.clampVolume(volume)), forKey: Key.volume)
     }
+
+    func resolution(for target: PictureTarget) -> ResolutionChoice { target == .externalDisplay ? displayResolution : resolution }
+    func guestScale(for target: PictureTarget) -> Double? { target == .externalDisplay ? displayGuestScale : guestScale }
 
     /// What the guest's screen is: the picture area's pixels at the chosen resolution and the UI scale.
     func helloValues(area: CGSize, screenScale: CGFloat) -> (width: UInt32, height: UInt32, scale: Float) {
