@@ -58,6 +58,7 @@ struct MachineDialogs: ViewModifier {
                 }
             }
             .modifier(NewMachinePresenter())
+            .modifier(FirstStartPresenterAttachment())
             .sheet(item: Binding(get: { c.installing.map(InstallingTarget.init) }, set: { if $0 == nil { c.installing = nil } })) { target in
                 NewMachineInstalling(id: target.id)
             }
@@ -228,5 +229,16 @@ struct IssueDetailsSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { c.prompt = nil } } }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// Debug builds attach the first-start fixtures; a Release build attaches nothing.
+struct FirstStartPresenterAttachment: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        content.modifier(FirstStartDebugPresenter())
+        #else
+        content
+        #endif
     }
 }

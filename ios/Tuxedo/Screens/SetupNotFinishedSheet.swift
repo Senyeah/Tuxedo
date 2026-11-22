@@ -8,8 +8,8 @@ struct SetupNotFinishedSheet: View {
     var tryAgain: () -> Void = {}
     var changeAccount: () -> Void = {}
     var skip: () -> Void = {}
-    @State private var confirmSkip = false
-    @State private var showDetails = false
+    @State private var confirmSkip = FirstStartDebug.opens("skip")
+    @State private var showDetails = FirstStartDebug.opens("details")
 
     var body: some View {
         NavigationStack {

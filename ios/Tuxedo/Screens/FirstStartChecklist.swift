@@ -45,7 +45,7 @@ struct FirstStartChecklist: View {
     var stop: () -> Void = {}
     var showConsole: () -> Void = {}
     var forceStop: () -> Void = {}
-    @State private var confirmStop = false
+    @State private var confirmStop = FirstStartDebug.opens("stop")
 
     var body: some View {
         NavigationStack {
@@ -111,21 +111,17 @@ struct AccountEdit: Identifiable, Equatable {
     var refused: Set<String>
 }
 
-/// The sheet of first-start setup over the session screen. One sheet; its content follows the runner.
-struct FirstStartHost: ViewModifier {
-    @ObservedObject var owner: SessionOwner
+/// The content of the setup sheet: it follows the runner. The host and the DEBUG fake run both show it.
+struct FirstStartPanel: View {
     @ObservedObject var session: FirstStartSession
+    var showConsole: () -> Void = {}
+    var forceStop: () -> Void = {}
     @State private var askAccount: AccountEdit?
 
-    init(owner: SessionOwner) {
-        self.owner = owner
-        session = owner.firstStart
-    }
+    enum Kind: Equatable { case checklist, failure, restart }
 
-    private enum Panel: Equatable { case checklist, failure, restart }
-
-    private var panel: Panel? {
-        guard let phase = session.runner?.phase else { return nil }
+    static func kind(_ runner: FirstStartRunner?) -> Kind? {
+        guard let phase = runner?.phase else { return nil }
         switch phase {
         case .attention: return .failure
         case .finished(.restart): return .restart
@@ -134,14 +130,12 @@ struct FirstStartHost: ViewModifier {
         }
     }
 
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: Binding(get: { panel != nil }, set: { _ in })) { sheet }
-    }
+    private var kind: Kind? { Self.kind(session.runner) }
 
-    @ViewBuilder private var sheet: some View {
+    var body: some View {
         if let runner = session.runner {
             Group {
-                switch panel {
+                switch kind {
                 case .failure:
                     if let data = runner.sheet {
                         SetupNotFinishedSheet(sheet: data, details: runner.detailLines, tryAgain: { session.tryAgain() },
@@ -156,11 +150,10 @@ struct FirstStartHost: ViewModifier {
                 case .restart:
                     if let f = runner.finishing { FirstStartRestartSheet(finishing: f, restart: { session.restartNow() }, later: { session.later() }) }
                 default:
-                    FirstStartChecklist(runner: runner, stop: { session.stopSetup() }, showConsole: { owner.consoleChoice = .console },
-                                        forceStop: { owner.forceStop() })
+                    FirstStartChecklist(runner: runner, stop: { session.stopSetup() }, showConsole: showConsole, forceStop: forceStop)
                 }
             }
-            .presentationDetents(panel == .restart ? [.height(300)] : [.medium, .large])
+            .presentationDetents(kind == .restart ? [.height(300)] : [.medium, .large])
             .presentationBackgroundInteraction(.disabled)
             .interactiveDismissDisabled()
         }
@@ -169,5 +162,22 @@ struct FirstStartHost: ViewModifier {
     /// The name the guest refused is blocked for this edit.
     private func refused(_ runner: FirstStartRunner) -> Set<String> {
         runner.plan.steps.contains { $0.id == FirstStartPlan.accountStep && $0.code == "account_refused" } ? [runner.plan.userName] : []
+    }
+}
+
+/// The sheet of first-start setup over the session screen.
+struct FirstStartHost: ViewModifier {
+    @ObservedObject var owner: SessionOwner
+    @ObservedObject var session: FirstStartSession
+
+    init(owner: SessionOwner) {
+        self.owner = owner
+        session = owner.firstStart
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding(get: { FirstStartPanel.kind(session.runner) != nil }, set: { _ in })) {
+            FirstStartPanel(session: session, showConsole: { owner.consoleChoice = .console }, forceStop: { owner.forceStop() })
+        }
     }
 }
