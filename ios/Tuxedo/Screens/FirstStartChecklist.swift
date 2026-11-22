@@ -4,6 +4,7 @@ import SwiftUI
 /// One row of a setup checklist: a state symbol, the title, and a second line.
 struct FirstStartRowView: View {
     let row: FirstStartRunner.Row
+    @ScaledMetric(relativeTo: .body) private var markerSize: CGFloat = 24
 
     private var stateWord: String {
         switch row.state {
@@ -17,7 +18,7 @@ struct FirstStartRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            marker.frame(width: 24, height: 24)
+            marker.frame(width: markerSize, height: markerSize)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title).font(.body)
                 if let line = row.line { Text(line).font(.footnote).foregroundStyle(.secondary) }
@@ -117,6 +118,7 @@ struct FirstStartPanel: View {
     var showConsole: () -> Void = {}
     var forceStop: () -> Void = {}
     @State private var askAccount: AccountEdit?
+    @Environment(\.dynamicTypeSize) private var type
 
     enum Kind: Equatable { case checklist, failure, restart }
 
@@ -153,7 +155,7 @@ struct FirstStartPanel: View {
                     FirstStartChecklist(runner: runner, stop: { session.stopSetup() }, showConsole: showConsole, forceStop: forceStop)
                 }
             }
-            .presentationDetents(kind == .restart ? [.height(300)] : kind == .failure ? [.large] : [.medium, .large])
+            .presentationDetents(kind == .restart ? [.height(type.isAccessibilitySize ? 560 : 300)] : kind == .failure || type.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationBackgroundInteraction(.disabled)
             .interactiveDismissDisabled()
         }
