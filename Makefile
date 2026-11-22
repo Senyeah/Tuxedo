@@ -837,7 +837,7 @@ test-machine-model: $(B)/test_machine_model
 .PHONY: test-machine-model
 
 # I7: the Linux catalogue, hashes, space and build checks, and the download bookkeeping.
-$(B)/test_linux_catalogue: ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/LinuxDownload.swift ios/Tuxedo/RangedDownload.swift tests/test_linux_catalogue.swift | $(B)
+$(B)/test_linux_catalogue: ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/LinuxDownload.swift ios/Tuxedo/RangedDownload.swift ios/Tuxedo/MachineModel.swift tests/test_linux_catalogue.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 # When the on-screen keyboard follows a Linux desktop (tux-keyboard): pure policy, no UIKit.
@@ -894,6 +894,14 @@ $(B)/test_install_queue: ios/Tuxedo/InstallQueue.swift ios/Tuxedo/MachineModel.s
 test-install-queue: $(B)/test_install_queue
 	$<
 .PHONY: test-install-queue
+
+# The download rules and LinuxTransfer against a local server that answers Range (python3, no network).
+$(B)/test_linux_transfer: ios/Tuxedo/LinuxTransfer.swift ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/LinuxDownload.swift ios/Tuxedo/RangedDownload.swift ios/Tuxedo/MachineModel.swift tests/test_linux_transfer.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-linux-transfer: $(B)/test_linux_transfer
+	$<
+.PHONY: test-linux-transfer
 
 # E13/T4: the engine gate.
 # Does not run ios/scripts/sim_build.sh (TuxSim): run it when ios/ changes.

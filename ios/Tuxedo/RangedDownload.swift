@@ -1,147 +1,108 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// Downloads `url` into the file `part`, appending: a download that stops for any reason (no network, Tuxedo
-/// closed or killed) goes on from where the file ends the next time, with an HTTP range request (#58).
-/// Apple's CDN answers ranges; a server that ignores one (200) starts the file again.
-final class RangedDownload: NSObject, URLSessionDataDelegate {
-    let url: URL
-    let part: URL
-    /// Names the server in error texts.
-    let source: String
-    /// Bytes in `part` and the whole file's size once known, on the delegate's queue.
-    private let progress: (Int64, Int64) -> Void
-    private var handle: FileHandle?
-    private var have: Int64 = 0
-    private var total: Int64 = 0
-    private var failure: Error?
-    private var continuation: CheckedContinuation<Void, Error>?
-    private var task: URLSessionDataTask?
-    private var session: URLSession?
-
-    init(url: URL, part: URL, source: String = "Apple's server", progress: @escaping (Int64, Int64) -> Void) {
-        self.url = url
-        self.part = part
-        self.source = source
-        self.progress = progress
-    }
-
+/// The rules for fetching a file in parts with HTTP range requests (#58): pure, so a Mac test can run them.
+/// A download that stops for any reason (no network, Tuxedo closed or killed) goes on from where its part file ends.
+/// LinuxTransfer asks for one part at a time (a background session cannot use data tasks, and a download task
+/// hands over its bytes only when it ends) and appends each part after checking the answer.
+enum RangedDownload {
     /// Bytes already in a part file, or 0.
     static func size(of part: URL) -> Int64 {
         ((try? FileManager.default.attributesOfItem(atPath: part.path)[.size]) as? NSNumber)?.int64Value ?? 0
     }
 
-    /// One attempt: fetches the rest of the file. Returns once `part` holds all of it; throws when this attempt
-    /// stops early (what it wrote stays, for the next one).
-    func run() async throws {
-        if !FileManager.default.fileExists(atPath: part.path) {
-            guard FileManager.default.createFile(atPath: part.path, contents: nil) else {
-                throw NSError(domain: "Tux", code: 4, userInfo: [NSLocalizedDescriptionKey: "Tuxedo couldn't create the download file."])
+    /// The bytes from `start` to `end`, both included.
+    struct Request: Equatable {
+        var start: Int64
+        var end: Int64
+
+        var header: String { "bytes=\(start)-\(end)" }
+        var length: Int64 { end - start + 1 }
+    }
+
+    /// nil when the file is whole.
+    static func nextRequest(have: Int64, total: Int64, segment: Int64) -> Request? {
+        guard total > 0, segment > 0, have >= 0, have < total else { return nil }
+        return Request(start: have, end: min(have + segment, total) - 1)
+    }
+
+    enum Verdict: Equatable {
+        /// The body is the part that was asked for (or a shorter one from its start): add it.
+        case append
+        /// The server ignored the range and sent the whole file: the part file starts again with it.
+        case replace
+        case refused(InstallFailure)
+    }
+
+    /// What to do with the answer to `request`. `total` is the size the catalogue lists.
+    static func judge(status: Int, contentRange: String?, bodyBytes: Int64, request: Request, total: Int64) -> Verdict {
+        switch status {
+        case 206:
+            // "bytes start-end/total"
+            guard let range = contentRange,
+                  let span = range.split(separator: " ").last?.split(separator: "/"), span.count == 2,
+                  let ends = span.first?.split(separator: "-"), ends.count == 2,
+                  let start = Int64(ends[0]), let end = Int64(ends[1]) else {
+                return .refused(InstallFailure(.serverStopped, detail: "The server sent no usable range."))
             }
-        }
-        have = Self.size(of: part)
-        var request = URLRequest(url: url)
-        if have > 0 { request.setValue("bytes=\(have)-", forHTTPHeaderField: "Range") }
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 120
-        cfg.timeoutIntervalForResource = 48 * 3600
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.urlCache = nil
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        let s = URLSession(configuration: cfg, delegate: self, delegateQueue: queue)
-        session = s
-        defer { s.finishTasksAndInvalidate() }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                queue.addOperation {
-                    self.continuation = c
-                    let t = s.dataTask(with: request)
-                    self.task = t
-                    t.resume()
-                }
+            guard start == request.start, end >= start, end <= request.end else {
+                return .refused(InstallFailure(.serverStopped, detail: "The server sent the wrong part of the file."))
             }
-        } onCancel: {
-            queue.addOperation { self.task?.cancel() }
+            if span[1] != "*", Int64(span[1]) != total {
+                return .refused(InstallFailure(.other, detail: "The file on the server is not the one the catalogue lists."))
+            }
+            guard bodyBytes == end - start + 1 else {
+                return .refused(InstallFailure(.serverStopped, detail: "The download ended early (\(bodyBytes) of \(end - start + 1) bytes)."))
+            }
+            return .append
+        case 200:
+            guard bodyBytes == total else {
+                return .refused(InstallFailure(.other, detail: "The file on the server is not the one the catalogue lists."))
+            }
+            return .replace
+        case 404, 410:
+            return .refused(InstallFailure(.notFound))
+        default:
+            return .refused(InstallFailure(.serverStopped, detail: "The server answered \(status)."))
         }
     }
 
-    /// Stops the attempt in progress (what was written stays).
-    func cancel() { task?.cancel() }
-
-    private func finish(_ error: Error?) {
-        try? handle?.synchronize()
-        try? handle?.close()
-        handle = nil
-        guard let c = continuation else { return }
-        continuation = nil
-        if let error { c.resume(throwing: error) } else { c.resume() }
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        let http = response as? HTTPURLResponse
-        let status = http?.statusCode ?? 0
+    /// Puts the bytes of `body` into `part` from offset `at` (the part is cut to `at` first, so a part is never added twice).
+    /// Returns the part's new size. A full disk is a lowStorage failure.
+    static func append(_ body: URL, to part: URL, at: Int64) throws -> Int64 {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: part.path), !fm.createFile(atPath: part.path, contents: nil) {
+            throw InstallFailure(.other, detail: "Tuxedo couldn't create the download file.")
+        }
         do {
-            switch status {
-            case 206: // the rest, from where the file ends: "bytes start-end/total"
-                let range = http?.value(forHTTPHeaderField: "Content-Range") ?? ""
-                let start = Int64(range.split(separator: " ").last?.split(separator: "-").first ?? "") ?? -1
-                total = Int64(range.split(separator: "/").last ?? "") ?? 0
-                guard start == have else {
-                    throw NSError(domain: "Tux", code: 5, userInfo: [NSLocalizedDescriptionKey: "\(source) sent the wrong part of the file."])
-                }
-            case 200: // the whole file: start again
-                total = response.expectedContentLength
-                have = 0
-            case 416: // nothing past where the file ends: it is complete (servers don't always say the size here)
-                let range = http?.value(forHTTPHeaderField: "Content-Range") ?? ""
-                total = Int64(range.split(separator: "/").last ?? "") ?? 0
-                if total > 0 && have > total, let h = try? FileHandle(forWritingTo: part) {
-                    try? h.truncate(atOffset: UInt64(total))
-                    try? h.close()
-                    have = total
-                }
-                if total == 0 { total = have }
-                completionHandler(.cancel)
-                progress(have, total)
-                finish(nil)
-                return
-            default:
-                throw NSError(domain: "Tux", code: 3, userInfo: [NSLocalizedDescriptionKey: "\(source) answered \(status)."])
-            }
-            let h = try FileHandle(forWritingTo: part)
-            try h.truncate(atOffset: UInt64(have))
-            try h.seekToEnd()
-            handle = h
-            progress(have, total)
-            completionHandler(.allow)
+            let out = try FileHandle(forWritingTo: part)
+            defer { try? out.close() }
+            try out.truncate(atOffset: UInt64(at))
+            try out.seek(toOffset: UInt64(at))
+            let input = try FileHandle(forReadingFrom: body)
+            defer { try? input.close() }
+            while let chunk = try input.read(upToCount: 4 << 20), !chunk.isEmpty { try out.write(contentsOf: chunk) }
+            try out.synchronize()
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteOutOfSpaceError {
+            throw InstallFailure(.lowStorage)
         } catch {
-            failure = error
-            completionHandler(.cancel)
+            throw InstallFailure(.other, detail: "The download file could not be written (\(error.localizedDescription)).")
         }
+        return size(of: part)
     }
+}
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let h = handle else { return }
-        do {
-            try h.write(contentsOf: data)
-            have += Int64(data.count)
-            progress(have, total)
-        } catch {
-            failure = error
-            dataTask.cancel()
+extension InstallFailure: LocalizedError {
+    var errorDescription: String? {
+        switch kind {
+        case .serverStopped: return detail ?? "The server stopped."
+        case .notFound: return "The system file is not on the server now."
+        case .damaged: return "The downloaded file is damaged."
+        case .lowStorage: return "There is not enough space."
+        case .needsNewerApp: return "This system needs a newer Tuxedo."
+        case .prepareFailed: return "Tuxedo could not prepare the disk."
+        case .wrongSize: return "The disk decoded to the wrong size."
+        case .other: return detail ?? "The install stopped."
         }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if continuation == nil { return } // already finished (416 with a complete file)
-        if let failure { finish(failure); return }
-        if let error { finish(error); return }
-        if total > 0 && have != total {
-            finish(NSError(domain: "Tux", code: 7, userInfo: [NSLocalizedDescriptionKey: "The download ended early (\(have) of \(total) bytes)."]))
-            return
-        }
-        finish(nil)
     }
 }
