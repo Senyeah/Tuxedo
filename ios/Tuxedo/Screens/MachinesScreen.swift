@@ -94,7 +94,7 @@ struct MachinesScreen: View {
             let state = state(entry)
             let display = c.display(entry.machine, state: state)
             let row = MachineRow(machine: entry.machine, display: display, allowPicture: c.pictureAllowed(entry.machine),
-                                 selected: selecting && c.selection == entry.id) {
+                                 selected: selecting && c.selection == entry.id, sidebar: selecting) {
                 c.perform($0, on: entry.machine)
             }
             Group {

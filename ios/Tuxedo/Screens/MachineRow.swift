@@ -27,6 +27,8 @@ struct MachineRow: View {
     var allowPicture = false
     /// The row is selected on the accent colour (iPad sidebar): symbol, text and control go white.
     var selected = false
+    /// The narrow iPad sidebar: the status line may use two lines.
+    var sidebar = false
     var perform: (ListRowState.Control) -> Void = { _ in }
     @Environment(\.dynamicTypeSize) private var type
 
@@ -64,7 +66,7 @@ struct MachineRow: View {
                 }
                 Text(display.text).font(.footnote)
                     .foregroundStyle(selected ? Color.white : (display.tone == .warn ? Color.primary : Color.secondary))
-                    .lineLimit(stacked ? nil : (display.longControl || display.twoLines ? 2 : 1))
+                    .lineLimit(stacked ? nil : (display.longControl || display.twoLines || sidebar ? 2 : 1))
                     .minimumScaleFactor(stacked ? 1 : 0.8)
             }
             if let progress = display.progress { ProgressView(value: progress).padding(.top, 2) }
