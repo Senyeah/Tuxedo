@@ -11,7 +11,8 @@ import SwiftUI
 ///                fail-server|fail-notfound|fail-damaged|fail-storage|fail-newer|fail-prepare
 ///   TUX_UI_NM_ALERT=cancel|cancel-unpack|cancel-shared                        the cancel alert over that page
 /// Drive commands (TUX_UI_DRIVE): assistant, nm-system ID, nm-name TEXT, nm-user TEXT, nm-password (a made-up one, never logged),
-/// nm-page setup|customize|back, nm-create, nm-close, installing NAME, keychain NAME, plan NAME.
+/// nm-page setup|customize|back, nm-create, nm-close, installing NAME, keychain NAME, plan NAME, mobiledata NAME on|off, mobilelog.
+/// TUX_UI_METERED=1 makes every network path metered (a Mac has none), so Wi-Fi only holds a download.
 @MainActor
 final class NewMachineDebug: ObservableObject {
     static let shared = NewMachineDebug()
@@ -142,6 +143,12 @@ final class NewMachineDebug: ObservableObject {
             guard let store else { TuxLog.log("ui-drive", "nm-create: no assistant is open"); break }
             if let id = await store.create() { created[store.model.machineName] = id; c.newMachineCreated(id) } else { TuxLog.log("ui-drive", "nm-create: refused") }
         case "nm-close": c.showInstall = false
+        case "mobiledata": // "mobiledata NAME on|off": the Installing switch
+            let w = arg.split(separator: " ").map(String.init)
+            if w.count == 2, let m = named(w[0]) { LinuxInstaller.shared.setMobileData(m.id, w[1] == "on") }
+        case "mobilelog": // how many installs may use mobile data now, in memory and saved
+            let saved = UserDefaults.standard.stringArray(forKey: LinuxInstaller.mobileDataKey)?.count ?? 0
+            TuxLog.log("ui-drive", "mobile data: \(LinuxInstaller.shared.queue.mobileOK.count) installs in the queue, \(saved) saved")
         case "installing": if let m = named(arg) { c.installing = m.id }
         case "keychain":
             if let id = named(arg)?.id ?? created[arg] {
