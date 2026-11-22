@@ -33,6 +33,8 @@ static double volume = -1;
 static int muted, volume_req, volume_req_muted;
 static double volume_req_level;
 
+static int temp_cdeg[HV_TEMPS] = {HV_TEMP_UNKNOWN, HV_TEMP_UNKNOWN, HV_TEMP_UNKNOWN};
+
 static char tz[HV_TZ_MAX];
 
 static uint64_t real_ms(void) {
@@ -111,6 +113,16 @@ void hv_status_set_volume(double v) {
     if (changed) atomic_fetch_add(&dev_gen, 1);
 }
 
+void hv_status_set_temperature(int which, int cdeg) {
+    if (which < 0 || which >= HV_TEMPS) return;
+    if (cdeg < -5000 || cdeg > 20000) cdeg = HV_TEMP_UNKNOWN; /* -50 to 200 C: past that is no reading */
+    pthread_mutex_lock(&mu);
+    int changed = temp_cdeg[which] != cdeg;
+    temp_cdeg[which] = cdeg;
+    pthread_mutex_unlock(&mu);
+    if (changed) atomic_fetch_add(&dev_gen, 1);
+}
+
 int hv_status_valid_timezone(const char *name) {
     size_t n = name ? strlen(name) : 0;
     if (n == 0 || n >= HV_TZ_MAX || name[0] == '/' || name[n - 1] == '/' || strstr(name, "//")) return 0;
@@ -163,6 +175,7 @@ static void view_locked(HvStatusView *v) {
     v->brightness = published;
     v->volume = volume;
     v->muted = muted;
+    memcpy(v->temp_cdeg, temp_cdeg, sizeof temp_cdeg);
     snprintf(v->tz, sizeof v->tz, "%s", tz);
     v->seq = seq;
 }
@@ -255,6 +268,7 @@ void hv_status_reset(uint64_t (*now_ms)(void)) {
     published_ms = previous_ms = due_ms = 0;
     pending = brightness_req = 0;
     volume = -1, muted = volume_req = 0;
+    for (int i = 0; i < HV_TEMPS; i++) temp_cdeg[i] = HV_TEMP_UNKNOWN;
     tz[0] = 0;
     pthread_cond_broadcast(&cond);
     pthread_mutex_unlock(&mu);

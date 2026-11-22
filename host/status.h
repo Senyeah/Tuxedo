@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+#include "devstatus.h"
+
 /* The device's battery, screen brightness, volume and time zone, for a Linux guest (LINUX-PLAN-13).
    Any thread sets them, before or while a machine runs. The board takes the battery and volume on
    CPU 0; the share server gives the brightness, time and time zone to the guest's tux-status.
@@ -17,12 +19,16 @@ typedef struct HvStatusView {
     double brightness;                /* what the guest is given, 0 to 1, or -1 */
     double volume;                    /* 0 to 1, or -1 */
     int muted;                        /* the guest's own mute */
+    int temp_cdeg[HV_TEMPS];          /* 0.01 C per HV_TEMP_*, or HV_TEMP_UNKNOWN */
     char tz[HV_TZ_MAX];               /* "" when not known */
     unsigned long seq;                /* goes up for the brightness, the time zone, a resume or a touch */
 } HvStatusView;
 
 /* state: HV_BATTERY_* (devices/devstatus.h), the same numbers as UIDeviceBatteryState. level 0-100 or -1. */
 void hv_status_set_battery(int level, int state);
+/* A real temperature in 0.01 C (HV_TEMP_*), or HV_TEMP_UNKNOWN. Never a made-up one. Before boot, the guest's
+   tree lists only the sensors known then. */
+void hv_status_set_temperature(int which, int cdeg);
 /* Coalesced: at most one change every 500 ms, and only a change of 1/255 or more. */
 void hv_status_set_brightness(double level);
 void hv_status_set_volume(double level);

@@ -54,6 +54,7 @@
 #define VIRT_GPIO_BATTERY 5 /* high: the battery is there */
 #define VIRT_I2C_BATTERY 0x0b
 #define VIRT_I2C_BACKLIGHT 0x2c
+#define VIRT_I2C_TEMP 0x4c
 
 typedef struct HvVirt {
     HvMachine *m;
@@ -66,6 +67,7 @@ typedef struct HvVirt {
     HvOcoresI2c *i2c;
     HvSbsBattery battery;
     HvLp8556 backlight;
+    HvTmp423 temps;
     HvPcie *pcie;
     HvVirtioBlk *blk;
     HvVirtioNet *net;
@@ -98,6 +100,9 @@ uint8_t *hv_virt_build_fdt(const HvVirt *b, const char *bootargs, uint64_t initr
 int hv_virt_place_fdt(HvVirt *b, const uint8_t *fdt, uint32_t size);
 /* Under the device lock, or before the guest runs. level -1 or HV_BATTERY_UNKNOWN: no battery. */
 void hv_virt_set_battery(HvVirt *b, int level, int state, int current_ma, int to_empty_min, int to_full_min);
+/* The phone's temperatures (HV_TEMP_*, 0.01 C or HV_TEMP_UNKNOWN). The first call before hv_virt_build_fdt decides
+   which sensors the tree lists. */
+void hv_virt_set_temperatures(HvVirt *b, const int cdeg[HV_TEMPS]);
 /* The backlight's level at boot (the tree's init-brt), 0 to 255. Before hv_virt_build_fdt. */
 void hv_virt_set_backlight(HvVirt *b, uint8_t level);
 /* The hvcodec DMA device, after every other device. Before the guest runs. 0, or -1. */

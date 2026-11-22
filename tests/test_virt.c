@@ -1507,6 +1507,93 @@ static void test_devstatus(void) {
     wr32(&m, VIRT_GPIO + 0x41c, 0xff);
 }
 
+/* The phone's temperatures: the battery's register and the TMP423, as the guest's drivers read them. */
+static int smbus_read_byte(uint8_t addr, uint8_t cmd) {
+    uint8_t v = 0;
+    I2cMsg msg[2] = {{addr, 0, &cmd, 1}, {addr, 1, &v, 1}};
+    return i2c_xfer(msg, 2) ? -1 : v;
+}
+
+/* tmp421_update_device's view of a channel: MSB at n, LSB at 0x10 + n, 8.8 fixed point, low 4 bits status. */
+static int tmp_milli(int ch) {
+    int raw = smbus_read_byte(VIRT_I2C_TEMP, (uint8_t)ch) << 8 | smbus_read_byte(VIRT_I2C_TEMP, (uint8_t)(0x10 + ch));
+    return (int)lround((int16_t)(raw & 0xfff0) * 1000.0 / 256);
+}
+
+static void test_temperatures(void) {
+    int none[HV_TEMPS] = {HV_TEMP_UNKNOWN, HV_TEMP_UNKNOWN, HV_TEMP_UNKNOWN};
+    hv_virt_set_battery(&b, 80, HV_BATTERY_UNPLUGGED, 0, -1, -1);
+    hv_virt_set_temperatures(&b, none);
+    check("temp: battery temperature NACKs while unknown", (uint64_t)smbus_read_word(VIRT_I2C_BATTERY, 0x08), (uint64_t)-1);
+    check("temp: other battery registers still answer", smbus_read_word(VIRT_I2C_BATTERY, 0x0d), 80);
+    check("temp: unknown channel is OPEN, not a number", smbus_read_byte(VIRT_I2C_TEMP, 0x10) == 0x01 && smbus_read_byte(VIRT_I2C_TEMP, 0x00) == 0x80, 1);
+    check("temp: manufacturer id", smbus_read_byte(VIRT_I2C_TEMP, 0xfe), 0x55);
+    check("temp: device id", smbus_read_byte(VIRT_I2C_TEMP, 0xff), 0x23);
+
+    int have[HV_TEMPS] = {3125, 4237, HV_TEMP_UNKNOWN};
+    hv_virt_set_temperatures(&b, have);
+    check("temp: battery 31.25 C in 0.1 K", smbus_read_word(VIRT_I2C_BATTERY, 0x08), 3044); /* 304.40 K, rounded to 0.1 */
+    check("temp: local sensor 31.25 C", tmp_milli(0), 31250);
+    check("temp: remote 1 is 42.37 C", tmp_milli(1), 42313); /* 8.8 fixed point: steps of 1/256 */
+    check("temp: remote 2 stays OPEN", smbus_read_byte(VIRT_I2C_TEMP, 0x12) & 1, 1);
+    int cold[HV_TEMPS] = {-550, HV_TEMP_UNKNOWN, HV_TEMP_UNKNOWN};
+    hv_virt_set_temperatures(&b, cold);
+    check("temp: negative -5.5 C", tmp_milli(0), -5500);
+    check("temp: -5.5 C in 0.1 K", smbus_read_word(VIRT_I2C_BATTERY, 0x08), 2677);
+
+    /* tmp421_init_client: rate, config 1 (read, write), config 2 */
+    uint8_t w[2] = {0x0b, 0x05};
+    I2cMsg rate = {VIRT_I2C_TEMP, 0, w, 2};
+    check("temp: conversion rate write", (uint64_t)i2c_xfer(&rate, 1), 0);
+    check("temp: conversion rate reads back", smbus_read_byte(VIRT_I2C_TEMP, 0x0b), 5);
+    w[0] = 0x0a, w[1] = 0x78;
+    check("temp: channel enable write", (uint64_t)i2c_xfer(&rate, 1), 0);
+    check("temp: channel enable reads back", smbus_read_byte(VIRT_I2C_TEMP, 0x0a), 0x78);
+    uint8_t t0[2] = {0x00, 0x55};
+    I2cMsg ro = {VIRT_I2C_TEMP, 0, t0, 2};
+    i2c_xfer(&ro, 1);
+    check("temp: a write to a reading is ignored", tmp_milli(0), -5500);
+    hv_virt_set_temperatures(&b, none);
+    check("i2c: IF and the line agree after the temperature reads", i2c_bad_irq, 0);
+}
+
+/* The tree lists a sensor and its labels only for the temperatures known at boot. */
+static void test_temperature_tree(void) {
+    if (!have_dtc()) {
+        printf("skipped: no dtc, temperature tree\n");
+        return;
+    }
+    static HvMachine mm;
+    static HvCpu cc[1];
+    static HvVirt vb;
+    if (hv_machine_init(&mm, 1 << 20) != 0 || hv_virt_create(&vb, &mm, cc, 1, 64ull << 20, NULL, NULL, 0) != 0) {
+        check("board for the temperature tree", 1, 0);
+        return;
+    }
+    uint32_t size = 0;
+    uint8_t *blob = hv_virt_build_fdt(&vb, NULL, 0, 0, &size);
+    char *dts = blob ? decode(blob, size) : NULL;
+    free(blob);
+    check("tree: no sensor without a temperature", dts && strstr(dts, "tmp423") == NULL && strstr(dts, "temperature-sensor") == NULL, 1);
+    free(dts);
+    int have[HV_TEMPS] = {3100, 4000, HV_TEMP_UNKNOWN};
+    hv_virt_set_temperatures(&vb, have);
+    blob = hv_virt_build_fdt(&vb, NULL, 0, 0, &size);
+    dts = blob ? decode(blob, size) : NULL;
+    free(blob);
+    check("tree: sensor node at 0x4c", dts && strstr(dts, "temperature-sensor@4c {") != NULL, 1);
+    check("tree: ti,tmp423", dts && strstr(dts, "compatible = \"ti,tmp423\";") != NULL, 1);
+    check("tree: battery label", dts && strstr(dts, "label = \"iPhone battery\";") != NULL, 1);
+    check("tree: SoC label", dts && strstr(dts, "label = \"iPhone SoC\";") != NULL, 1);
+    check("tree: skin label", dts && strstr(dts, "label = \"iPhone skin\";") != NULL, 1);
+    check("tree: four channels", dts && count(dts, "channel@") == 4, 1);
+    check("tree: channels with no value and the fourth are disabled", dts && count(dts, "status = \"disabled\";") == 2, 1);
+    check("tree: no dtc warnings", dts && strstr(dts, "Warning") == NULL && strstr(dts, "ERROR") == NULL, 1);
+    free(dts);
+    hv_virt_destroy(&vb);
+    hv_machine_free(&mm);
+}
+
 /* virtio-snd's control elements on the virt board, as sound/virtio/virtio_kctl.c uses them. */
 #define SND_SLOT 8
 #define SND_REQ (VD_BUF + 0x4000)
@@ -3915,6 +4002,8 @@ int main(void) {
     test_primecell();
     test_rng();
     test_devstatus();
+    test_temperatures();
+    test_temperature_tree();
     test_snd_controls();
     test_touch();
     test_blk(disk_path);

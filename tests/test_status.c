@@ -148,6 +148,31 @@ static void test_battery(void) {
     check("battery: a bad state is unknown", get().battery_level, -1);
 }
 
+static void test_temperature(void) {
+    hv_status_reset(fake_clock);
+    HvStatusView s = get();
+    check("temp: unknown at first", s.temp_cdeg[HV_TEMP_BATTERY] == HV_TEMP_UNKNOWN && s.temp_cdeg[HV_TEMP_SOC] == HV_TEMP_UNKNOWN, 1);
+    unsigned gen = 0;
+    hv_status_devices_changed(&gen);
+    hv_status_set_temperature(HV_TEMP_BATTERY, 3150);
+    check("temp: a value", get().temp_cdeg[HV_TEMP_BATTERY], 3150);
+    check("temp: a new value wakes the board", hv_status_devices_changed(&gen), 1);
+    hv_status_set_temperature(HV_TEMP_BATTERY, 3150);
+    check("temp: the same value does not", hv_status_devices_changed(&gen), 0);
+    hv_status_set_temperature(HV_TEMP_SKIN, 99999);
+    check("temp: past 200 C is no reading", get().temp_cdeg[HV_TEMP_SKIN], HV_TEMP_UNKNOWN);
+    hv_status_set_temperature(HV_TEMP_SOC, -6000);
+    check("temp: below -50 C is no reading", get().temp_cdeg[HV_TEMP_SOC], HV_TEMP_UNKNOWN);
+    hv_status_set_temperature(7, 2000);
+    hv_status_set_temperature(-1, 2000);
+    check("temp: a bad sensor number changes nothing", get().temp_cdeg[HV_TEMP_BATTERY], 3150);
+    hv_status_set_temperature(HV_TEMP_BATTERY, HV_TEMP_UNKNOWN);
+    check("temp: lost again", get().temp_cdeg[HV_TEMP_BATTERY], HV_TEMP_UNKNOWN);
+    hv_status_set_temperature(HV_TEMP_SOC, 4500);
+    hv_status_reset(fake_clock);
+    check("temp: reset forgets", get().temp_cdeg[HV_TEMP_SOC], HV_TEMP_UNKNOWN);
+}
+
 static void test_timezone(void) {
     hv_status_reset(fake_clock);
     check("tz: a zone", hv_status_set_timezone("Pacific/Auckland"), 0);
@@ -340,6 +365,7 @@ int main(void) {
     test_brightness();
     test_volume();
     test_battery();
+    test_temperature();
     test_timezone();
     test_wait();
     test_endpoint();

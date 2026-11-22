@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "devstatus.h"
 
+#include <math.h>
 #include <string.h>
 
 /* SBS commands and bits from the Smart Battery Data Specification 1.1, as drivers/power/supply/sbs-battery.c reads them. */
@@ -18,7 +19,7 @@ static int capacity(const HvSbsBattery *b) {
 uint16_t hv_sbs_battery_word(const HvSbsBattery *b, uint8_t cmd) {
     switch (cmd) {
     case 0x03: return b->mode;
-    case 0x08: return 2982; /* 25.0 °C in 0.1 K */
+    case 0x08: return (uint16_t)((b->temp_cdeg + 27315 + 5) / 10); /* 0.1 K; read only when known */
     case 0x09: return HV_SBS_MV;
     case 0x0a: case 0x0b: return (uint16_t)(int16_t)b->current_ma;
     case 0x0d: case 0x0e: return (uint16_t)b->level;
@@ -40,6 +41,7 @@ uint16_t hv_sbs_battery_word(const HvSbsBattery *b, uint8_t cmd) {
 static int sbs_start(void *opaque, int read) {
     HvSbsBattery *b = opaque;
     if (b->state == HV_BATTERY_UNKNOWN || b->level < 0) return -1;
+    if (read && b->cmd == 0x08 && b->temp_cdeg == HV_TEMP_UNKNOWN) return -1;
     if (!read) {
         b->got_cmd = b->ndata = 0;
         return 0;
@@ -82,6 +84,7 @@ void hv_sbs_battery_init(HvSbsBattery *b, uint8_t addr) {
     memset(b, 0, sizeof *b);
     b->t = (HvI2cTarget){.addr = addr, .opaque = b, .start = sbs_start, .write = sbs_write, .read = sbs_read, .stop = sbs_stop};
     b->level = -1;
+    b->temp_cdeg = HV_TEMP_UNKNOWN;
     b->to_empty_min = b->to_full_min = HV_SBS_NO_TIME;
 }
 
@@ -94,6 +97,55 @@ void hv_sbs_battery_set(HvSbsBattery *b, int level, int state, int current_ma, i
     b->current_ma = current_ma < -32768 ? -32768 : current_ma > 32767 ? 32767 : current_ma;
     b->to_empty_min = to_empty_min < 0 || to_empty_min > HV_SBS_NO_TIME ? HV_SBS_NO_TIME : to_empty_min;
     b->to_full_min = to_full_min < 0 || to_full_min > HV_SBS_NO_TIME ? HV_SBS_NO_TIME : to_full_min;
+}
+
+void hv_sbs_battery_set_temp(HvSbsBattery *b, int cdeg) {
+    /* the SBS word is unsigned 0.1 K */
+    b->temp_cdeg = cdeg < -27315 || cdeg > 38000 ? HV_TEMP_UNKNOWN : cdeg;
+}
+
+static int tmp_start(void *opaque, int read) {
+    HvTmp423 *c = opaque;
+    if (!read) c->got_ptr = 0;
+    return 0;
+}
+
+static int tmp_write(void *opaque, uint8_t byte) {
+    HvTmp423 *c = opaque;
+    if (!c->got_ptr) {
+        c->ptr = byte, c->got_ptr = 1;
+        return 0;
+    }
+    uint8_t at = c->ptr++;
+    if ((at >= 0x09 && at <= 0x0b) || (at >= 0x21 && at <= 0x23)) c->reg[at] = byte; /* config, rate, n-factor */
+    return 0;
+}
+
+uint16_t hv_tmp423_raw(const HvTmp423 *c, int ch) {
+    if (ch < 0 || ch >= HV_TMP423_CHANNELS || c->cdeg[ch] == HV_TEMP_UNKNOWN) return 0x8001;
+    long v = lround(c->cdeg[ch] * 256.0 / 100.0);
+    v = v < -128 * 256 ? -128 * 256 : v > 127 * 256 ? 127 * 256 : v;
+    return (uint16_t)((uint16_t)(int16_t)v & 0xfff0); /* the low 4 bits are status */
+}
+
+static uint8_t tmp_read(void *opaque) {
+    HvTmp423 *c = opaque;
+    uint8_t at = c->ptr++;
+    if (at <= 0x03) return (uint8_t)(hv_tmp423_raw(c, at) >> 8);
+    if (at >= 0x10 && at <= 0x13) return (uint8_t)hv_tmp423_raw(c, at - 0x10);
+    if (at == 0xfe) return 0x55; /* TI */
+    if (at == 0xff) return 0x23; /* TMP423 */
+    return c->reg[at];
+}
+
+void hv_tmp423_init(HvTmp423 *c, uint8_t addr) {
+    memset(c, 0, sizeof *c);
+    c->t = (HvI2cTarget){.addr = addr, .opaque = c, .start = tmp_start, .write = tmp_write, .read = tmp_read};
+    for (int i = 0; i < HV_TMP423_CHANNELS; i++) c->cdeg[i] = HV_TEMP_UNKNOWN;
+}
+
+void hv_tmp423_set(HvTmp423 *c, int ch, int cdeg) {
+    if (ch >= 0 && ch < HV_TMP423_CHANNELS) c->cdeg[ch] = cdeg;
 }
 
 static int lp_start(void *opaque, int read) {

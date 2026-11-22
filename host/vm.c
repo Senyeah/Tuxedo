@@ -191,6 +191,7 @@ static void status_apply(void) {
     HvStatusView v;
     hv_status_get(&v);
     hv_virt_set_battery(&virt, v.battery_level, v.battery_state, v.current_ma, v.to_empty_min, v.to_full_min);
+    hv_virt_set_temperatures(&virt, v.temp_cdeg);
     if (v.volume >= 0) hv_virtio_snd_set_volume(virt.snd, (int)lround(v.volume * 100));
 }
 
@@ -974,6 +975,11 @@ void hv_vm_set_battery(int level, int state) {
 }
 
 void hv_vm_set_brightness(double level) { hv_status_set_brightness(level); }
+
+void hv_vm_set_temperature(int which, int cdeg) {
+    hv_status_set_temperature(which, cdeg);
+    status_wake();
+}
 
 void hv_vm_set_volume(double level) {
     hv_status_set_volume(level);
