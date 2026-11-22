@@ -8,6 +8,7 @@ struct NewMachineInstalling: View {
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var c = MachinesController.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
     @State private var mobileData = !LinuxInstaller.wifiOnly
     @State private var confirmCancel = false
 
@@ -51,7 +52,7 @@ struct NewMachineInstalling: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(type.isAccessibilitySize ? [.large] : [.medium, .large])
     }
 }
 
