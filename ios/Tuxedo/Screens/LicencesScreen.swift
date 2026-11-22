@@ -48,6 +48,7 @@ struct LicencesScreen: View {
                 if LegalFiles.all.isEmpty { Text("This build has no licence files.") }
             }
         }
+        .readableWidth()
         .navigationTitle("Open Source Licences")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: LegalFiles.File.self) { LicenceFileScreen(file: $0) }
@@ -120,6 +121,7 @@ struct SourceCodeScreen: View {
                 Text("The written offer covers the Tuxedo Additions media.")
             }
         }
+        .readableWidth()
         .navigationTitle("Get the Source Code")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: LegalFiles.File.self) { LicenceFileScreen(file: $0) }

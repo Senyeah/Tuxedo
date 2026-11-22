@@ -56,7 +56,7 @@ import SwiftUI
     }
 
     static func model(_ report: StorageReport) -> StorageModel {
-        let m = StorageModel(loader: { report }, remover: { items in (items.reduce(0) { $0 + $1.bytes }, []) })
+        let m = StorageModel(loader: { report }, remover: { items, _ in (items.reduce(0) { $0 + $1.bytes }, []) })
         m.load()
         return m
     }
@@ -75,6 +75,12 @@ import SwiftUI
 #Preview("Storage, scanning") { NavigationStack { StorageScreen(model: StorageFixtures.scanning) } }
 #Preview("Storage, normal") { NavigationStack { StorageScreen(model: StorageFixtures.model(StorageFixtures.normal)) } }
 #Preview("Storage, low") { NavigationStack { StorageScreen(model: StorageFixtures.model(StorageFixtures.low)) } }
+#Preview("Storage, unreadable") {
+    var r = StorageFixtures.normal
+    r.unreadable = true
+    return NavigationStack { StorageScreen(model: StorageFixtures.model(r)) }
+}
+#Preview("Settings, as a page") { SettingsScreen(presentation: .page) }
 #Preview("Storage, empty") { NavigationStack { StorageScreen(model: StorageFixtures.model(StorageReport())) } }
 #Preview("Storage, kept machines") {
     var r = StorageFixtures.normal

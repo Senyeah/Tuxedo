@@ -23,6 +23,7 @@ struct StorageScreen: View {
         Content(model: model, openMachine: openMachine, freeing: $freeing, pending: $pending, notice: $notice)
             .navigationTitle("Storage")
             .navigationBarTitleDisplayMode(.inline)
+            .readableWidth()
     }
 
     private struct Content: View {
@@ -42,7 +43,8 @@ struct StorageScreen: View {
                                 ProgressView()
                                 Text("Counting…")
                             }
-                            .accessibilityElement(children: .combine)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Counting storage")
                         }
                     }
                 case .loaded(let report):
@@ -58,7 +60,7 @@ struct StorageScreen: View {
                 if let plan = model.plan, !plan.isEmpty {
                     ToolbarItem(placement: .bottomBar) {
                         Button("Free Up Space…") { freeing = true }
-                            .prominentGlass()
+                            .plainGlass()
                     }
                 }
             }
@@ -85,8 +87,7 @@ struct StorageScreen: View {
                 if report.unreadable {
                     Section {
                         Label("Could not count some files.", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Button("Try Again") { model.load() }
+                            Button("Try Again") { model.load() }
                     }
                 }
                 if !report.machines.isEmpty {
@@ -103,22 +104,22 @@ struct StorageScreen: View {
                                 .swipeActions { deleteAction("kept:" + k.id) }
                         }
                     } header: { Text("Kept Machines").textCase(nil) }
-                    footer: { Text("These folders are in Files and not in device backups.") }
+                    footer: { Text("Delete them from Free Up Space.") }
                 }
                 if !report.saved.isEmpty {
                     Section {
                         ForEach(report.saved) { s in
-                            row(name: s.name, detail: sizeText(s.bytes) + (s.inUse ? ", in use" : ""))
+                            row(name: s.name, detail: SizeText.string(s.bytes) + (s.inUse ? ", in use" : ""))
                                 .swipeActions { if !s.inUse { deleteAction("saved:" + s.id) } }
                         }
                     } header: { Text("Saved System Files").textCase(nil) }
-                    footer: { Text("A saved system file saves a download for the next machine. Delete one to free space.") }
+                    footer: { Text("Kept so the next machine needs no download.") }
                 }
                 if !report.unfinished.isEmpty {
                     Section {
                         ForEach(report.unfinished) { u in
                             HStack {
-                                row(name: u.name, detail: sizeText(u.bytes) + ", stopped")
+                                row(name: u.name, detail: SizeText.string(u.bytes) + ", stopped")
                                 if let image = u.image {
                                     Button("Resume") { LinuxInstaller.shared.download(image) }
                                         .buttonStyle(.bordered)
@@ -135,7 +136,7 @@ struct StorageScreen: View {
                                 .swipeActions { deleteAction("export:" + e.id) }
                         }
                     } header: { Text("Exports").textCase(nil) }
-                    footer: { Text("An export is a machine's only copy after you remove it.") }
+                    footer: { Text("Delete them from Free Up Space.") }
                 }
             }
         }
@@ -143,21 +144,27 @@ struct StorageScreen: View {
         private func summary(_ r: StorageReport) -> some View {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Tuxedo uses \(ByteText.string(r.total)).")
+                    Text(r.unreadable ? "Storage use is unknown." : "Tuxedo uses \(SizeText.string(r.total)).")
                         .font(.headline)
                     if r.isLow {
-                        Label("This \(Device.name) has \(ByteText.string(r.freeBytes)) free.", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
+                        WarningLabel("This \(Device.name) has \(SizeText.string(r.freeBytes)) free.")
                     } else if r.freeBytes > 0 {
-                        Text("This \(Device.name) has \(ByteText.string(r.freeBytes)) free.")
+                        Text("This \(Device.name) has \(SizeText.string(r.freeBytes)) free.")
                             .foregroundStyle(.secondary)
+                    }
+                    if let f = model.freeing {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Deleting \(f.done) of \(f.total)")
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                     StorageBar(segments: r.segments)
                 }
                 .padding(.vertical, 4)
                 ForEach(r.segments, id: \.segment) { s in
                     LabeledContent {
-                        Text(sizeText(s.bytes))
+                        Text(SizeText.string(s.bytes))
                     } label: {
                         Label {
                             Text(s.segment.title)
@@ -170,7 +177,7 @@ struct StorageScreen: View {
         }
 
         private func machineRow(_ m: StorageReport.Machine) -> some View {
-            let detail = m.installing ? "Installing" : sizeText(m.bytes)
+            let detail = m.installing ? "Installing" : SizeText.string(m.bytes)
             return Group {
                 if let openMachine {
                     Button { openMachine(m.id) } label: { LabeledContent(m.name, value: detail) }
@@ -203,33 +210,45 @@ struct StorageScreen: View {
         }
 
         private func run(_ items: [FreeUpPlan.Item]) {
-            let result = model.freeUp(items)
-            if !result.skipped.isEmpty {
-                let names = items.filter { result.skipped.contains($0.id) }.map { "“\($0.name)”" }.joined(separator: ", ")
-                notice = "\(names) is in use now."
+            Task {
+                let result = await model.freeUp(items)
+                if !result.skipped.isEmpty {
+                    let names = items.filter { result.skipped.contains($0.id) }.map { "“\($0.name)”" }.joined(separator: ", ")
+                    notice = "\(names) is in use now."
+                }
             }
         }
     }
 }
 
-/// The report as one bar. Content, so it has no glass; the legend under it names every segment.
+/// The report as one bar. Content, so it has no glass; the legend under it names and sizes every segment.
 struct StorageBar: View {
     var segments: [(segment: StorageReport.Segment, bytes: Int64)]
 
+    /// Widths that always add up to the available width: each segment gets a minimum, the rest is shared by size.
+    static func widths(_ bytes: [Int64], available: CGFloat, spacing: CGFloat = 2, minimum: CGFloat = 4) -> [CGFloat] {
+        let n = CGFloat(bytes.count)
+        guard n > 0 else { return [] }
+        let room = max(0, available - spacing * (n - 1))
+        let spare = max(0, room - minimum * n)
+        let total = CGFloat(max(bytes.reduce(0, +), 1))
+        let min = Swift.min(minimum, room / n)
+        return bytes.map { min + spare * CGFloat($0) / total }
+    }
+
     var body: some View {
-        let total = max(segments.reduce(0) { $0 + $1.bytes }, 1)
         GeometryReader { geo in
+            let w = Self.widths(segments.map(\.bytes), available: geo.size.width)
             HStack(spacing: 2) {
-                ForEach(segments, id: \.segment) { s in
-                    Rectangle()
-                        .fill(s.segment.color)
-                        .frame(width: max(4, geo.size.width * CGFloat(s.bytes) / CGFloat(total)))
+                ForEach(Array(segments.enumerated()), id: \.offset) { i, s in
+                    Rectangle().fill(s.segment.color).frame(width: w[i])
                 }
             }
             .clipShape(Capsule())
         }
         .frame(height: 12)
-        .accessibilityElement()
-        .accessibilityLabel("Storage use. " + segments.map { "\($0.segment.title) \(ByteText.string($0.bytes))." }.joined(separator: " "))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Storage use")
+        .accessibilityValue(segments.map { "\($0.segment.title) \(SizeText.string($0.bytes))" }.joined(separator: ", "))
     }
 }

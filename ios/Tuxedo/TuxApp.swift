@@ -60,7 +60,7 @@ struct RootView: View {
                 InstallView(start: { machine in tab = .machines; running = machine })
                     .tabItem { Label("Install", systemImage: "arrow.down.circle") }
                     .tag(Tab.install)
-                SettingsScreen()
+                SettingsScreen(presentation: .page)
                     .tabItem { Label("Settings", systemImage: "gearshape") }
                     .tag(Tab.settings)
             }
@@ -72,7 +72,7 @@ struct RootView: View {
             }
         }
         .background(WindowStyle(style: running != nil ? .dark : appearance.style))
-        .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        .walkthroughSheet() // Settings shows it instead while it is up as a sheet
         .onChange(of: scenePhase, initial: true) { _, phase in session.scenePhaseChanged(phase) } // the owner needs it while no screen shows the session
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: SessionOwner.debugLeave)) { _ in running = nil } // the owner keeps the machine

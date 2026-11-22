@@ -7,12 +7,16 @@ final class StorageModel: ObservableObject {
     enum State { case scanning, loaded(StorageReport) }
 
     @Published private(set) var state: State = .scanning
+    /// Items done and total while a free-up runs.
+    @Published private(set) var freeing: (done: Int, total: Int)?
     private let loader: @MainActor () async -> StorageReport
-    private let remover: @MainActor ([FreeUpPlan.Item]) -> (freed: Int64, skipped: [String])
-    private var loading = false
+    private let remover: @MainActor ([FreeUpPlan.Item], @escaping (Int) -> Void) async -> (freed: Int64, skipped: [String])
+    private var gate = ReloadGate()
 
     init(loader: @escaping @MainActor () async -> StorageReport = { await StorageModel.live() },
-         remover: @escaping @MainActor ([FreeUpPlan.Item]) -> (freed: Int64, skipped: [String]) = { StorageScan.freeUp($0) }) {
+         remover: @escaping @MainActor ([FreeUpPlan.Item], @escaping (Int) -> Void) async -> (freed: Int64, skipped: [String]) = { items, progress in
+             await StorageScan.freeUpOffMain(items, progress: progress)
+         }) {
         self.loader = loader
         self.remover = remover
     }
@@ -35,20 +39,21 @@ final class StorageModel: ObservableObject {
         return report
     }
 
-    /// Keeps the old figures on screen while it counts again.
+    /// Keeps the old figures on screen while it counts again. A request during a scan runs once more after it.
     func load() {
-        guard !loading else { return }
-        loading = true
+        guard gate.request() else { return }
         Task {
-            let r = await loader()
-            state = .loaded(r)
-            loading = false
+            repeat {
+                state = .loaded(await loader())
+            } while gate.finished()
         }
     }
 
-    /// Deletes through `StorageScan.freeUp`, which checks again that each item is not in use.
-    func freeUp(_ items: [FreeUpPlan.Item]) -> (freed: Int64, skipped: [String]) {
-        let result = remover(items)
+    /// Deletes through `StorageScan`, which checks again before each item that it is not in use; then counts again.
+    func freeUp(_ items: [FreeUpPlan.Item]) async -> (freed: Int64, skipped: [String]) {
+        freeing = (0, items.count)
+        let result = await remover(items) { [weak self] done in self?.freeing = (done, items.count) }
+        freeing = nil
         load()
         return result
     }
@@ -92,19 +97,7 @@ extension FreeUpPlan.Group {
 extension FreeUpPlan.Item {
     /// "352 MB, 21/11/2026", or the size alone with no date.
     var detail: String {
-        [sizeText(bytes), date?.formatted(date: .numeric, time: .omitted)].compactMap { $0 }.joined(separator: ", ")
-    }
-}
-
-/// A size for a row. Real figures only: a file under 1 MB reads "Under 1 MB", never a rounded zero.
-func sizeText(_ bytes: Int64) -> String {
-    bytes > 0 && bytes < 1_000_000 ? "Under 1 MB" : ByteText.string(bytes)
-}
-
-extension View {
-    /// The one prominent control: glass on iOS 26 and later, the system prominent style before.
-    @ViewBuilder func prominentGlass() -> some View {
-        if #available(iOS 26.0, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
+        [SizeText.string(bytes), date?.formatted(date: .numeric, time: .omitted)].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -113,4 +106,49 @@ struct PendingDelete: Identifiable {
     let id = UUID()
     var items: [FreeUpPlan.Item]
     var confirmation: FreeUpPlan.Confirmation
+}
+
+extension View {
+    /// The one prominent control: glass on iOS 26 and later, the system prominent style before.
+    @ViewBuilder func prominentGlass() -> some View {
+        if #available(iOS 26.0, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
+    }
+
+    /// A control that is not the prominent one (it opens a delete flow, or it is disabled): plain glass.
+    @ViewBuilder func plainGlass() -> some View {
+        if #available(iOS 26.0, *) { buttonStyle(.glass) } else { buttonStyle(.bordered) }
+    }
+
+    /// In regular width the content keeps a readable column, centred, on the grouped background.
+    func readableWidth() -> some View { modifier(ReadableWidth()) }
+}
+
+private struct ReadableWidth: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    func body(content: Content) -> some View {
+        if sizeClass == .regular {
+            content
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+                .background(Color(.systemGroupedBackground))
+        } else {
+            content
+        }
+    }
+}
+
+/// A warning line: the icon is amber, the text keeps the primary colour (amber text is too faint on white).
+struct WarningLabel: View {
+    var text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Label {
+            Text(text).foregroundStyle(.primary)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+    }
 }

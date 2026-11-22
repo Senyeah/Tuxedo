@@ -956,7 +956,7 @@ test-settings-reset: $(B)/test_settings_reset
 .PHONY: test-settings-reset
 
 # The storage report and the free-up plan over a fake file tree; the disk walk over a temporary folder with a sparse file.
-$(B)/test_storage_report: ios/Tuxedo/StorageReport.swift ios/Tuxedo/FreeUpPlan.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/LinuxDownload.swift ios/Tuxedo/RangedDownload.swift ios/Tuxedo/MachineModel.swift tests/test_storage_report.swift | $(B)
+$(B)/test_storage_report: ios/Tuxedo/StorageReport.swift ios/Tuxedo/FreeUpPlan.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/LinuxDownload.swift ios/Tuxedo/RangedDownload.swift ios/Tuxedo/MachineModel.swift ios/Tuxedo/Screens/StorageLogic.swift tests/test_storage_report.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-storage-report: $(B)/test_storage_report

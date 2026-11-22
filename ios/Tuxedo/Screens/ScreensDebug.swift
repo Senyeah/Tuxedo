@@ -65,7 +65,7 @@ enum ScreensDebug {
                 NavigationSplitView {
                     List { Text("Machines"); Text("Storage"); Text("Settings") }.navigationTitle("Tuxedo")
                 } detail: {
-                    SettingsScreen()
+                    SettingsScreen(presentation: .page)
                 }
             } else {
                 Color.clear.sheet(isPresented: $show) { SettingsScreen() }
@@ -129,7 +129,7 @@ enum ScreensDebug {
                 say("plan: " + plan.items.map(\.id).joined(separator: ", ") + "; initial selection: \(plan.initialSelection)")
                 let pick: Set<String> = ["unfinished:debian-desktop-20261115.hvsparse.lzfse", "kept:Work Debian"]
                 say("confirmation: \(String(describing: plan.confirmation(pick)))")
-                let result = model.freeUp(plan.chosen(pick))
+                let result = await model.freeUp(plan.chosen(pick))
                 say("freed \(result.freed) bytes, skipped \(result.skipped)")
                 say("after:\n" + tree(roots).joined(separator: "\n"))
             }
