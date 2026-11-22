@@ -99,7 +99,7 @@ enum MachinesDebug {
         guard let script = env["TUX_UI_DRIVE"] else { return }
         Task { @MainActor in
             let machines = Machines.shared, owner = SessionOwner.shared
-            @MainActor func named(_ n: String) -> VirtualMachine? { (machines.all).first { $0.name == n } }
+            @MainActor func named(_ n: String) -> VirtualMachine? { (machines.all + machines.installing + machines.missingDisk).first { $0.name == n } }
             for raw in script.split(separator: ";") {
                 let line = raw.trimmingCharacters(in: .whitespaces)
                 let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
@@ -109,7 +109,35 @@ enum MachinesDebug {
                 case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(arg) ?? 1) * 1e9))
                 case "start": if let m = named(arg) { c.start(m) }
                 case "leave": owner.debugLeaveAndReturn(away: 600)
+                case "waitphase": // "waitphase running 240": until the session phase is running, logging how long it took
+                    let p = arg.split(separator: " ").map(String.init)
+                    let limit = Double(p.last ?? "120") ?? 120
+                    let began = Date()
+                    while Date().timeIntervalSince(began) < limit, "\(owner.phase)" != p.first { try? await Task.sleep(nanoseconds: 250_000_000) }
+                    TuxLog.log("ui-drive", "phase \(owner.phase) after \(Int(Date().timeIntervalSince(began))) s")
+                case "waitrow": // "waitrow NAME running 240": until the row of NAME reads that state
+                    let p = arg.split(separator: " ").map(String.init)
+                    let limit = Double(p.last ?? "120") ?? 120
+                    let began = Date()
+                    while Date().timeIntervalSince(began) < limit, !(named(p[0]).map { "\(c.state(of: $0))".hasPrefix(p[1]) } ?? false) { try? await Task.sleep(nanoseconds: 250_000_000) }
+                    TuxLog.log("ui-drive", "row \(p[0]) is \(named(p[0]).map { "\(c.state(of: $0))" } ?? "gone") after \(Int(Date().timeIntervalSince(began))) s")
+                case "select": c.selection = named(arg)?.id
+                case "cancelinstall": // the circle x, then Keep Downloaded File in its alert
+                    if let m = (machines.installing + machines.all).first(where: { $0.name == arg }) { c.present(.cancelInstall(m.id)); try? await Task.sleep(nanoseconds: 3_000_000_000); LinuxInstaller.shared.cancel(m.id, deleteFile: false) }
+                case "rows": TuxLog.log("ui-drive", "rows: " + (machines.installing + machines.all).map { "\($0.name) [\(c.state(of: $0))]" }.joined(separator: ", "))
+                case "cancelconnect": if let id = c.connecting { c.cancelWait(id) }
                 case "show": if let m = owner.machine { c.show(m) }
+                case "forcestop": c.forceStop()
+                case "catalogue": // "catalogue URL": the catalogue setting, then load it
+                    UserDefaults.standard.set(arg, forKey: LinuxCatalogue.urlKey)
+                    await LinuxInstaller.shared.refresh()
+                case "enqueue": // "enqueue debian-console Made-up Install": two installs at once show the waiting row
+                    if case .loaded(let images) = LinuxInstaller.shared.catalogue {
+                        let w = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                        if w.count == 2, let image = images.first(where: { $0.id == w[0] }) {
+                            _ = try? LinuxInstaller.shared.enqueue(image, options: .init(name: w[1], ramMB: 1024, diskBytes: 4 << 30, keepDownload: true))
+                        }
+                    }
                 case "shutdown": c.shutDown()
                 case "waitoff":
                     for _ in 0..<600 where owner.phase != .off { try? await Task.sleep(nanoseconds: 200_000_000) }
@@ -122,14 +150,33 @@ enum MachinesDebug {
                     if p.count == 2, let m = named(p[0]) { c.duplicate(m.id, name: p[1]); try? await Task.sleep(nanoseconds: 3_000_000_000) }
                 case "removekeep": if let m = named(arg) { c.remove(m.id, mode: .keepFiles) }
                 case "rescan": c.rescan()
-                case "list": TuxLog.log("ui-drive", "machines: " + machines.all.map { "\($0.name) [\(c.state(of: $0))]" }.joined(separator: ", "))
+                case "list": TuxLog.log("ui-drive", "machines: " + (machines.installing + machines.all).map { "\($0.name) [\(c.state(of: $0))]" }.joined(separator: ", "))
                 default: TuxLog.log("ui-drive", "unknown command")
                 }
             }
         }
     }
 
+    /// TUX_UI_JIT=needsSetup | slow:SECONDS | fail:SECONDS: Start finds Linux not set up, or a connect that ends live or
+    /// failed after that long. Readiness itself is covered by test-readiness; this drives the screens' side of it.
+    @MainActor static func jitProbe() -> ConnectProbe? {
+        guard let mode = env["TUX_UI_JIT"] else { return nil }
+        let parts = mode.split(separator: ":").map(String.init)
+        let secs = Double(parts.count > 1 ? parts[1] : "5") ?? 5
+        final class Box { var began: Date?; var stopped = false }
+        let box = Box()
+        let live = { parts[0] == "slow" && !box.stopped && (box.began.map { Date().timeIntervalSince($0) >= secs } ?? false) }
+        return ConnectProbe(
+            isLive: live,
+            needsSetup: { parts[0] == "needsSetup" },
+            begin: { box.began = Date(); box.stopped = false; TuxLog.log("ui-drive", "connect began (stand-in \(mode))") },
+            progressing: { !box.stopped && (box.began.map { Date().timeIntervalSince($0) < secs } ?? false) },
+            cancelled: { box.stopped },
+            cancel: { box.stopped = true; TuxLog.log("ui-drive", "connect cancelled") })
+    }
+
     @MainActor static func apply(_ c: MachinesController, select: @escaping (UUID) -> Void) {
+        if let probe = jitProbe() { c.probe = probe }
         drive(c)
         let first = entries()?.first?.id
         let second = entries().flatMap { $0.count > 1 ? $0[1].id : nil }
@@ -151,6 +198,7 @@ enum MachinesDebug {
             case "duplicate": c.prompt = .duplicate(first)
             case "export": c.prompt = .export(first)
             case "details": c.prompt = .details(first)
+            case "notices": c.showNotices = true
             default: break
             }
         }
@@ -167,7 +215,7 @@ private extension Array {
                  "wifi", "internet", "storage", "other", "disk", "down", "hold", "openapp", "prep", "dlstopped", "ready", "exporting",
                  "missing", "restart", "internetissue", "stoppedissue", "folderissue", "lowissue", "newer", "setupstopped", "setupattn", "setuppw"], id: \.self) { key in
             if let (state, never) = MachinesDebug.rowState(key, other: MachinesDebug.fixture(1, "Test Box").id) {
-                MachineRow(machine: MachinesDebug.fixture(0, "Work Debian", never: never), display: RowDisplay(state, nameOf: { _ in "Test Box" }, waitingFor: "Test Box"))
+                MachineRow(machine: MachinesDebug.fixture(0, "Work Debian", never: never), display: RowDisplay(state, offLine: MachineText.offLine(MachinesDebug.fixture(0, "Work Debian", never: never)), nameOf: { _ in "Test Box" }, waitingFor: "Test Box"))
             }
         }
     }
@@ -175,7 +223,7 @@ private extension Array {
 
 #Preview("Machine page, off") {
     NavigationStack {
-        MachinePageBody(machine: MachinesDebug.fixture(0, "Work Debian"), state: .off(lastUsed: Date()), display: RowDisplay(.off(lastUsed: Date())), cpus: 4)
+        MachinePageBody(machine: MachinesDebug.fixture(0, "Work Debian"), state: .off(lastUsed: Date()), display: RowDisplay(.off(lastUsed: Date()), offLine: "Debian 13 · last used 21/11/2026"), cpus: 4)
     }
 }
 

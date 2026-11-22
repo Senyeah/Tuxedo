@@ -84,6 +84,7 @@ final class Readiness: ObservableObject {
     func connect(_ options: ConnectOptions = ConnectOptions()) {
         guard !starting, !machine.busy else { return }
         starting = true
+        send(.connectRequested)
         Task {
             await refresh(includeVPN: true)
             starting = false

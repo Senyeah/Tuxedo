@@ -7,7 +7,6 @@ struct MachineBanners: View {
     @ObservedObject private var readiness = Readiness.shared
     @ObservedObject private var c = MachinesController.shared
 
-    private var free: Int64 { c.freeBytes }
     private var showSetup: Bool {
         #if DEBUG
         if let forced = MachinesDebug.banner("setup") { return forced }
@@ -18,13 +17,13 @@ struct MachineBanners: View {
         #if DEBUG
         if let forced = MachinesDebug.banner("low") { return forced }
         #endif
-        return free > 0 && free < 3 << 30
+        return c.free > 0 && c.free < 3 << 30
     }
     private var shownFree: Int64 {
         #if DEBUG
         if MachinesDebug.banner("low") == true { return 2_200_000_000 } // a made-up figure for the screenshot
         #endif
-        return free
+        return c.free
     }
     private var notices: [MachineNotice] {
         #if DEBUG
@@ -34,50 +33,52 @@ struct MachineBanners: View {
     }
 
     var body: some View {
-        if Device.chipTooOld {
-            BannerRow(text: Device.chipTooOldText, symbol: "exclamationmark.triangle.fill", tone: .warn)
-        }
+        if Device.chipTooOld { BannerRow(text: Device.chipTooOldText, symbol: "exclamationmark.triangle.fill", warn: true) }
         if showSetup {
-            BannerRow(text: MachineText.setupBanner, symbol: "exclamationmark.triangle.fill", tone: .warn,
+            BannerRow(text: MachineText.setupBanner, symbol: "exclamationmark.triangle.fill", warn: true,
                       button: MachineText.setupButton, action: { JITCoordinator.shared.showSetup = true })
         }
-        ForEach(notices) { notice in NoticeView(notice: notice) }
+        NoticeStack(notices: notices)
         if showLow {
-            BannerRow(text: MachineText.lowStorage(free: shownFree), symbol: "internaldrive", tone: .warn,
-                      button: MachineText.freeUp, action: { c.showSettings = true })
-        }
-        if let toast = c.toast {
-            BannerRow(text: toast.text, symbol: "info.circle", tone: .plain,
-                      button: toast.showFiles == nil ? nil : "Show in Files", action: { if let url = toast.showFiles { c.openInFiles(url) } },
-                      dismiss: { c.toast = nil })
+            BannerRow(text: MachineText.lowStorage(free: shownFree), symbol: "internaldrive", warn: true,
+                      button: MachineText.freeUp, action: { c.openStorage() })
         }
     }
 }
 
 struct BannerRow: View {
-    enum Tone { case plain, warn }
     let text: String
     let symbol: String
-    var tone = Tone.plain
+    var warn = false
     var button: String?
     var progress: Double?
+    var busy = false
+    var caption: String?
     var action: () -> Void = {}
     var dismiss: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: symbol).foregroundStyle(tone == .warn ? Color.orange : Color.secondary).accessibilityHidden(true)
-                Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 10) {
+                if busy { ProgressView().controlSize(.small).frame(width: 22) }
+                else { Image(systemName: symbol).foregroundStyle(warn ? Color.orange : Color.secondary).frame(width: 22).accessibilityHidden(true) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    if let caption { Text(caption).font(.footnote).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
+                if let dismiss {
+                    Button(action: dismiss) { Image(systemName: "xmark").font(.footnote.weight(.semibold)).frame(minWidth: 44, minHeight: 44) }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Dismiss")
+                        .padding(.trailing, -12)
+                        .padding(.top, -12)
+                }
             }
-            if let progress { ProgressView(value: progress) }
-            let buttons = HStack(spacing: 12) {
-                if let button { Button(button, action: action).buttonStyle(.bordered).controlSize(.small) }
-                if let dismiss { Button("Dismiss", action: dismiss).buttonStyle(.borderless).controlSize(.small) }
-            }
-            if button != nil || dismiss != nil {
-                if type.isAccessibilitySize { VStack(alignment: .leading) { buttons } } else { buttons }
+            if let progress { ProgressView(value: progress).padding(.leading, 32) }
+            if let button {
+                Button(button, action: action).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).padding(.leading, 32)
             }
         }
         .padding(.vertical, 4)
@@ -85,24 +86,50 @@ struct BannerRow: View {
     }
 }
 
+/// At most two notices above the list (errors, then jobs, then successes); the rest behind one row.
+struct NoticeStack: View {
+    let notices: [MachineNotice]
+    @ObservedObject private var c = MachinesController.shared
+
+    private var sorted: [MachineNotice] { notices.sorted { $0.rank.rawValue < $1.rank.rawValue } }
+
+    var body: some View {
+        let all = sorted
+        let shown = Array(all.prefix(2))
+        ForEach(shown) { notice in
+            NoticeView(notice: notice, caption: notice.id == shown.first(where: { $0.rank == .job })?.id ? MachineText.keepOpen : nil)
+        }
+        if all.count > 2 {
+            Button { c.showNotices = true } label: {
+                HStack { Text("\(all.count - 2) more").font(.subheadline); Spacer(); Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary) }
+            }
+            .foregroundStyle(.primary)
+        }
+    }
+}
+
 struct NoticeView: View {
     let notice: MachineNotice
+    var caption: String?
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var c = MachinesController.shared
 
     var body: some View {
-        BannerRow(text: MachineText.notice(notice), symbol: symbol, tone: failed ? .warn : .plain, button: buttonTitle,
-                  progress: notice.running ? notice.progress : nil, action: act,
+        BannerRow(text: MachineText.notice(notice), symbol: symbol, warn: notice.rank == .error, button: buttonTitle,
+                  progress: notice.running ? notice.progress : nil, busy: notice.running, caption: caption, action: act,
                   dismiss: notice.dismissable ? { machines.dismissNotice(notice.id) } : nil)
+            .task(id: notice.id) { // a success goes by itself
+                guard notice.rank == .success else { return }
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if !Task.isCancelled { machines.dismissNotice(notice.id) }
+            }
     }
 
-    private var failed: Bool { [.addFailed, .duplicateFailed, .exportFailed, .exportStopped, .listUnreadable, .recordUnreadable, .saveFailed].contains(notice.kind) }
-
     private var symbol: String {
-        switch notice.kind {
-        case .adding, .duplicating, .exporting: return "arrow.triangle.2.circlepath"
-        case .exportFinished, .folderKept, .machinesFound, .listRestored: return "checkmark.circle"
-        default: return "exclamationmark.triangle.fill"
+        switch notice.rank {
+        case .success: return "checkmark.circle"
+        case .error: return "exclamationmark.triangle.fill"
+        case .job: return "arrow.triangle.2.circlepath"
         }
     }
 
@@ -110,7 +137,6 @@ struct NoticeView: View {
         switch notice.kind {
         case .addFailed, .duplicateFailed: return notice.bytes == nil ? nil : MachineText.freeUp
         case .exportFinished: return "Show in Files"
-        case .exportStopped: return nil
         case .listUnreadable: return "Look for Machines"
         default: return nil
         }
@@ -118,10 +144,29 @@ struct NoticeView: View {
 
     private func act() {
         switch notice.kind {
-        case .addFailed, .duplicateFailed: c.showSettings = true
+        case .addFailed, .duplicateFailed: c.openStorage()
         case .exportFinished: if let url = machines.lastExport { c.openInFiles(url) }
         case .listUnreadable: c.rescan()
         default: break
         }
+    }
+}
+
+/// All the notices, when more than two are waiting.
+struct NoticesSheet: View {
+    @ObservedObject private var machines = Machines.shared
+    @ObservedObject private var c = MachinesController.shared
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(machines.notices.items.sorted { $0.rank.rawValue < $1.rank.rawValue }) { NoticeView(notice: $0) }
+            }
+            .navigationTitle("Notices")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { c.showNotices = false } } }
+            .onChange(of: machines.notices.items.isEmpty) { _, empty in if empty { c.showNotices = false } }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

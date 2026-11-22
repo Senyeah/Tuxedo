@@ -904,7 +904,14 @@ test-launch-cleanup: $(B)/test_launch_cleanup
 	$<
 .PHONY: test-launch-cleanup
 
-test-machines-model: test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
+$(B)/test_list_access: ios/Tuxedo/MachineModel.swift ios/Tuxedo/Screens/ListAccess.swift tests/test_list_access.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-list-access: $(B)/test_list_access
+	$<
+.PHONY: test-list-access
+
+test-machines-model: test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
 .PHONY: test-machines-model
 
 # I7: the Linux catalogue, hashes, space and build checks, and the download bookkeeping.

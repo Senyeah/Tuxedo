@@ -1,68 +1,71 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 
-/// The saved picture, only after Face ID has passed in this launch (2-control-centre 3.1); the Linux glyph before that.
+/// The saved picture when this machine's gate rule allows it now; the Linux glyph before that.
 struct MachinePicture: View {
     let machine: VirtualMachine
-    var gated = true
-
-    private var image: UIImage? {
-        guard !gated || SessionGate.passedThisLaunch else { return nil }
-        return UIImage(contentsOfFile: MachinePreview.file(for: machine).path)
-    }
+    var allowed = false
+    var glyphSize: CGFloat = 20
 
     var body: some View {
-        let shown = image
         ZStack {
             Rectangle().fill(.quaternary)
-            if let shown {
-                Image(uiImage: shown).resizable().aspectRatio(contentMode: .fill)
+            if allowed, let image = ThumbnailCache.shared.image(at: MachinePreview.file(for: machine)) {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
             } else {
-                Image(systemName: "terminal").font(.title3).foregroundStyle(.secondary)
+                Image(systemName: "terminal").font(.system(size: glyphSize)).foregroundStyle(.secondary)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .accessibilityHidden(true)
     }
 }
 
+/// One machine: name, one status line, one control (2-control-centre 3.2).
 struct MachineRow: View {
     let machine: VirtualMachine
     let display: RowDisplay
-    var compactRow = false // iPad sidebar: no thumbnail
+    var allowPicture = false
     var perform: (ListRowState.Control) -> Void = { _ in }
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.backgroundProminence) private var prominence // increased: the row is selected on the accent colour
 
     private var stacked: Bool { type.isAccessibilitySize }
-    private var longControl: Bool { !display.isCircleX && (display.controlLabel?.count ?? 0) > 8 }
+    private var selected: Bool { prominence == .increased }
+    private var ownLine: Bool { stacked || display.longControl }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            if !compactRow, !stacked {
-                MachinePicture(machine: machine).frame(width: 64, height: 40)
+            if !stacked {
+                MachinePicture(machine: machine, allowed: allowPicture)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            if stacked || longControl {
+            if ownLine {
                 VStack(alignment: .leading, spacing: 8) { text; control }
             } else {
                 text
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
                 control
             }
         }
-        .frame(minHeight: compactRow ? 44 : 64)
+        .frame(minHeight: 56)
         .accessibilityElement(children: .combine)
         .accessibilityValue(display.voice)
     }
 
     private var text: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(machine.name).font(.headline)
-            Text(MachineText.summary(machine)).font(.subheadline).foregroundStyle(.secondary)
+            Text(machine.name).font(.headline).lineLimit(stacked ? nil : 1)
             HStack(spacing: 6) {
                 if display.spinner { ProgressView().controlSize(.small) }
-                else if let symbol = display.symbol { Image(systemName: symbol).font(.caption).foregroundStyle(display.color) }
-                Text(display.text).font(.subheadline).foregroundStyle(display.tone == .plain ? Color.secondary : display.color)
-                    .fixedSize(horizontal: false, vertical: true)
+                else if let symbol = display.symbol {
+                    Image(systemName: symbol).font(.caption)
+                        .foregroundStyle(selected ? Color.white : display.color) // colour only on the symbol; white when selected
+                }
+                Text(display.text).font(.subheadline)
+                    .foregroundStyle(selected ? Color.white : (display.tone == .warn ? Color.primary : Color.secondary))
+                    .lineLimit(stacked ? nil : 2)
+                    .minimumScaleFactor(stacked ? 1 : 0.85)
             }
             if let progress = display.progress { ProgressView(value: progress).padding(.top, 2) }
         }
@@ -76,8 +79,9 @@ struct MachineRow: View {
         } else if let label = display.controlLabel {
             Button(label) { perform(display.control) }
                 .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
                 .controlSize(.small)
-                .tint(display.control == .forceStop ? .red : nil)
+                .tint(selected ? .white : (display.control == .forceStop ? .red : nil))
                 .frame(minHeight: 44)
         }
     }

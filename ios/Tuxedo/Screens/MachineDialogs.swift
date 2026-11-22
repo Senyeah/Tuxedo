@@ -25,7 +25,6 @@ struct MachineDialogs: ViewModifier {
         content
             .alert(otherTitle, isPresented: open { if case .otherRunning = $0 { return true }; return false }) {
                 Button("Shut Down and Start") { if case .otherRunning(_, let next)? = c.prompt { c.prompt = nil; c.shutDownAndStart(next: next) } }
-                    .keyboardShortcut(.defaultAction)
                 Button("Cancel", role: .cancel) {}
             } message: { Text(otherMessage) }
             .alert(MachineText.shutDownTitle(machine?.name ?? ""), isPresented: open { if case .shutDown = $0 { return true }; return false }) {
@@ -37,7 +36,7 @@ struct MachineDialogs: ViewModifier {
                 Button("Cancel", role: .cancel) {}
             } message: { Text(MachineText.forceStopMessage) }
             .alert(MachineText.lowSpaceTitle, isPresented: open { if case .lowSpace = $0 { return true }; return false }) {
-                Button(MachineText.freeUp) { c.showSettings = true }
+                Button(MachineText.freeUp) { c.openStorage() }
                 Button("Cancel", role: .cancel) {}
             } message: { if case .lowSpace(let free)? = c.prompt { Text(MachineText.lowSpaceMessage(free: free)) } }
             .alert(MachineText.renameTitle, isPresented: open { if case .rename = $0 { return true }; return false }) {
@@ -48,31 +47,21 @@ struct MachineDialogs: ViewModifier {
             } message: { Text(sameNameNote) }
             .onChange(of: c.prompt) { _, p in if case .rename(let i)? = p { renameText = c.machine(i)?.name ?? "" } }
             .alert(MachineText.cancelInstallTitle, isPresented: open { if case .cancelInstall = $0 { return true }; return false }) { cancelInstallButtons } message: { cancelInstallMessage }
-            .confirmationDialog(MachineText.removeTitle(machine?.name ?? ""), isPresented: open { if case .remove = $0 { return true }; return false }, titleVisibility: .visible) {
-                if let m = machine {
-                    if m.lastUsed != nil { // a machine never started has nothing to keep
-                        Button("Keep Files") { c.remove(m.id, mode: .keepFiles) }
-                    }
-                    Button("Delete Files", role: .destructive) { c.remove(m.id, mode: .deleteFiles) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                if let m = machine {
-                    Text(m.lastUsed == nil ? MachineText.removeNeverStarted(m.name) : MachineText.removeMessage(bytes: Int64(max(m.bytesUsed, 0))))
-                }
-            }
             .sheet(item: Binding(get: { sheetPrompt }, set: { if $0 == nil, sheetPrompt != nil { c.prompt = nil } })) { prompt in
                 switch prompt {
                 case .duplicate(let id): if let m = c.machine(id) { DuplicateSheet(machine: m) }
                 case .export(let id): if let m = c.machine(id) { ExportSheet(machine: m) }
                 case .details(let id): if let m = c.machine(id) { IssueDetailsSheet(machine: m) }
+                case .remove(let id): if let m = c.machine(id) { RemoveSheet(machine: m) }
                 default: EmptyView()
                 }
             }
             .sheet(isPresented: $c.showInstall) {
-                InstallView(start: { m in c.showInstall = false; c.show(m) })
+                InstallView(start: { m in c.showInstall = false; c.start(m) })
             }
             .sheet(isPresented: $c.showSettings) { SettingsEntry() }
+            .sheet(isPresented: $c.showStorage) { StorageEntry() }
+            .sheet(isPresented: $c.showNotices) { NoticesSheet() }
             .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
             .sheet(item: Binding(get: { c.configure.flatMap(c.machine) }, set: { if $0 == nil { c.configure = nil } })) { m in
                 NavigationStack { MachineSettingsView(machine: m) }
@@ -84,7 +73,7 @@ struct MachineDialogs: ViewModifier {
 
     private var sheetPrompt: MachinePrompt? {
         switch c.prompt {
-        case .duplicate?, .export?, .details?: return c.prompt
+        case .duplicate?, .export?, .details?, .remove?: return c.prompt
         default: return nil
         }
     }
@@ -127,21 +116,19 @@ struct DuplicateSheet: View {
     let machine: VirtualMachine
     @ObservedObject private var c = MachinesController.shared
     @State private var name = ""
-    @FocusState private var focused: Bool
-    private var free: Int64 { c.freeBytes }
+    private var free: Int64 { c.free }
     private var tooLittle: Bool { free < 1 << 30 }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section { TextField("Name", text: $name).focused($focused) }
+                Section { TextField("Name", text: $name) }
                 Section {
                     ForEach(MachineText.duplicateLines, id: \.self) { Text($0) }
-                    if tooLittle { Text(MachineText.duplicateLow(free: free)).foregroundStyle(.orange) }
+                    if tooLittle { Text(MachineText.duplicateLow(free: free)).foregroundStyle(.primary) }
                 }
                 .font(.subheadline)
             }
-            .textCase(nil)
             .navigationTitle(MachineText.duplicateTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -151,9 +138,7 @@ struct DuplicateSheet: View {
                         .disabled(MachineName.problem(name) != nil || tooLittle)
                 }
             }
-            .onAppear {
-                name = MachineDuplicate.defaultName(of: machine.name, existing: Machines.shared.all.map(\.name))
-            }
+            .onAppear { name = MachineDuplicate.defaultName(of: machine.name, existing: Machines.shared.all.map(\.name)) }
         }
         .presentationDetents([.medium, .large])
     }
@@ -167,20 +152,50 @@ struct ExportSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text(MachineText.exportBody(machine.name, bytes: Int64(max(machine.bytesUsed, 0))))
-                    Text(MachineText.exportKept)
-                    Text(MachineText.exportNotKept)
-                    Text(MachineText.exportAdd)
+                    Text(MachineText.exportBody(bytes: machine.bytesUsed))
+                    Text(MachineText.exportLeft)
                 }
                 .font(.subheadline)
-                Section {
-                    Button("Export") { Machines.shared.export(machine); c.prompt = nil }.tuxProminent()
-                }
             }
             .navigationTitle("Export Machine")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { c.prompt = nil } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { c.prompt = nil } }
+                ToolbarItem(placement: .confirmationAction) { Button("Export") { Machines.shared.export(machine); c.prompt = nil } }
+            }
         }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+/// Remove: Keep Files is the first choice, Delete Files the destructive second, Cancel always there.
+struct RemoveSheet: View {
+    let machine: VirtualMachine
+    @ObservedObject private var c = MachinesController.shared
+    private var neverStarted: Bool { machine.lastUsed == nil }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 8) {
+                Text(MachineText.removeTitle(machine.name)).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                Text(neverStarted ? MachineText.removeNeverStarted(machine.name) : MachineText.removeMessage(machine.name, bytes: machine.bytesUsed))
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            VStack(spacing: 10) {
+                if !neverStarted {
+                    Button { c.prompt = nil; c.remove(machine.id, mode: .keepFiles) } label: { Text("Keep Files").frame(maxWidth: .infinity) }
+                        .tuxProminent().controlSize(.large)
+                }
+                Button(role: .destructive) { c.prompt = nil; c.remove(machine.id, mode: .deleteFiles) } label: { Text("Delete Files").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered).controlSize(.large).tint(.red)
+                Button { c.prompt = nil } label: { Text("Cancel").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered).controlSize(.large)
+            }
+            if !neverStarted { Text(MachineText.removeNote).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 24)
+        .padding(.bottom, 12)
         .presentationDetents([.medium, .large])
     }
 }
@@ -191,19 +206,19 @@ struct IssueDetailsSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                Text(machine.issue?.detail ?? MachineText.reason(machine.issue?.reason ?? .stoppedAtStart, detail: nil))
-                    .font(.footnote.monospaced()).frame(maxWidth: .infinity, alignment: .leading).padding()
-                    .textSelection(.enabled)
+            List {
+                Section {
+                    Text(machine.issue?.detail ?? MachineText.reason(machine.issue?.reason ?? .stoppedAtStart, detail: nil))
+                        .font(.footnote.monospaced()).textSelection(.enabled)
+                }
+                Section {
+                    Button("Copy Details") { UIPasteboard.general.string = machine.issue?.detail ?? "" }
+                    Button("Dismiss Problem") { Machines.shared.dismissIssue(of: machine.id); c.prompt = nil }
+                }
             }
             .navigationTitle("Details")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Dismiss Problem") { Machines.shared.dismissIssue(of: machine.id); c.prompt = nil } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Copy Details") { UIPasteboard.general.string = machine.issue?.detail ?? "" }
-                }
-            }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { c.prompt = nil } } }
         }
         .presentationDetents([.medium, .large])
     }

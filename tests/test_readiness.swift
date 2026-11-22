@@ -238,6 +238,18 @@ struct ReadinessTests {
         var idle = ReadinessMachine(facts: facts())
         eq(send(&idle, .cancelConnect), [])
         eq(idle.connect, .idle)
+
+        // A cancel between connectRequested and beginConnect cancels the begin.
+        var early = ReadinessMachine(facts: facts())
+        send(&early, .connectRequested)
+        send(&early, .cancelConnect)
+        eq(send(&early, .beginConnect(ConnectOptions())), [], "begin after an early cancel does nothing")
+        eq(early.connect, .cancelled)
+        eq(early.connectPending, false)
+        // The next connect is not affected.
+        send(&early, .connectRequested)
+        expect(!send(&early, .beginConnect(ConnectOptions())).isEmpty, "a later begin runs")
+        expect(early.connect.isActive, "and is active")
     }
 
     static func cancelAfterAttach() {

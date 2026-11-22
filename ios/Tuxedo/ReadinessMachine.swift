@@ -202,6 +202,7 @@ enum ReadinessEvent: Equatable {
     case facts(ReadinessFacts)
 
     // Connect at Start (and the attach of Set Up Linux).
+    case connectRequested // connect() was called; beginConnect follows after a refresh
     case beginConnect(ConnectOptions)
     case cancelConnect
     case retryConnect
@@ -246,6 +247,9 @@ struct ReadinessMachine: Equatable {
 
     // Connect.
     private(set) var connect = ConnectPhase.idle
+    /// connect() was asked and its begin has not arrived; a cancel in between cancels the begin.
+    private(set) var connectPending = false
+    private var cancelledBeforeBegin = false
     private(set) var options = ConnectOptions()
     /// Automatic attempt inside one try (the cellular retries).
     private(set) var attempt = 1
@@ -327,9 +331,20 @@ struct ReadinessMachine: Equatable {
         switch event {
         case .facts(let new):
             out += updateFacts(new)
+        case .connectRequested:
+            connectPending = true
+            cancelledBeforeBegin = false
         case .beginConnect(let opts):
-            out += begin(opts)
+            let skip = cancelledBeforeBegin
+            connectPending = false
+            cancelledBeforeBegin = false
+            if skip { // a cancel came in while the refresh before the begin ran
+                if !connect.isActive { connect = .cancelled }
+            } else {
+                out += begin(opts)
+            }
         case .cancelConnect:
+            if connectPending { cancelledBeforeBegin = true }
             out += cancel()
         case .retryConnect:
             out += retry()

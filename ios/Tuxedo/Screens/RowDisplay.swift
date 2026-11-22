@@ -15,10 +15,10 @@ struct RowDisplay: Equatable {
     var voice: String
 
     /// `nameOf` gives the name of another machine for a waiting row.
-    init(_ state: ListRowState, issue: MachineIssue? = nil, nameOf: (UUID) -> String = { _ in "another machine" }, waitingFor: String? = nil) {
+    init(_ state: ListRowState, offLine: String = "Linux", issue: MachineIssue? = nil, nameOf: (UUID) -> String? = { _ in nil }, waitingFor: String? = nil) {
         control = state.control
         switch state {
-        case .off(let last): text = MachineText.lastUsed(last)
+        case .off: text = offLine
         case .starting: text = "Starting"; spinner = true
         case .running: text = "Running"; symbol = "circle.fill"; tone = .good
         case .shuttingDown(let overdue):
@@ -27,15 +27,15 @@ struct RowDisplay: Equatable {
             if overdue { symbol = "exclamationmark.triangle.fill"; tone = .warn }
         case .settingUp: text = "Setting up"; spinner = true
         case .updatingAdditions: text = "Updating Tuxedo Additions"; spinner = true
-        case .locked: text = "Locked, needs Face ID"; symbol = "lock.fill"; tone = .warn
+        case .locked: text = "Locked"; symbol = "lock.fill"; tone = .warn
         case .stoppedUnexpectedly: text = "Stopped unexpectedly"; symbol = "exclamationmark.triangle.fill"; tone = .warn
         case .waitingWiFi: text = "Waiting for Wi-Fi"
         case .waitingInternet: text = "Waiting for the internet"
         case .waitingStorage: text = "Waiting for storage space"
-        case .waitingOther(let id): text = "Waiting for “\(nameOf(id))”"
+        case .waitingOther(let id): text = nameOf(id).map { "Waiting for “\($0)”" } ?? "Waiting for another install"
         case .waitingDisk: text = "Waiting to prepare the disk"
         case .downloading(let p): text = "Downloading \(p)%"; progress = Double(p) / 100
-        case .onHold(let done, let total): text = "On hold, \(ByteText.string(done)) of \(ByteText.string(total))"
+        case .onHold(let done, let total): text = "On hold, \(SizeText.string(done)) of \(SizeText.string(total))"
         case .openApp: text = "Open Tuxedo to continue"
         case .preparing(let p): text = "Preparing the disk \(p)%"; progress = Double(p) / 100
         case .finishing: text = "Finishing"; spinner = true
@@ -44,7 +44,7 @@ struct RowDisplay: Equatable {
         case .readyToStart: text = "Ready to start"
         case .busy(let job): text = job == .exporting ? "Exporting" : "Duplicating"; spinner = true
         case .diskMissing: text = "The disk file is missing"; symbol = "exclamationmark.triangle.fill"; tone = .warn
-        case .waitingToStart: text = MachineText.waiting(for: waitingFor ?? "another machine")
+        case .waitingToStart: text = waitingFor.map(MachineText.starts(after:)) ?? "Waiting to start"
         case .setupStopped, .setupNeedsAttention, .setupNeedsPassword, .restartNeeded, .needsAttention:
             let reason: MachineIssue.Reason
             switch state {
@@ -80,6 +80,12 @@ struct RowDisplay: Equatable {
         case .warn: return .orange
         }
     }
+
+    /// Status words stay primary or secondary: colour on green and amber text fails contrast.
+    var textStyle: Color { tone == .warn ? .primary : .secondary }
+
+    /// A control that needs its own line under the text (2-control-centre row layout).
+    var longControl: Bool { !isCircleX && (controlLabel?.count ?? 0) > 8 }
 
     /// The circle x of an install row has no words.
     var isCircleX: Bool { control == .cancelInstallation }

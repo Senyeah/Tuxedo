@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import Combine
 import SwiftUI
 
 /// What the Machines screens ask the person, one at a time.
@@ -28,10 +29,60 @@ enum MachinePrompt: Identifiable, Equatable {
         case .details(let i): return "details-\(i)"
         }
     }
+
+    /// The machine the prompt is about.
+    var machineID: UUID? {
+        switch self {
+        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i): return i
+        case .otherRunning(_, let n): return n
+        case .lowSpace: return nil
+        }
+    }
+
+    /// Shown as a sheet, not an alert.
+    var isSheet: Bool {
+        switch self {
+        case .duplicate, .export, .details, .remove: return true
+        default: return false
+        }
+    }
 }
 
-/// The actions behind the Machines screens. The session screen is still the present SessionView, shown by RootView
-/// while `running` is set.
+/// Thumbnails read from disk once and kept for a few seconds, so the list never reads a file while it draws.
+final class ThumbnailCache {
+    static let shared = ThumbnailCache()
+    private final class Entry { let image: UIImage?; let at: Date; init(_ i: UIImage?, _ a: Date) { image = i; at = a } }
+    private let cache = NSCache<NSString, Entry>()
+
+    func image(at url: URL) -> UIImage? {
+        let key = url.path as NSString
+        if let hit = cache.object(forKey: key), Date().timeIntervalSince(hit.at) < 5 { return hit.image }
+        let image = UIImage(contentsOfFile: url.path)
+        cache.setObject(Entry(image, Date()), forKey: key)
+        return image
+    }
+}
+
+/// What Start asks Readiness. The real one reads Readiness; a debug build can stand in for a slow or failing connect.
+struct ConnectProbe {
+    var isLive: () -> Bool
+    var needsSetup: () -> Bool
+    var begin: () -> Void
+    var progressing: () -> Bool
+    var cancelled: () -> Bool
+    var cancel: () -> Void
+
+    @MainActor static let real = ConnectProbe(
+        isLive: { Readiness.shared.isLive },
+        needsSetup: { Readiness.shared.silentCheck == .needsSetup },
+        begin: { Readiness.shared.connect() },
+        progressing: { let r = Readiness.shared; return r.starting || r.machine.connectPending || r.machine.connect.isActive },
+        cancelled: { if case .cancelled = Readiness.shared.machine.connect { return true }; return false },
+        cancel: { Readiness.shared.cancelConnect() })
+}
+
+/// The actions and the derived state behind the Machines screens. The session screen is still the present SessionView,
+/// shown by RootView while `running` is set. Row states are computed here, when an input changes, never in a view body.
 @MainActor
 final class MachinesController: ObservableObject {
     static let shared = MachinesController()
@@ -40,14 +91,20 @@ final class MachinesController: ObservableObject {
     @Published var prompt: MachinePrompt?
     @Published var showInstall = false
     @Published var showSettings = false
+    @Published var showStorage = false
+    @Published var showNotices = false
     @Published var showAddExisting = false
     /// The present MachineSettingsView, until Configuration is rebuilt.
     @Published var configure: UUID?
-    /// A start waits for this machine's session to end.
+    /// The one source of truth for the open page, on iPhone and iPad.
+    @Published var selection: UUID?
     @Published private(set) var queued: UUID?
-    /// A start waits for the JIT connect (Readiness).
     @Published private(set) var connecting: UUID?
-    @Published var toast: Toast?
+    @Published private(set) var rowStates: [UUID: ListRowState] = [:]
+    @Published private(set) var gatePassed = false
+    @Published private(set) var gateOpen = false
+    @Published private(set) var free: Int64 = 0
+    @Published private(set) var toast: Toast?
 
     struct Toast: Equatable, Identifiable {
         var id = UUID()
@@ -55,9 +112,84 @@ final class MachinesController: ObservableObject {
         var showFiles: URL?
     }
 
-    private var waitTask: Task<Void, Never>?
     private let machines = Machines.shared
     private let owner = SessionOwner.shared
+    var probe = ConnectProbe.real
+    private var waitTask: Task<Void, Never>?
+    private var overdueTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+    private var diskPresent: [UUID: Bool] = [:]
+    private var freeAt = Date.distantPast
+    private var heldUntil = Date.distantPast
+    private var bag = Set<AnyCancellable>()
+
+    private init() {
+        let inputs: [AnyPublisher<Void, Never>] = [
+            machines.$all.map { _ in }.eraseToAnyPublisher(),
+            machines.$installing.map { _ in }.eraseToAnyPublisher(),
+            machines.$missingDisk.map { _ in }.eraseToAnyPublisher(),
+            machines.$jobs.map { _ in }.eraseToAnyPublisher(),
+            owner.$core.map { _ in }.eraseToAnyPublisher(),
+            owner.$gate.map { _ in }.eraseToAnyPublisher(),
+            LinuxInstaller.shared.$queue.throttle(for: .milliseconds(500), scheduler: DispatchQueue.main, latest: true).map { _ in }.eraseToAnyPublisher(),
+            $queued.map { _ in }.eraseToAnyPublisher(),
+            $connecting.map { _ in }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(inputs)
+            .receive(on: DispatchQueue.main) // @Published sends before it stores
+            .sink { [weak self] in self?.recompute() }
+            .store(in: &bag)
+        refreshFiles()
+    }
+
+    // MARK: Derived state
+
+    /// Disk presence and free space change slowly: read on appear, on return to the app and when the list changes.
+    func refreshFiles() {
+        var present: [UUID: Bool] = [:]
+        for m in machines.all + machines.missingDisk { present[m.id] = FileManager.default.fileExists(atPath: m.disk.path) }
+        diskPresent = present
+        free = readFree()
+        freeAt = Date()
+        recompute()
+    }
+
+    private func readFree() -> Int64 {
+        (try? Machines.root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    private func recompute() {
+        let all = machines.installing + machines.all + machines.missingDisk
+        // New machines, and any whose disk was missing a moment ago (an install that has just finished), are looked at again.
+        for m in all where diskPresent[m.id] != true { diskPresent[m.id] = FileManager.default.fileExists(atPath: m.disk.path) }
+        if Date().timeIntervalSince(freeAt) > 10 { free = readFree(); freeAt = Date() }
+        let now = ProcessInfo.processInfo.systemUptime
+        var next: [UUID: ListRowState] = [:]
+        for m in all {
+            if connecting == m.id, owner.core.machine != m.id { next[m.id] = .starting; continue }
+            next[m.id] = ListRow.state(machine: m, core: owner.core, gateCovered: owner.gate.covered, now: now,
+                                       install: LinuxInstaller.shared.queue.row(m.id),
+                                       files: RowFiles(diskPresent: m.install != nil || (diskPresent[m.id] ?? true)),
+                                       startQueued: queued == m.id, job: machines.jobs[m.id])
+        }
+        if next != rowStates { rowStates = next }
+        // A prompt about a machine that has gone (an install that ended, a removal) goes with it.
+        if let id = prompt?.machineID, !all.contains(where: { $0.id == id }), machine(id) == nil { prompt = nil }
+        let passed = SessionGate.passedThisLaunch, open = owner.gate.phase == .open
+        if passed != gatePassed { gatePassed = passed }
+        if open != gateOpen { gateOpen = open }
+        // The overdue state comes from the clock: one wake-up when the 30 s are over, not a timer on the list.
+        if owner.phase == .shuttingDown {
+            if overdueTask == nil {
+                overdueTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64((SessionMachine.shutdownWait + 1) * 1e9))
+                    guard !Task.isCancelled else { return }
+                    self?.overdueTask = nil
+                    self?.recompute()
+                }
+            }
+        } else if let task = overdueTask { task.cancel(); overdueTask = nil }
+    }
 
     func machine(_ id: UUID) -> VirtualMachine? {
         #if DEBUG
@@ -66,100 +198,193 @@ final class MachinesController: ObservableObject {
         return (machines.all + machines.installing + machines.missingDisk).first { $0.id == id }
     }
 
-    var freeBytes: Int64 {
-        (try? Machines.root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? 0
-    }
-
-    // MARK: Row state
-
-    func state(of machine: VirtualMachine) -> ListRowState {
-        if connecting == machine.id, owner.core.machine != machine.id { return .starting }
-        return machines.rowState(for: machine, startQueued: queued == machine.id)
-    }
+    func state(of machine: VirtualMachine) -> ListRowState { rowStates[machine.id] ?? .off(lastUsed: machine.lastUsed) }
 
     func display(_ machine: VirtualMachine, state: ListRowState? = nil) -> RowDisplay {
-        let s = state ?? self.state(of: machine)
-        var d = RowDisplay(s, issue: machine.issue, nameOf: { [weak self] in self?.machine($0)?.name ?? "another machine" },
-                           waitingFor: owner.machine?.name)
+        var d = RowDisplay(state ?? self.state(of: machine), offLine: MachineText.offLine(machine), issue: machine.issue,
+                           nameOf: { [weak self] in self?.machine($0)?.name }, waitingFor: queuedAfterName)
         if connecting == machine.id, owner.core.machine != machine.id { d.control = .cancel; d.controlLabel = "Cancel" }
         return d
     }
 
+    /// The machine a queued start waits for.
+    private var queuedAfterName: String? { owner.machine?.name }
+
+    func lockContext(_ m: VirtualMachine, state: ListRowState) -> ConfigPolicy.Context {
+        ConfigPolicy.Context(session: ConfigPolicy.phase(of: m.id, in: owner.core), installing: state.isInstall,
+                             diskMissing: state == .diskMissing, isPad: Device.isPad)
+    }
+
+    // MARK: Gate rules
+
+    func accessFacts(_ m: VirtualMachine) -> ListAccess.Facts {
+        let held = owner.core.machine == m.id && owner.core.phase != .off
+        return ListAccess.Facts(held: held, gateOpen: held && owner.gate.phase == .open, passedThisLaunch: gatePassed,
+                                rule: m.requireFaceID, locked: rowStates[m.id] == .locked)
+    }
+
+    func pictureAllowed(_ m: VirtualMachine) -> Bool { ListAccess.pictureAllowed(accessFacts(m)) }
+
+    /// Runs `body` once Face ID allows the list to do this. The same check the gate uses; the tests skip it.
+    func guarded(_ action: ListAccess.Action, _ m: VirtualMachine, _ body: @escaping () -> Void) {
+        guard ListAccess.needsFaceID(action, accessFacts(m)) else { body(); return }
+        Task {
+            if SessionGate.Check.for(environment: ProcessInfo.processInfo.environment) == .skippedForTest { body(); return }
+            if case .passed = await SessionAuth.check(m.name) { body() } else { say(MachineText.faceIDNeeded) }
+        }
+    }
+
+    // MARK: Messages and presenting
+
+    /// One transient message for the whole app, shown over the root and gone after a few seconds.
+    func say(_ text: String, showFiles: URL? = nil) {
+        let t = Toast(text: text, showFiles: showFiles)
+        toast = t
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, self?.toast?.id == t.id else { return }
+            self?.toast = nil
+        }
+    }
+
+    func dismissToast() { toast = nil }
+
+    private var sheetOpen: Bool {
+        showInstall || showSettings || showStorage || showNotices || configure != nil || (prompt?.isSheet ?? false)
+    }
+
+    private func dismissSheets() {
+        showInstall = false; showSettings = false; showStorage = false; showNotices = false; configure = nil
+        if prompt?.isSheet == true { prompt = nil }
+    }
+
+    /// Runs after any open sheet has gone: an alert or a cover cannot show behind one.
+    private func afterSheets(_ body: @escaping () -> Void) {
+        guard sheetOpen else { body(); return }
+        dismissSheets()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { body() }
+    }
+
+    func present(_ p: MachinePrompt) { afterSheets { [weak self] in self?.prompt = p } }
+
+    func openStorage() { afterSheets { [weak self] in self?.showStorage = true } }
+
+    /// Opens the session screen: a start, or the return to a machine that runs.
+    func show(_ m: VirtualMachine) { afterSheets { [weak self] in self?.running = m } }
+
     // MARK: Start
 
     func start(_ m: VirtualMachine) {
-        if let refusal = machines.startRefusal(m.id) {
-            toast = Toast(text: refusal.message)
-            return
-        }
+        if let refusal = machines.startRefusal(m.id) { say(refusal.message); return }
+        if let other = connecting, other != m.id { say(MachineText.startingFirst(machine(other)?.name ?? m.name)); return }
+        if let other = queued, other != m.id { say(MachineText.startingFirst(machine(other)?.name ?? m.name)); return }
         if let held = owner.core.machine, owner.phase != .off {
-            if held == m.id { show(m) } else { prompt = .otherRunning(running: held, next: m.id) }
+            if held == m.id { show(m) } else { otherIsRunning(held: held, next: m) }
             return
         }
-        let free = freeBytes
-        if GuestMemory.plan(m, free: free).ramMB < 1024 {
-            prompt = .lowSpace(free: free)
-            return
-        }
-        let readiness = Readiness.shared
-        if readiness.isLive { show(m); return }
-        if readiness.silentCheck == .needsSetup { JITCoordinator.shared.showSetup = true; return }
+        let free = readFree()
+        if GuestMemory.plan(m, free: free).ramMB < 1024 { present(.lowSpace(free: free)); return }
+        if probe.isLive() { show(m); return }
+        if probe.needsSetup() { afterSheets { JITCoordinator.shared.showSetup = true }; return }
         connect(then: m)
     }
 
-    /// Opens the session screen: a start, or the return to a machine that runs.
-    func show(_ m: VirtualMachine) { running = m }
+    private func otherIsRunning(held: UUID, next: VirtualMachine) {
+        switch owner.phase {
+        case .booting, .running, .firstStartSetup, .updatingAdditions:
+            present(.otherRunning(running: held, next: next.id))
+        case .starting:
+            say(MachineText.stillStarting(machine(held)?.name ?? "The machine"))
+        case .stopped, .failed:
+            owner.screenDisappeared(held) // the stopped card has nobody to read it: end it
+            start(next)
+        case .shuttingDown, .forceStopped:
+            queueStart(next, after: held)
+        case .off:
+            start(next)
+        }
+    }
 
+    /// Readiness connect, then the session. The loop follows the readiness machine to a terminal state; it never times it.
     private func connect(then m: VirtualMachine) {
         guard connecting == nil else { return }
         connecting = m.id
-        let readiness = Readiness.shared
-        readiness.connect()
+        hold()
+        probe.begin()
         waitTask?.cancel()
         waitTask = Task { [weak self] in
-            var waited = 0.0
-            while !Task.isCancelled, waited < 180 {
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                waited += 0.3
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 150_000_000)
                 guard let self, self.connecting == m.id else { return }
-                if readiness.isLive { self.connecting = nil; self.show(m); return }
-                if waited > 1, !readiness.machine.connect.isActive { break }
-            }
-            guard let self, self.connecting == m.id, !Task.isCancelled else { return }
-            self.connecting = nil
-            if !readiness.isLive {
-                self.machines.setIssue(.other, detail: "Linux could not get permission to run. Open Settings, then Set Up Linux.", of: m.id)
+                if self.probe.isLive() { self.connecting = nil; self.show(m); return }
+                if self.probe.progressing() { continue }
+                // Idle with no JIT: the connect ended without it (failed, cancelled, or refused).
+                self.connecting = nil
+                if self.probe.cancelled() { return }
+                self.machines.setIssue(.other, detail: MachineText.connectFailed, of: m.id)
+                return
             }
         }
     }
 
-    /// Cancel on a waiting row.
-    func cancelWait(_ id: UUID) {
-        if queued == id { queued = nil }
-        if connecting == id { connecting = nil; Readiness.shared.cancelConnect() }
-        waitTask?.cancel()
-    }
-
-    func shutDownAndStart(next: UUID) {
-        guard let m = machine(next) else { return }
-        owner.requestShutdown()
-        queued = next
+    private func queueStart(_ next: VirtualMachine, after held: UUID) {
+        queued = next.id
+        hold()
         waitTask?.cancel()
         waitTask = Task { [weak self] in
+            var elapsed = 0.0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 200_000_000)
-                guard let self, self.queued == next else { return }
-                if self.owner.phase == .off {
+                elapsed += 0.2
+                guard let self, self.queued == next.id else { return }
+                switch self.owner.phase {
+                case .off:
                     self.queued = nil
-                    self.start(m)
+                    self.start(next)
                     return
+                case .shuttingDown, .forceStopped:
+                    break // the row of the first machine offers Force Stop after 30 s
+                case .stopped, .failed:
+                    self.owner.screenDisappeared(held)
+                default: // the power key did not take: the guest is not ready for it
+                    if elapsed > 3 {
+                        self.queued = nil
+                        self.say(MachineText.stillStarting(self.machine(held)?.name ?? "The machine"))
+                        self.present(.forceStop(held))
+                        return
+                    }
                 }
             }
         }
     }
 
+    func shutDownAndStart(next: UUID) {
+        guard let m = machine(next), let held = owner.core.machine else { return }
+        guard let heldMachine = machine(held) else { return }
+        guarded(.shutDown, heldMachine) { [weak self] in
+            guard let self else { return }
+            self.owner.requestShutdown()
+            self.queueStart(m, after: held)
+        }
+    }
+
+    /// Cancel on a waiting row.
+    func cancelWait(_ id: UUID) {
+        guard Date() >= heldUntil else { return } // the control changed under the finger a moment ago
+        if queued == id { queued = nil }
+        if connecting == id { connecting = nil; probe.cancel() }
+        waitTask?.cancel()
+    }
+
+    /// The Start control becomes Cancel: ignore taps for a moment so a double tap does not cancel.
+    private func hold() { heldUntil = Date().addingTimeInterval(0.5) }
+
     func shutDown() { owner.requestShutdown() }
     func forceStop() { owner.forceStop() }
+
+    func askShutDown(_ m: VirtualMachine) { guarded(.shutDown, m) { [weak self] in self?.present(.shutDown(m.id)) } }
+    func askForceStop(_ m: VirtualMachine) { guarded(.forceStop, m) { [weak self] in self?.present(.forceStop(m.id)) } }
 
     // MARK: Row actions
 
@@ -168,15 +393,15 @@ final class MachinesController: ObservableObject {
         case .start: start(m)
         case .show, .unlock: show(m)
         case .cancel: cancelWait(m.id)
-        case .forceStop: prompt = .forceStop(m.id)
-        case .cancelInstallation: prompt = .cancelInstall(m.id)
+        case .forceStop: askForceStop(m)
+        case .cancelInstallation: present(.cancelInstall(m.id))
         case .resume:
             if m.install?.failure != nil { _ = LinuxInstaller.shared.retry(m.id) } else { LinuxInstaller.shared.resume(m.id) }
-        case .remove: prompt = .remove(m.id)
+        case .remove: present(.remove(m.id))
         case .fix(let fix):
             switch fix {
-            case .details: prompt = .details(m.id)
-            case .freeUpSpace: showSettings = true
+            case .details: present(.details(m.id))
+            case .freeUpSpace: openStorage()
             case .start, .tryAgain: machines.clearIssue(of: m.id); start(m)
             case .show, .restartNow, .changeAccountDetails, .fixFolders: show(m)
             }
@@ -196,24 +421,31 @@ final class MachinesController: ObservableObject {
     func duplicate(_ id: UUID, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard MachineName.problem(trimmed) == nil else { return }
-        Task { _ = try? await machines.duplicate(id, name: trimmed) } // a failure is a notice
+        Task { [weak self] in
+            do { _ = try await Machines.shared.duplicate(id, name: trimmed) } catch let refusal as MachineGuard.Refusal {
+                self?.say(refusal.message)
+            } catch {} // anything else is a notice from Machines
+        }
     }
 
     func remove(_ id: UUID, mode: RemoveMode) {
         guard let m = machine(id) else { return }
         do {
             let kept = try machines.remove(id, mode: mode)
-            toast = mode == .keepFiles ? Toast(text: MachineText.keptToast(m.name), showFiles: kept) : Toast(text: MachineText.deletedToast(m.name))
+            if selection == id { selection = nil }
+            say(mode == .keepFiles ? MachineText.keptToast(m.name) : MachineText.deletedToast(m.name), showFiles: mode == .keepFiles ? kept : nil)
+            refreshFiles()
         } catch let refusal as MachineGuard.Refusal {
-            toast = Toast(text: refusal.message)
+            say(refusal.message)
         } catch {
-            toast = Toast(text: "Could not remove “\(m.name)”. \(error.localizedDescription)")
+            say(MachineText.removeFailed(m.name))
         }
     }
 
     func rescan() {
         let found = machines.rescan()
-        if found == 0 { toast = Toast(text: MachineText.noneFound) }
+        if found == 0 { say(MachineText.noneFound) }
+        refreshFiles()
     }
 
     func openInFiles(_ url: URL) {
