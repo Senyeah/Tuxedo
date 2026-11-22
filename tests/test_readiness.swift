@@ -25,8 +25,19 @@ struct ReadinessTests {
         return f
     }
 
+    // The two stall timers (helperStart, prepareStall) follow every request; the older checks look past them, `stalls` looks at them.
+    static func isStall(_ e: ReadinessEffect) -> Bool {
+        switch e {
+        case .startTimer(let t, _), .cancelTimer(let t): return t == .helperStart || t == .prepareStall
+        default: return false
+        }
+    }
+
     @discardableResult
-    static func send(_ m: inout ReadinessMachine, _ e: ReadinessEvent) -> [ReadinessEffect] { m.handle(e) }
+    static func send(_ m: inout ReadinessMachine, _ e: ReadinessEvent) -> [ReadinessEffect] { m.handle(e).filter { !isStall($0) } }
+
+    @discardableResult
+    static func sendRaw(_ m: inout ReadinessMachine, _ e: ReadinessEvent) -> [ReadinessEffect] { m.handle(e) }
 
     static let timeoutText = "Timed out connecting to 10.7.0.1:49152"
     static let resetText = "connection reset by peer"
@@ -53,6 +64,7 @@ struct ReadinessTests {
         resetAndPairAgain()
         pairingKinds()
         reviewFindings()
+        stallTimeouts()
         print("readiness: \(checks - failures) of \(checks) checks passed")
         if failures > 0 { exit(1) }
     }
@@ -652,5 +664,90 @@ struct ReadinessTests {
         eq(PairingFailure.classify("Pairing timed out. Try again"), .timedOut)
         eq(PairingFailure.classify("Pairing finished, but Tuxedo could not save the pairing file."), .fileNotSaved)
         eq(PairingFailure.classify("Pairing failed: x"), .failed)
+        eq(PairingFailure.classify("iOS stopped Tuxedo in the background before pairing finished. Try again."), .backgroundEnded)
+        eq(PairingFailure.classify("iOS stopped the pairing in the background. Try again."), .backgroundEnded)
+    }
+
+    // The two known gaps: a helper request that never starts, and a setup check that never answers.
+    static func stallTimeouts() {
+        let helper = ReadinessEffect.startTimer(.helperStart, seconds: ReadinessMachine.helperStartSeconds)
+        let prepare = ReadinessEffect.startTimer(.prepareStall, seconds: ReadinessMachine.prepareSeconds)
+
+        // 1. The request never starts: the timer ends the wait with a failure of its own.
+        var m = ReadinessMachine(facts: facts(checked: true))
+        var e = sendRaw(&m, .beginConnect(ConnectOptions()))
+        expect(e.contains(helper), "attach starts the helper timer: \(e)")
+        eq(m.connect, .startingHelper)
+        sendRaw(&m, .timerFired(.helperStart))
+        eq(m.connect, .failed(.helperNotStarted), "no start in time")
+        expect(ConnectFailure.helperNotStarted.actions.contains(.tryAgain), "Try Again is offered")
+        // The request may still be out: Try Again waits for it and sends no second helper.
+        e = sendRaw(&m, .retryConnect)
+        eq(m.connect, .waitingHelper, "retry waits for the first request")
+        expect(!e.contains { if case .enableHelper = $0 { return true } else { return false } }, "no second helper: \(e)")
+
+        // 2. The request starts in time: the timer stops, a late fire changes nothing.
+        (m, _) = startMachine(facts(checked: true))
+        e = sendRaw(&m, .helperStarted)
+        expect(e.contains(.cancelTimer(.helperStart)), "started cancels the timer: \(e)")
+        sendRaw(&m, .timerFired(.helperStart))
+        eq(m.connect, .waitingHelper, "late fire after the start")
+
+        // 3. Cancel and cancel by attach stop the timer too.
+        (m, _) = startMachine(facts(checked: true))
+        e = sendRaw(&m, .cancelConnect)
+        expect(e.contains(.cancelTimer(.helperStart)), "cancel stops the helper timer: \(e)")
+        (m, _) = startMachine(facts(checked: true))
+        e = sendRaw(&m, .debuggerSeen)
+        expect(e.contains(.cancelTimer(.helperStart)), "a debugger seen stops the helper timer: \(e)")
+        // An external hand-off leaves startingHelper at once.
+        (m, _) = startMachine(facts(method: .stikDebug))
+        eq(m.connect, .startingHelper)
+        sendRaw(&m, .externalRequested(.stikDebug))
+        eq(m.connect, .waitingExternal(.stikDebug))
+
+        // 4. The check of Set Up Linux never answers.
+        m = ReadinessMachine(facts: facts(vpnConnected: true))
+        sendRaw(&m, .setupOpened)
+        m = ReadinessMachine(facts: facts(paired: true, checked: false))
+        e = sendRaw(&m, .runCheck(connectVPN: false))
+        expect(e.contains(prepare), "the check starts the prepare timer: \(e)")
+        eq(m.check, .preparing)
+        sendRaw(&m, .timerFired(.prepareStall))
+        eq(m.check, .failed(.prepareTimeout), "check timed out")
+        eq(m.state(of: .check), .needsAttention(.connect(.prepareTimeout)))
+        sendRaw(&m, .prepareDone(.passed))
+        eq(m.facts.checked, false, "a late answer after the timeout is dropped")
+        e = sendRaw(&m, .runCheck(connectVPN: false))
+        eq(m.check, .preparing, "Try Again runs the check again")
+        expect(e.contains(prepare), "and starts the timer again")
+        e = sendRaw(&m, .prepareDone(.passed))
+        expect(e.contains(.cancelTimer(.prepareStall)), "an answer stops the timer: \(e)")
+        eq(m.facts.checked, true)
+        sendRaw(&m, .timerFired(.prepareStall))
+        eq(m.check, .idle, "late fire after the answer")
+
+        // 5. The check inside a connect never answers.
+        (m, _) = startMachine(facts(checked: false))
+        send(&m, .helperStarted)
+        send(&m, .helperReply(success: false, message: "something odd"))
+        guard case .failed = m.connect else { expect(false, "helper failure fails the connect: \(m.connect)"); return }
+        e = sendRaw(&m, .retryConnect)
+        eq(m.connect, .preparing, "Try Again with no saved check runs the check first")
+        expect(e.contains(prepare), "connect check starts the prepare timer: \(e)")
+        sendRaw(&m, .timerFired(.prepareStall))
+        eq(m.connect, .failed(.prepareTimeout), "connect check timed out")
+        e = sendRaw(&m, .retryConnect)
+        eq(m.connect, .preparing, "Try Again after the timeout runs the check again")
+        // A late pass of the first check is taken once, and does not start a helper by itself while a retry check runs.
+        sendRaw(&m, .timerFired(.prepareStall))
+        eq(m.connect, .failed(.prepareTimeout))
+
+        // 6. Pair Again and Cancel stop a running prepare timer.
+        m = ReadinessMachine(facts: facts(paired: true, checked: false))
+        sendRaw(&m, .runCheck(connectVPN: false))
+        e = sendRaw(&m, .pairAgain)
+        expect(e.contains(.cancelTimer(.prepareStall)), "Pair Again stops the prepare timer: \(e)")
+        eq(m.check, .idle)
     }
 }

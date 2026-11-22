@@ -374,6 +374,8 @@ final class JITCoordinator: ObservableObject {
             advice = JITNetworkAdvice.advice(forHelperMessage: message, situation: networkSituation)
             return advice?.message ?? message
         case .helperUnavailable(let reason): return reason
+        case .helperNotStarted: return "Tuxedo's JIT helper did not start. Close Tuxedo, open it again and try again."
+        case .prepareTimeout: return "The setup check took too long. Check that LocalDevVPN is connected, then try again."
         case .scriptMissing: return "Tuxedo's JIT script is missing from this installation. Reinstall Tuxedo."
         case .externalTimeout(.stikDebug): return "StikDebug did not attach within a minute. Make sure it's installed and try again."
         case .externalTimeout(.trollStore):

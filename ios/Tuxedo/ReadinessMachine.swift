@@ -63,6 +63,10 @@ enum ConnectFailure: Equatable {
     case externalMissing(ExternalHelper)
     case jailbreakNotAllowed
     case regionNotHeld(String?)
+    /// The helper request never started (no `helperStarted` in `helperStartSeconds`).
+    case helperNotStarted
+    /// The setup check never answered (`prepareSeconds`).
+    case prepareTimeout
     case other(String)
 
     static func classify(helperMessage: String, situation: NetworkSituation) -> ConnectFailure {
@@ -86,14 +90,14 @@ enum ConnectFailure: Equatable {
     /// A failure of the attach itself: a retry checks the setup first when the check never passed.
     var isAttachFailure: Bool {
         switch self {
-        case .helperTimeout, .unreachable, .cellularOnly, .pairingRefused, .other, .regionNotHeld: return true
+        case .helperTimeout, .helperNotStarted, .prepareTimeout, .unreachable, .cellularOnly, .pairingRefused, .other, .regionNotHeld: return true
         default: return false
         }
     }
 }
 
 enum PairingFailure: Equatable {
-    case localNetworkRefused, cannotAnnounce, timedOut, fileNotSaved, failed
+    case localNetworkRefused, cannotAnnounce, timedOut, backgroundEnded, fileNotSaved, failed
 
     /// From the message `OnDevicePairing` reports.
     static func classify(_ message: String) -> PairingFailure {
@@ -101,13 +105,14 @@ enum PairingFailure: Equatable {
         if text.contains("announce") { return .cannotAnnounce }
         if text.contains("local network") { return .localNetworkRefused }
         if text.contains("timed out") { return .timedOut }
+        if text.contains("ios stopped") { return .backgroundEnded }
         if text.contains("could not save") { return .fileNotSaved }
         return .failed
     }
 }
 
 enum ReadinessTimer: Hashable {
-    case vpnReturn, vpnConnect, retry, checkRetry
+    case vpnReturn, vpnConnect, retry, checkRetry, helperStart, prepareStall
 }
 
 enum ReadinessEffect: Equatable {
@@ -240,6 +245,10 @@ struct ReadinessMachine: Equatable {
     static let externalSeconds = 60.0
     static let vpnReturnSeconds = 20.0
     static let vpnConnectSeconds = 60.0
+    /// The helper request has not reported `started` (the extension starts in well under a second when it starts at all).
+    static let helperStartSeconds = 30.0
+    /// The setup check mounts Apple's developer files; the page says it takes about a minute.
+    static let prepareSeconds = 180.0
     /// Try Again taps after which Set Up Linux offers "Reset Support Files".
     static let resetAfterTries = 2
 
@@ -267,6 +276,8 @@ struct ReadinessMachine: Equatable {
     private var helperAlive = false
     /// A check was started and has not answered: a late answer for an older pairing is dropped.
     private var prepareInFlight = false
+    /// Stall timers that run now (see `handle`).
+    private var stallTimers = Set<ReadinessTimer>()
 
     // Setup.
     private(set) var setupOpen = false
@@ -326,7 +337,28 @@ struct ReadinessMachine: Equatable {
 
     // MARK: Events
 
+    /// Runs the event, then keeps the two stall timers in step with the state: they start with the request that can stall
+    /// and stop when its state ends, whatever ended it.
     mutating func handle(_ event: ReadinessEvent) -> [ReadinessEffect] {
+        var out = handleCore(event)
+        if out.contains(.prepare) {
+            stallTimers.insert(.prepareStall)
+            out.append(.startTimer(.prepareStall, seconds: Self.prepareSeconds))
+        } else if stallTimers.contains(.prepareStall), !prepareInFlight {
+            stallTimers.remove(.prepareStall)
+            out.append(.cancelTimer(.prepareStall))
+        }
+        if out.contains(where: { if case .enableHelper = $0 { return true } else { return false } }) {
+            stallTimers.insert(.helperStart)
+            out.append(.startTimer(.helperStart, seconds: Self.helperStartSeconds))
+        } else if stallTimers.contains(.helperStart), connect != .startingHelper {
+            stallTimers.remove(.helperStart)
+            out.append(.cancelTimer(.helperStart))
+        }
+        return out
+    }
+
+    private mutating func handleCore(_ event: ReadinessEvent) -> [ReadinessEffect] {
         var out: [ReadinessEffect] = []
         switch event {
         case .facts(let new):
@@ -606,6 +638,19 @@ struct ReadinessMachine: Equatable {
                 check = .preparing
                 prepareInFlight = true
                 return [.prepare]
+            }
+        case .helperStart:
+            // The request may still be out: `helperAlive` stays, so a retry waits for it instead of sending a second helper.
+            if connect == .startingHelper { return fail(.helperNotStarted) }
+        case .prepareStall:
+            guard prepareInFlight else { break }
+            if connect == .preparing {
+                prepareInFlight = false
+                return fail(.prepareTimeout)
+            }
+            if check == .preparing {
+                prepareInFlight = false
+                check = .failed(.prepareTimeout)
             }
         }
         return []
