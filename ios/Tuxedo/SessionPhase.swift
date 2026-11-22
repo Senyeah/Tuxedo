@@ -52,7 +52,8 @@ enum SessionEvent: Equatable {
     case guestRan
     case setupBegan, setupEnded
     case updateBegan, updateEnded
-    case engineExited(StopOutcome)
+    /// canStart: the engine can boot again (tux_vm_can_start). A restart that can start goes straight to starting, with no card.
+    case engineExited(StopOutcome, canStart: Bool = false)
 }
 
 enum SessionRefusal: Equatable {
@@ -246,13 +247,15 @@ struct SessionMachine: Equatable {
             case .running: return .ignored
             default: return .refused(.wrongPhase)
             }
-        case .engineExited(let result):
+        case .engineExited(let result, let canStart):
             switch phase {
             case .booting, .running, .firstStartSetup, .updatingAdditions:
-                stopped(result)
+                if result == .restart && canStart { restartInPlace() } else { stopped(result) }
                 return .accepted
             case .shuttingDown:
-                if result == .shutdown { clear() } else { stopped(result) } // asked, and it did: no card
+                if result == .restart && canStart { restartInPlace() }
+                else if result == .shutdown { clear() } // asked, and it did: no card
+                else { stopped(result) }
                 return .accepted
             case .forceStopped:
                 clear() // the person asked
@@ -268,6 +271,12 @@ struct SessionMachine: Equatable {
         phase = .starting
         outcome = nil
         screenAway = false
+        waitingSince = nil
+    }
+
+    private mutating func restartInPlace() {
+        phase = .starting // the screen, if away, stays away
+        outcome = nil
         waitingSince = nil
     }
 

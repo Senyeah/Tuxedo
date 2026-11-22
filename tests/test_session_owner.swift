@@ -51,6 +51,7 @@ let events: [(String, SessionEvent)] = [
     ("booting", .booting), ("bootFailed", .bootFailed), ("guestRan", .guestRan),
     ("setupBegan", .setupBegan), ("setupEnded", .setupEnded), ("updateBegan", .updateBegan), ("updateEnded", .updateEnded),
     ("exit shutdown", .engineExited(.shutdown)), ("exit error", .engineExited(.error)),
+    ("exit restart", .engineExited(.restart, canStart: true)),
 ]
 
 enum R { case ok, ignored, refused }
@@ -76,7 +77,7 @@ func expected(_ phase: P, _ name: String) -> R {
     case "setupEnded": return phase == .firstStartSetup ? .ok : phase == .running ? .ignored : .refused
     case "updateBegan": return phase == .running ? .ok : phase == .updatingAdditions ? .ignored : .refused
     case "updateEnded": return phase == .updatingAdditions ? .ok : phase == .running ? .ignored : .refused
-    case "exit shutdown", "exit error": return live.contains(phase) || phase == .shuttingDown || phase == .forceStopped ? .ok : .refused
+    case "exit shutdown", "exit error", "exit restart": return live.contains(phase) || phase == .shuttingDown || phase == .forceStopped ? .ok : .refused
     default: fatalError(name)
     }
 }
@@ -194,10 +195,24 @@ func engineExitWhileAway() {
     // the stopped card restarts its own machine, not another
     check(here.send(.start(b)) == .refused(.otherMachineNotOff(a)), "card blocks another machine")
     check(here.send(.start(a)) == .accepted && here.phase == .starting, "restart from the card")
-    // restart outcome: the owner starts again from the card
+    // a restart that can start goes straight to starting, with the screen where it was
     var restart = machine(in: .running)
-    restart.send(.engineExited(.restart))
-    check(restart.phase == .stopped && restart.send(.start(a)) == .accepted, "restart outcome then start")
+    restart.send(.engineExited(.restart, canStart: true))
+    check(restart.phase == .starting && restart.machine == a && restart.outcome == nil, "restart goes to starting")
+    var restartAway = away(in: .running)
+    restartAway.send(.engineExited(.restart, canStart: true))
+    check(restartAway.phase == .starting && restartAway.screenAway && restartAway.endedAway == nil, "restart while away stays away and is no note")
+    check(restartAway.send(.cancelStart) == .accepted && restartAway.phase == .off, "a restart can be cancelled before it boots")
+    var shutRestart = machine(in: .shuttingDown)
+    shutRestart.send(.engineExited(.restart, canStart: true))
+    check(shutRestart.phase == .starting, "restart while shutting down")
+    // a restart that cannot start shows the card, or is a note when away
+    var noStart = machine(in: .running)
+    noStart.send(.engineExited(.restart, canStart: false))
+    check(noStart.phase == .stopped && noStart.outcome == .restart, "restart that cannot start")
+    var forced = machine(in: .forceStopped)
+    forced.send(.engineExited(.restart, canStart: true))
+    check(forced.phase == .off, "a force stop ends, whatever the outcome")
 }
 
 func oneMachine() {
