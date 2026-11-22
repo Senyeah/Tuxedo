@@ -113,3 +113,53 @@ struct ScrollConverter {
         return value < 0 ? -steps : steps
     }
 }
+
+/// Learns the direction iPadOS applies to the wheel. UIKit's pan gesture has the system's direction in it, GameController's raw value has not.
+/// The two signs of the same scroll step say whether iPadOS reverses the raw value.
+struct ScrollLearner {
+    /// Samples further apart than this, or older than this, are not the same step.
+    static let window: TimeInterval = 0.15
+
+    /// True: iPadOS reverses the raw value (natural scrolling). nil: not learned yet.
+    private(set) var reverse: Bool?
+    private var rawSample: (sign: Int, at: TimeInterval)?
+    private var panSample: (sign: Int, at: TimeInterval)?
+
+    init(reverse: Bool? = nil) { self.reverse = reverse }
+
+    private static func sign(_ v: Double) -> Int { v > 0 ? 1 : (v < 0 ? -1 : 0) }
+
+    /// GameController's vertical value. Up is positive. Returns the new value when it changed.
+    mutating func raw(_ value: Float, at now: TimeInterval) -> Bool? {
+        let s = Self.sign(Double(value))
+        guard s != 0, value.isFinite else { return nil }
+        rawSample = (s, now)
+        return compare(now)
+    }
+
+    /// UIKit's vertical change of the scroll pan since the last call (y runs down). Returns the new value when it changed.
+    mutating func pan(deltaY: Double, at now: TimeInterval) -> Bool? {
+        let s = Self.sign(deltaY)
+        guard s != 0, deltaY.isFinite else { return nil }
+        panSample = (s, now)
+        return compare(now)
+    }
+
+    private mutating func compare(_ now: TimeInterval) -> Bool? {
+        guard let r = rawSample, let p = panSample else { return nil }
+        guard now - r.at <= Self.window, now - p.at <= Self.window, abs(r.at - p.at) <= Self.window else { return nil }
+        rawSample = nil
+        panSample = nil
+        // Content moves up (pan y negative) for a raw up step: natural.
+        let learned = r.sign * p.sign < 0
+        guard learned != reverse else { return nil }
+        reverse = learned
+        return learned
+    }
+
+    /// Forget samples when scrolling stops being tracked.
+    mutating func clearSamples() {
+        rawSample = nil
+        panSample = nil
+    }
+}

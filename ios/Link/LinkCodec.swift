@@ -18,10 +18,10 @@ enum LinkCodec {
     enum Kind {
         static let hello: UInt8 = 1, touch: UInt8 = 2, touchFrame: UInt8 = 3, touchCancel: UInt8 = 4
         static let mouse: UInt8 = 5, key: UInt8 = 6, needKeyframe: UInt8 = 7, videoBitrate: UInt8 = 8
-        static let videoChroma: UInt8 = 9
+        static let videoChroma: UInt8 = 9, keyboardPrefs: UInt8 = 10
         static let videoFormat: UInt8 = 16, videoFrame: UInt8 = 17, audioFormat: UInt8 = 18, audio: UInt8 = 19
         static let state: UInt8 = 20, videoAck: UInt8 = 21, cursorImage: UInt8 = 22, cursorMove: UInt8 = 23
-        static let peerIdentity: UInt8 = 24, fallbackKey: UInt8 = 25, ping: UInt8 = 32
+        static let peerIdentity: UInt8 = 24, fallbackKey: UInt8 = 25, keyboardState: UInt8 = 26, ping: UInt8 = 32
     }
 
     /// A device ID is a UUID text. Names are cut at a character boundary to fit.
@@ -30,9 +30,9 @@ enum LinkCodec {
 
     static func isKnown(_ type: UInt8) -> Bool {
         switch type {
-        case Kind.hello, Kind.touch, Kind.touchFrame, Kind.touchCancel, Kind.mouse, Kind.key, Kind.needKeyframe, Kind.videoBitrate, Kind.videoChroma,
+        case Kind.hello, Kind.touch, Kind.touchFrame, Kind.touchCancel, Kind.mouse, Kind.key, Kind.needKeyframe, Kind.videoBitrate, Kind.videoChroma, Kind.keyboardPrefs,
              Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.videoAck, Kind.cursorImage, Kind.cursorMove,
-             Kind.peerIdentity, Kind.fallbackKey, Kind.ping: return true
+             Kind.peerIdentity, Kind.fallbackKey, Kind.keyboardState, Kind.ping: return true
         default: return false
         }
     }
@@ -63,6 +63,12 @@ enum LinkCodec {
         case let .videoChroma(mode):
             type = Kind.videoChroma
             p.put(mode)
+        case let .keyboardPrefs(wish, hide, hardware):
+            type = Kind.keyboardPrefs
+            p.put(wish); p.put(UInt8(hide ? 1 : 0)); p.put(UInt8(hardware ? 1 : 0))
+        case let .keyboardState(hardware, wanted):
+            type = Kind.keyboardState
+            p.put(UInt8(hardware ? 1 : 0)); p.put(UInt8(wanted ? 1 : 0))
         case let .videoFormat(width, height, sets):
             type = Kind.videoFormat
             p.put(width); p.put(height); p.put(UInt8(min(sets.count, 255)))
@@ -131,6 +137,12 @@ enum LinkCodec {
         case Kind.videoChroma:
             try size(1)
             return .videoChroma(mode: r.u8())
+        case Kind.keyboardPrefs:
+            try size(3)
+            return .keyboardPrefs(wish: r.u8(), hideWithHardware: r.u8() != 0, hardware: r.u8() != 0)
+        case Kind.keyboardState:
+            try size(2)
+            return .keyboardState(hardware: r.u8() != 0, textWanted: r.u8() != 0)
         case Kind.videoFormat:
             guard payload.count >= 9 else { throw LinkCodecError.badPayloadSize(type: type) }
             let w = r.u32(), h = r.u32(), count = Int(r.u8())

@@ -16,6 +16,8 @@ struct LinkCodecTests {
         .key(usage: 0x2C, down: true), .key(usage: 0xE7, down: false),
         .needKeyframe, .videoBitrate(bps: 12_000_000), .videoBitrate(bps: 0), .videoBitrate(bps: UInt32.max),
         .videoChroma(mode: 0), .videoChroma(mode: 1), .videoChroma(mode: 255),
+        .keyboardPrefs(wish: 0, hideWithHardware: true, hardware: false), .keyboardPrefs(wish: 1, hideWithHardware: false, hardware: true),
+        .keyboardState(hardware: true, textWanted: false), .keyboardState(hardware: false, textWanted: true),
         .videoFormat(width: 1920, height: 1080, parameterSets: [Data([1, 2, 3]), Data([4]), Data(repeating: 9, count: 300)]),
         .videoFormat(width: 1, height: 1, parameterSets: []),
         .videoFrame(ptsNanos: UInt64.max - 5, keyframe: true, data: Data(repeating: 7, count: 5000)),
@@ -63,6 +65,12 @@ struct LinkCodecTests {
         check(LinkCodec.encode(.videoChroma(mode: 1)) == Data([9, 0, 0, 0, 1, 1]), "videoChroma layout")
         check(throwsError(raw(9, [])), "short videoChroma")
         check(throwsError(raw(9, [0, 1])), "long videoChroma")
+        check(LinkCodec.encode(.keyboardPrefs(wish: 1, hideWithHardware: true, hardware: false)) == Data([10, 0, 0, 0, 3, 1, 1, 0]), "keyboardPrefs layout")
+        check(throwsError(raw(10, [1, 1])), "short keyboardPrefs")
+        check(throwsError(raw(10, [1, 1, 0, 0])), "long keyboardPrefs")
+        check(LinkCodec.encode(.keyboardState(hardware: true, textWanted: true)) == Data([26, 0, 0, 0, 2, 1, 1]), "keyboardState layout")
+        check(throwsError(raw(26, [1])), "short keyboardState")
+        check(throwsError(raw(26, [1, 0, 0])), "long keyboardState")
         keyExchange()
 
         check(LinkCodec.encode(.cursorMove(x: 0x0102, y: -1, visible: true, serial: 3))

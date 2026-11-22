@@ -10,6 +10,7 @@ enum LinkMessage: Equatable {
     static let protocolVersion: UInt16 = 1
 
     // iPad to phone
+    /// scale: the guest's UI scale the iPad wants (1, 1.5 or 2). Sent again with a new size or scale in a running link.
     case hello(version: UInt16, width: UInt32, height: UInt32, scale: Float, hevc: Bool)
     /// phase 0 down, 1 move, 2 up. x and y are 0...32767 of the picture.
     case touch(slot: UInt8, phase: UInt8, x: UInt16, y: UInt16)
@@ -23,6 +24,8 @@ enum LinkMessage: Equatable {
     case videoBitrate(bps: UInt32)
     /// The colour mode the iPad wants: 0 is 4:2:0, 1 is 4:2:2. The phone goes back to 0 if its encoder cannot make 1.
     case videoChroma(mode: UInt8)
+    /// The iPad's keyboard settings: wish 0 is the iPhone, 1 is this iPad. hardware: a hardware keyboard is on the iPad.
+    case keyboardPrefs(wish: UInt8, hideWithHardware: Bool, hardware: Bool)
 
     // Phone to iPad
     /// parameterSets: HEVC VPS, SPS, PPS in this order.
@@ -37,6 +40,8 @@ enum LinkMessage: Equatable {
     case cursorImage(serial: UInt32, width: UInt16, height: UInt16, hotX: UInt16, hotY: UInt16, bgra: Data)
     /// The cursor image's top left in scanout pixels (may be negative). Only the newest waiting one is sent.
     case cursorMove(x: Int32, y: Int32, visible: Bool, serial: UInt32)
+    /// The phone's keyboard state: a hardware keyboard is on the iPhone, and the guest wants text input.
+    case keyboardState(hardware: Bool, textWanted: Bool)
 
     // iPad to phone
     /// The iPad handled the video frame with this pts (it enqueued or dropped it). Covers every earlier frame too.

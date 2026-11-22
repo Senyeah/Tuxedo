@@ -24,6 +24,13 @@ struct ScreenLogicTests {
         pictureChoices()
         chromaChoice()
         cursor()
+        resolution()
+        settingsStore()
+        sendPlan()
+        scrollLearner()
+        keyboardPlacement()
+        keyText()
+        linkStatus()
         print("screen logic: ok")
     }
 
@@ -249,5 +256,205 @@ struct ScreenLogicTests {
         check(CursorMapping.usesNearest(frame: CGRect(x: 0, y: 0, width: 48, height: 48), imageWidth: 24, screenScale: 1), "twice as big: nearest")
         check(!CursorMapping.usesNearest(frame: CGRect(x: 0, y: 0, width: 36, height: 36), imageWidth: 24, screenScale: 1), "1.5 times: linear")
         check(!CursorMapping.usesNearest(frame: f, imageWidth: 0, screenScale: 2), "no image")
+    }
+
+    static func resolution() {
+        let p = CGSize(width: 1032, height: 1376)
+        let n = ScreenMetrics.pixels(points: p, scale: 2, resolution: .native)
+        check(n.width == 2064 && n.height == 2752, "native is the plain size")
+        let t = ScreenMetrics.pixels(points: p, scale: 2, resolution: .threeQuarters)
+        check(t.width == 1548 && t.height == 2064, "75 percent of an iPad Pro")
+        let h = ScreenMetrics.pixels(points: p, scale: 2, resolution: .half)
+        check(h.width == 1032 && h.height == 1376, "50 percent")
+        let odd = ScreenMetrics.pixels(points: CGSize(width: 1133, height: 744), scale: 2, resolution: .threeQuarters)
+        check(odd.width % 2 == 0 && odd.height % 2 == 0 && odd.width == 1700 && odd.height == 1116, "reduced sizes are even: \(odd)")
+        let tiny = ScreenMetrics.pixels(points: CGSize(width: 1, height: 1), scale: 1, resolution: .half)
+        check(tiny.width == 2 && tiny.height == 2, "never below 2")
+        let aspect = Double(t.width) / Double(t.height), want = 2064.0 / 2752
+        check(abs(aspect - want) < 0.001, "same aspect")
+        check(ResolutionChoice.from(percent: 60) == .native && ResolutionChoice.from(percent: 50) == .half, "unknown percent is native")
+        check(GuestScaleChoice.resolve(nil, shortSide: 2064) == 2 && GuestScaleChoice.resolve(nil, shortSide: 1032) == 1, "automatic scale is the phone's old rule")
+        check(GuestScaleChoice.resolve(1.5, shortSide: 2064) == 1.5 && GuestScaleChoice.resolve(3, shortSide: 2064) == 2, "a pick wins, a bad pick is ignored")
+        var s = ScreenSettings()
+        var v = s.helloValues(area: p, screenScale: 2)
+        check(v.width == 2064 && v.height == 2752 && v.scale == 2, "default hello")
+        s.resolution = .half
+        v = s.helloValues(area: p, screenScale: 2)
+        check(v.width == 1032 && v.scale == 1, "half resolution, automatic scale drops to 1")
+        s.guestScale = 2
+        v = s.helloValues(area: p, screenScale: 2)
+        check(v.scale == 2, "explicit scale")
+    }
+
+    static func settingsStore() {
+        let d = UserDefaults(suiteName: "test.screen.settings")!
+        d.removePersistentDomain(forName: "test.screen.settings")
+        var s = ScreenSettings.load(d)
+        check(s == ScreenSettings(), "defaults")
+        check(s.sendMouse && s.sendKeyboard && s.pointerSpeed == 1 && s.scrollDirection == .system && s.swapScrollAxes && s.hideKeyboardWithHardware && s.keyboardWish == .phone && s.bitrateMbit == 12 && !s.chroma422 && s.soundOn && s.volume == 1 && s.guestScale == nil, "default values")
+        s.sendMouse = false
+        s.pointerSpeed = 7
+        s.scrollDirection = .standard
+        s.swapScrollAxes = false
+        s.sendKeyboard = false
+        s.keyboardWish = .pad
+        s.hideKeyboardWithHardware = false
+        s.bitrateMbit = 30
+        s.resolution = .threeQuarters
+        s.guestScale = 1.5
+        s.chroma422 = true
+        s.soundOn = false
+        s.volume = 0.4
+        s.save(d)
+        let back = ScreenSettings.load(d)
+        check(back.pointerSpeed == 3, "speed is clamped")
+        s.pointerSpeed = 3
+        check(back == s, "round trip")
+        check(d.string(forKey: "screen.keyboardOn") == "ipad" && d.integer(forKey: "screen.resolutionPercent") == 75 && d.double(forKey: "screen.guestScale") == 1.5, "keys")
+        s.guestScale = nil
+        s.save(d)
+        check(d.object(forKey: "screen.guestScale") == nil && ScreenSettings.load(d).guestScale == nil, "automatic scale removes the key")
+        d.set(99.0, forKey: "screen.pointerSpeed")
+        d.set("sideways", forKey: "screen.scrollDirection")
+        d.set(5.0, forKey: "screen.volume")
+        let bad = ScreenSettings.load(d)
+        check(bad.pointerSpeed == 3 && bad.scrollDirection == .system && bad.volume == 1, "bad values are repaired")
+        check(PointerSpeed.clamp(.nan) == 1 && PointerSpeed.clamp(0.01) == 0.25, "speed range")
+        check(SoundSettings.gain(on: false, volume: 0.8) == 0 && SoundSettings.gain(on: true, volume: 0.8) == 0.8, "mute gives no gain")
+        check(ScrollDirectionChoice.system.reverses(learned: nil) && !ScrollDirectionChoice.system.reverses(learned: false) && ScrollDirectionChoice.system.reverses(learned: true), "system follows the learned value, old way until then")
+        check(ScrollDirectionChoice.natural.reverses(learned: false) && !ScrollDirectionChoice.standard.reverses(learned: true), "fixed choices ignore it")
+        d.removePersistentDomain(forName: "test.screen.settings")
+    }
+
+    static func sendPlan() {
+        var s = ScreenSettings()
+        s.bitrateMbit = 20
+        s.chroma422 = true
+        s.keyboardWish = .pad
+        let after = SettingsSend.afterHello(s, padHardware: true)
+        check(after == [.videoBitrate(bps: 20_000_000), .videoChroma(mode: 1), .keyboardPrefs(wish: 1, hideWithHardware: true, hardware: true)], "messages after hello")
+        check(SettingsSend.hello.message(s, padHardware: false) == nil, "hello is made by the model")
+        var d = SendDebounce()
+        check(d.isEmpty && d.nextDue == nil && d.take(now: 5).isEmpty, "empty")
+        d.note(.bitrate, now: 10)
+        d.note(.hello, now: 10.1)
+        check(d.nextDue == 10.3, "bitrate waits 0.3 s")
+        check(d.take(now: 10.29).isEmpty, "not yet")
+        d.note(.bitrate, now: 10.25)
+        check(d.take(now: 10.4) == [.hello], "a newer change restarts the wait")
+        check(d.take(now: 10.56) == [.bitrate], "bitrate is due 0.3 s after its last change")
+        d.note(.chroma, now: 20)
+        check(d.take(now: 20) == [.chroma], "a switch goes at once")
+        d.note(.hello, now: 30)
+        d.cancel(.hello)
+        check(d.isEmpty, "cancel")
+        d.note(.keyboard, now: 1)
+        d.clear()
+        check(d.isEmpty, "clear")
+    }
+
+    static func scrollLearner() {
+        var l = ScrollLearner()
+        check(l.reverse == nil, "starts unlearned")
+        check(l.raw(0, at: 1) == nil && l.pan(deltaY: 0, at: 1) == nil, "zero is ignored")
+        check(l.raw(2, at: 1) == nil, "one sample alone learns nothing")
+        check(l.pan(deltaY: -12, at: 1.02) == true && l.reverse == true, "up step, content up: natural")
+        check(l.raw(1, at: 2) == nil && l.pan(deltaY: -5, at: 2.01) == nil && l.reverse == true, "same answer is no change")
+        check(l.pan(deltaY: 8, at: 3) == nil, "the pan may come first")
+        check(l.raw(1, at: 3.01) == false && l.reverse == false, "up step, content down: standard")
+        check(l.raw(-1, at: 4) == nil, "sample")
+        check(l.pan(deltaY: 3, at: 4.5) == nil && l.reverse == false, "stale samples do not count")
+        check(l.pan(deltaY: -3, at: 5) == nil, "sample")
+        check(l.raw(.nan, at: 5.01) == nil && l.reverse == false, "NaN is ignored")
+        check(l.raw(1, at: 6) == nil, "raw")
+        l.clearSamples()
+        check(l.pan(deltaY: -4, at: 6.01) == nil && l.reverse == false, "cleared samples are gone")
+        var k = ScrollLearner(reverse: true)
+        check(k.raw(-3, at: 1) == nil && k.pan(deltaY: 9, at: 1.01) == nil && k.reverse == true, "stored value is kept when it agrees")
+        check(k.raw(-3, at: 2) == nil && k.pan(deltaY: -9, at: 2.01) == false && k.reverse == false, "a down step with content up is standard")
+    }
+
+    static func keyboardPlacement() {
+        typealias P = KeyboardPlacement
+        var i = P.Inputs()
+        check(P.venue(i) == .none, "nothing wanted")
+        i.wanted = true
+        check(P.venue(i) == .phone, "unlinked: the phone")
+        i.wish = .pad
+        check(P.venue(i) == .phone, "the wish only counts while linked")
+        i.linked = true
+        check(P.venue(i) == .pad, "linked and the wish is the iPad")
+        i.phoneHardware = true
+        check(P.venue(i) == .none, "hardware on the phone hides it")
+        i.hideWithHardware = false
+        check(P.venue(i) == .pad, "hide setting off: shows")
+        i.hideWithHardware = true
+        i.phoneHardware = false
+        i.padHardware = true
+        check(P.venue(i) == .none, "hardware on the iPad hides it")
+        i.linked = false
+        check(P.venue(i) == .phone, "unlinked: the iPad's keyboard does not count")
+        i.linked = true
+        i.padHardware = false
+        i.wish = .phone
+        check(P.venue(i) == .phone, "linked, wish iPhone")
+        i.wanted = false
+        check(P.venue(i) == .none, "no text wanted")
+        check(P.Wish(wire: 1) == .pad && P.Wish(wire: 0) == .phone && P.Wish(wire: 9) == .phone, "wire values")
+        check(P.text(i, .none).contains("venue=none") && P.text(i, .none).contains("wish=iphone"), "log text")
+
+        var k = KeyboardIntent()
+        k.update(wanted: false, allowed: true)
+        check(!k.open, "nothing")
+        k.update(wanted: true, allowed: true)
+        check(k.open, "the guest wants text: opens")
+        k.update(wanted: false, allowed: true)
+        check(!k.open, "the guest is done: closes")
+        k.toggle()
+        check(k.open, "the owner opens it")
+        k.update(wanted: true, allowed: true)
+        k.update(wanted: false, allowed: true)
+        check(k.open, "the owner's keyboard stays when the guest is done")
+        k.toggle()
+        check(!k.open, "the owner closes it")
+        k.update(wanted: true, allowed: true)
+        check(k.open, "guest opens again")
+        k.hidBySystem()
+        check(!k.open, "system hide")
+        k.update(wanted: true, allowed: true)
+        check(!k.open, "no new request, stays down")
+        k.update(wanted: false, allowed: true)
+        k.update(wanted: true, allowed: true)
+        check(k.open, "a new request opens it")
+        k.update(wanted: true, allowed: false)
+        check(!k.open, "no longer allowed: closes")
+        k.update(wanted: true, allowed: true)
+        check(!k.open, "wanted all along: not news when allowed again")
+        k.reset()
+        check(!k.open, "reset")
+    }
+
+    static func keyText() {
+        check(KeyText.key(for: "a")! == (0x04, false) && KeyText.key(for: "z")! == (0x1D, false), "letters")
+        check(KeyText.key(for: "A")! == (0x04, true), "capital needs shift")
+        check(KeyText.key(for: "1")! == (0x1E, false) && KeyText.key(for: "9")! == (0x26, false) && KeyText.key(for: "0")! == (0x27, false), "digits")
+        check(KeyText.key(for: "!")! == (0x1E, true) && KeyText.key(for: ")")! == (0x27, true), "shifted digits")
+        check(KeyText.key(for: "\n")! == (0x28, false) && KeyText.key(for: " ")! == (0x2C, false) && KeyText.key(for: "\t")! == (0x2B, false), "return, space, tab")
+        check(KeyText.key(for: "-")! == (0x2D, false) && KeyText.key(for: "_")! == (0x2D, true) && KeyText.key(for: "\\")! == (0x31, false) && KeyText.key(for: "\"")! == (0x34, true), "punctuation")
+        check(KeyText.key(for: "é") == nil && KeyText.key(for: "😀") == nil && KeyText.key(for: "\r\n") == nil, "no key for other text")
+    }
+
+    static func linkStatus() {
+        check(LinkStatus.signal(inMetrics: "aware signal=-55.0 throughputCeiling=1 capacityRatio=-") == -55, "signal")
+        check(LinkStatus.signal(inMetrics: "aware signal=- throughputCeiling=1") == nil && LinkStatus.signal(inMetrics: "aware metrics: no path") == nil, "no signal")
+        var st = LinkStatus()
+        check(st.lines.first == LinkStatus.Line(title: "Link", value: "Not linked") && st.lines.count == 7, "empty status")
+        st = LinkStatus(transport: "Wi-Fi Aware", signalDbm: -61, rttMs: 4.4, fps: 59.6, mbit: 11.96, size: CGSize(width: 2064, height: 2752), colour: "4:2:0 8 bit")
+        let v = Dictionary(uniqueKeysWithValues: st.lines.map { ($0.title, $0.value) })
+        check(v["Signal strength"] == "-61 dBm" && v["Round trip time"] == "4 ms" && v["Frames per second"] == "60" && v["Bit rate in use"] == "12.0 Mbit/s" && v["Stream size"] == "2064 x 2752" && v["Colour"] == "4:2:0 8 bit", "lines")
+        st.signalDbm = nil
+        check(st.lines[1].value == "Not reported", "aware without signal")
+        st.transport = "Network"
+        check(st.lines[1].value == "Not available", "network has no signal")
     }
 }
