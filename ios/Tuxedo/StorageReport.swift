@@ -342,12 +342,11 @@ enum StorageReports {
 
 enum StorageWalk {
     /// The tree under a folder, by allocated size (`totalFileAllocatedSize`, so a sparse disk counts what it holds).
-    /// A link is not followed and the depth has no cut, so a folder that is deleted whole is counted whole. `unreadable` is set when a folder could not be listed. Call it off the main thread.
+    /// A link is not followed (its isDirectory is false, and its own size is counted) and the depth has no cut, so a folder that is deleted whole is counted whole. `unreadable` is set when a folder could not be listed. Call it off the main thread.
     nonisolated static func tree(_ url: URL, unreadable: inout Bool) -> StorageNode? {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey]
         guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
         let name = url.lastPathComponent
-        if values.isSymbolicLink == true { return .file(name, 0, modified: values.contentModificationDate) }
         guard values.isDirectory == true else {
             let size = values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0
             return .file(name, Int64(size), modified: values.contentModificationDate)
