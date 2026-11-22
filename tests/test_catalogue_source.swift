@@ -94,6 +94,12 @@ struct CatalogueSourceTests {
             if case .failure(let e) = none.result { check(e.kind == kind, "failure without cache keeps its kind") } else { check(false, "failure without cache") }
         }
 
+        // Only a 200 answer carries a list.
+        for code in [0, 204, 301, 304, 400, 404, 429, 500, 503] {
+            if case .failure(let e) = LinuxCatalogue.answer(live, status: code) { check(e.kind == .serverError, "status \(code)") } else { check(false, "status \(code) must fail") }
+        }
+        check((try? LinuxCatalogue.answer(live, status: 200).get()) == live, "status 200 passes the body")
+
         // Bad data in a 200 answer (a captive portal page) uses the saved list too; the cache keeps the old good bytes.
         let portal = CatalogueResolve.resolve(.success(Data("<html>Log in to Wi-Fi</html>".utf8)), source: builtIn, saved: cache, now: now)
         if case .success(let o) = portal.result { check(o.saved?.because == .badData, "portal page") } else { check(false, "portal page") }

@@ -124,6 +124,11 @@ enum LinuxCatalogue {
         return !list.isEmpty && list.allSatisfy { ($0.minBuild ?? 0) > appBuild }
     }
 
+    /// Only a 200 answer has a list; any other status is a server error.
+    static func answer(_ data: Data, status: Int) -> Result<Data, CatalogueFailure> {
+        status == 200 ? .success(data) : .failure(CatalogueFailure.status(status))
+    }
+
     /// One request. A non-200 answer is a server error; no answer is offline.
     static func fetchData(_ url: URL) async -> Result<Data, CatalogueFailure> {
         var request = URLRequest(url: url)
@@ -131,8 +136,7 @@ enum LinuxCatalogue {
         request.timeoutInterval = 20
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            return status == 200 ? .success(data) : .failure(CatalogueFailure.status(status))
+            return answer(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
         } catch {
             return .failure(CatalogueFailure.transport(error))
         }
