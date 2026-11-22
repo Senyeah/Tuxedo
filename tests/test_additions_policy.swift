@@ -318,6 +318,34 @@ struct AdditionsPolicyTests {
         s.apply(AdditionsFeed.decode(feed([(47, step("j2", 0, "running", "Again"))]))!)
         check("a new job id starts new progress", s.job?.id == "j2" && s.job?.steps.count == 1 && s.job?.log == "" && s.job?.done == nil)
 
+        // new optional fields: pct on running, code on failed; events without them stay valid
+        var rich = AdditionsState()
+        let stepRaw = { (i: Int, rest: String) in "{\"t\":\"step\",\"job\":\"jr\",\"i\":\(i)," + rest + "}" }
+        rich.apply(AdditionsFeed.decode(feed([
+            (60, stepRaw(0, "\"status\":\"running\",\"msg\":\"Installing applications\",\"pct\":42")),
+            (61, stepRaw(1, "\"status\":\"failed\",\"msg\":\"The disk is full\",\"code\":\"no_space\"")),
+            (62, stepRaw(2, "\"status\":\"running\",\"msg\":\"Waiting for the internet\"")),
+            (63, stepRaw(3, "\"status\":\"running\",\"msg\":\"x\",\"pct\":101")),
+            (64, stepRaw(4, "\"status\":\"running\",\"msg\":\"x\",\"pct\":\"7\",\"code\":\"\"")),
+            (65, stepRaw(5, "\"status\":\"skipped\",\"msg\":\"Skipped: it needs step 2, Setting up the account\"")),
+        ]))!)
+        check("pct on a running step", rich.job?.steps[0] == .init(status: .running, message: "Installing applications", pct: 42))
+        check("code on a failed step", rich.job?.steps[1]?.code == "no_space" && rich.job?.steps[1]?.pct == nil && rich.job?.steps[1]?.status == .failed)
+        check("a running step with no pct has none", rich.job?.steps[2]?.pct == nil && rich.job?.steps[2]?.code == nil)
+        check("a pct out of range, of the wrong type, and an empty code are dropped", rich.job?.steps[3]?.pct == nil && rich.job?.steps[4]?.pct == nil
+              && rich.job?.steps[4]?.code == nil && rich.job?.steps[3]?.status == .running)
+        check("a skipped step has no code", rich.job?.steps[5]?.code == nil && rich.job?.steps[5]?.status == .skipped)
+        rich.apply(AdditionsFeed.decode(feed([(68, stepRaw(6, "\"status\":\"skipped\",\"msg\":\"Skipped: it needs the account step\",\"needs\":\"user.setup\"")),
+                                              (69, stepRaw(7, "\"status\":\"skipped\",\"msg\":\"x\",\"needs\":7"))]))!)
+        check("needs names the step a skipped step needed", rich.job?.steps[6]?.needs == "user.setup" && rich.job?.steps[7]?.needs == nil)
+        rich.apply(AdditionsFeed.decode(feed([(76, stepRaw(0, "\"status\":\"running\",\"msg\":\"Waiting for the internet\""))]))!)
+        check("a running event with no pct replaces the last one", rich.job?.steps[0]?.pct == nil)
+        rich.apply(AdditionsFeed.decode(feed([(77, stepRaw(0, "\"status\":\"ok\",\"msg\":\"Done\""))]))!)
+        check("a finished step has no pct", rich.job?.steps[0] == .init(status: .ok, message: "Done"))
+        let oldStep = AdditionsFeed.decode(feed([(70, step("jo", 0, "failed", "No network"))]))!
+        if case .step(_, _, _, _, let code, let pct, let needs) = oldStep.events[0].event { check("an old failed event has no code, pct or needs", code == nil && pct == nil && needs == nil) }
+        else { check("an old failed event decodes", false) }
+
         var local = AdditionsState()
         local.beginJob(id: "mine")
         local.apply(AdditionsFeed.decode(feed([(1, step("old", 0, "running", "Late")), (2, log("old", "late")), (3, step("mine", 0, "ok", "Fine"))]))!)

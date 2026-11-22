@@ -10,6 +10,7 @@ import json
 import os
 import re
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -28,7 +29,8 @@ DESKTOP_PACKAGES = (("labwc", "labwc"), ("plasma", "plasma-workspace"), ("xfce",
 SSH_CONF = "/etc/ssh/sshd_config.d/10-tux.conf"
 MARKER_NAME_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}\Z")  # the name that tux-console-login accepts
 
-Result = namedtuple("Result", "rc out")
+Result = namedtuple("Result", "rc out cancelled", defaults=(False,))
+STATUS_FD = "@status-fd@"  # argv token for the status pipe number
 
 
 def log(*a):
@@ -52,13 +54,46 @@ class Runner:
 
     PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-    def run(self, argv, input=None, timeout=None, env=None, on_output=None):
+    def __init__(self, cancel_every=5.0, grace=10.0):
+        self.cancel_every, self.grace = cancel_every, grace
+
+    def run(self, argv, input=None, timeout=None, env=None, on_output=None, cancel=None, on_status=None, grace=None):
+        # cancel() true: SIGTERM to the group, SIGKILL after grace; on_status gets the lines of the pipe that STATUS_FD names
+        grace = self.grace if grace is None else grace
         e = dict(os.environ, PATH=self.PATH, LC_ALL="C", **(env or {}))
+        st_r = st_w = None
+        if on_status:
+            st_r, st_w = os.pipe()
+            argv = [a.replace(STATUS_FD, str(st_w)) for a in argv]
         try:
             p = subprocess.Popen(argv, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=e)
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=e, start_new_session=True,
+                                 pass_fds=(st_w,) if st_w is not None else ())
         except OSError as err:
+            for fd in (st_r, st_w):
+                if fd is not None:
+                    os.close(fd)
             return Result(127, "%s: %s\n" % (argv[0], err.strerror))
+        if st_w is not None:
+            os.close(st_w)
+
+        def group(sig):
+            try:
+                os.killpg(p.pid, sig)
+            except OSError:
+                pass
+
+        try:
+            return self._pump(p, st_r, input, timeout, on_output, cancel, on_status, grace, group)
+        finally:
+            if p.poll() is None:  # an exception left the program running: end its whole group
+                group(signal.SIGKILL)
+            p.wait()
+            p.stdout.close()
+            if st_r is not None:
+                os.close(st_r)
+
+    def _pump(self, p, st_r, input, timeout, on_output, cancel, on_status, grace, group):
         if input is not None:
             try:
                 p.stdin.write(input.encode())
@@ -66,40 +101,65 @@ class Runner:
             except OSError:
                 pass
         dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        out = []
+        out, lines = [], [b""]
         fd = p.stdout.fileno()
+        live = {fd} | ({st_r} if st_r is not None else set())
         deadline = time.monotonic() + timeout if timeout else None
+        tick = min(1.0, self.cancel_every)
+        next_ask, term_at, killed = time.monotonic() + self.cancel_every, None, False
 
         def take(block):
-            if not select.select([fd], [], [], block)[0]:
+            ready = select.select(sorted(live), [], [], block)[0] if live else []
+            if not ready:
                 return None
-            b = os.read(fd, 4096)
-            if not b:
-                return False
-            t = dec.decode(b)
-            out.append(t)
-            if on_output and t:
-                on_output(t)
+            for r in ready:
+                b = os.read(r, 4096)
+                if not b:
+                    live.discard(r)
+                    if r == fd:
+                        return False
+                elif r == fd:
+                    t = dec.decode(b)
+                    out.append(t)
+                    if on_output and t:
+                        on_output(t)
+                else:
+                    parts = (lines[0] + b).split(b"\n")
+                    lines[0] = parts.pop()
+                    for line in parts:
+                        on_status(line.decode("utf-8", "replace"))
             return True
 
         while True:
-            got = take(1.0)
+            got = take(tick)
             if got is False:
                 break
             if got is None and p.poll() is not None:
                 while take(0):
                     pass
                 break
-            if deadline and time.monotonic() > deadline:
-                p.kill()
+            now = time.monotonic()
+            if cancel and term_at is None and now >= next_ask:
+                asked = cancel()
+                next_ask = time.monotonic() + self.cancel_every  # counted from the end of the poll
+                if asked:
+                    term_at = time.monotonic()
+                    group(signal.SIGTERM)
+            if term_at is not None and not killed and now - term_at >= grace:
+                killed = True
+                group(signal.SIGKILL)
+            if deadline and now > deadline:
+                group(signal.SIGKILL)
                 out.append("\n[timeout]\n")
                 break
         rc = p.wait()
-        p.stdout.close()
+        while st_r in live and select.select([st_r], [], [], 0)[0]:  # the last lines of the status pipe
+            if not take(0):
+                break
         tail = dec.decode(b"", final=True)
         if tail:
             out.append(tail)
-        return Result(rc, "".join(out))
+        return Result(rc, "".join(out), term_at is not None and rc != 0)  # a program that ended well was not cancelled
 
 
 def parse_passwd(text):
@@ -354,6 +414,14 @@ def account_caps(root):
     }
 
 
+def disk_free_mb(root="/"):
+    try:
+        st = os.statvfs(host_path(root, "/"))
+        return st.f_bavail * st.f_frsize // 1000000
+    except OSError:
+        return None
+
+
 def desktops_of(pk):
     return [d for d, p in DESKTOP_PACKAGES if p in pk]
 
@@ -378,11 +446,7 @@ def build_caps(runner=None, root="/", catalogue=None, connect=tcp_connect):
         if isinstance(a.get("id"), str) and a.get("packages"):
             apps[a["id"]] = all(p in pk for p in a["packages"])
     desktop = desktop_of(pk, root)
-    try:
-        st = os.statvfs(host_path(root, "/"))
-        free = st.f_bavail * st.f_frsize // 1000000
-    except OSError:
-        free = 0
+    free = disk_free_mb(root) or 0
     host = (read_text(root, "/etc/hostname") or "").strip() or socket.gethostname()
     return {
         "installed": {p: pk.get(p) for p in TUX_PACKAGES},

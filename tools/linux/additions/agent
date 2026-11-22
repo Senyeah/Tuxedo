@@ -7,7 +7,9 @@ import atexit
 import base64
 import errno
 import hashlib
+import http.client
 import json
+import math
 import os
 import re
 import secrets
@@ -38,6 +40,9 @@ POLICY_TEXT = "#!/bin/sh\nexit 101\n"  # 101: no service starts while a package 
 LOGIN_SHELLS_OFF = ("nologin", "false")
 FILE_MAX = 1 << 20
 APT_TIMEOUT = 3 * 3600
+REPAIR_TIMEOUT = 600  # no archive and no network: fail soon
+APT_GRACE = 60  # dpkg stops at a safe point on SIGTERM
+CANCEL_POLL = 2  # seconds; the poll blocks the read loop
 STOCK_SUDOERS = "tux ALL=(ALL) NOPASSWD:ALL\n"  # /etc/sudoers.d/tux in the stock images
 
 NAME_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}\Z")
@@ -51,15 +56,30 @@ KEY_MAX = 4096
 PASSWORD_MAX = 128
 SCRUB_MIN = 4  # a shorter secret would damage every log line it matches
 DST_PREFIXES = ("/etc/", "/usr/local/bin/", "/usr/share/")
+APT_COMMON = ["-o", "Acquire::Retries=3", "-o", "DPkg::Lock::Timeout=120"]  # slow mirrors and held locks are normal
+APT_ENV = {"DEBIAN_FRONTEND": "noninteractive"}
+APT_STATUS = ["-o", "APT::Status-Fd=" + caps_mod.STATUS_FD]  # Agent.run drops it when nobody reads it
 APT_OPTS = ["-y", "-o", "Dpkg::Use-Pty=0", "-o", "APT::Color=0", "-o", "Dpkg::Options::=--force-confdef",
-            "-o", "Dpkg::Options::=--force-confold"]
+            "-o", "Dpkg::Options::=--force-confold"] + APT_COMMON + APT_STATUS
 NETWORK_ACTIONS = ("desktop.install", "apps.install", "system.update")
+NET_WAIT = 180  # the design gives the network 3 minutes
+NET_PROBE = 5
+REPAIR_FLAGS = ["--no-remove", "--no-install-recommends"]  # a repair must not remove a package of the person
+NET_EVENT = 10
 
-Planned = namedtuple("Planned", "i action clean error")
+PROGRESS_MIN_GAP = 2.0  # fewer events: the host keeps a small ring
+# apt counts each phase from 0 to 100; these ranges make one percent for the step
+PCT_RANGES = {"update": (0, 10), "download": (10, 50), "install": (50, 100)}
+
+Planned = namedtuple("Planned", "i action clean error code", defaults=(None,))
 
 
 class StepError(Exception):
-    """A step ends failed. The text is the one-line message of the event."""
+    """A step ends failed. The text is the one-line message of the event. code is the machine word of the event."""
+
+    def __init__(self, msg="", code=None):
+        super().__init__(msg)
+        self.code = code
 
 
 class Cancelled(Exception):
@@ -132,7 +152,7 @@ def validate_catalogue(cat):
 
 def check_name(name):
     if not isinstance(name, str) or not NAME_RE.match(name):
-        raise StepError("The user name is not valid")
+        raise StepError("The user name is not valid", "account_refused")
     return name
 
 
@@ -150,7 +170,7 @@ def check_port(port, lo=1, hi=65535):
 
 def check_password(pw):
     if not isinstance(pw, str) or len(pw) > PASSWORD_MAX or any(ord(c) < 32 or ord(c) == 127 for c in pw):
-        raise StepError("The password is not valid")
+        raise StepError("The password is not valid", "password_refused")
     return pw
 
 
@@ -274,9 +294,9 @@ def plan_job(raw_steps, cat):
     out = []
     for i, s in enumerate(raw_steps):
         try:
-            out.append(Planned(i, s.get("action") if isinstance(s, dict) else None, validate_step(s, cat), None))
+            out.append(Planned(i, s.get("action") if isinstance(s, dict) else None, validate_step(s, cat), None, None))
         except StepError as e:
-            out.append(Planned(i, s.get("action") if isinstance(s, dict) else None, None, str(e)))
+            out.append(Planned(i, s.get("action") if isinstance(s, dict) else None, None, str(e), e.code))
     return out
 
 
@@ -286,9 +306,38 @@ def secrets_of(raw_steps):
 
 
 def scrub(text, secrets):
-    for s in secrets:
+    for s in sorted(secrets, key=len, reverse=True):  # a secret inside another one goes second
         text = text.replace(s, "***")
     return text
+
+
+class Progress:
+    """Percent of one step from APT::Status-Fd lines. It never goes down."""
+
+    def __init__(self, emit, clock=time.monotonic, gap=PROGRESS_MIN_GAP):
+        self.emit, self.clock, self.gap = emit, clock, gap
+        self.mode = "install"  # "update" for apt-get update
+        self.value = 0
+        self.sent = None
+        self.at = None
+
+    def line(self, text):
+        f = text.strip().split(":")
+        if len(f) < 3 or f[0] not in ("pmstatus", "dlstatus"):
+            return
+        try:
+            pct = float(f[2])
+        except ValueError:
+            return
+        if not math.isfinite(pct):
+            return
+        kind = "install" if f[0] == "pmstatus" else ("update" if self.mode == "update" else "download")
+        lo, hi = PCT_RANGES[kind]
+        self.value = max(self.value, min(100, max(0, int(lo + (hi - lo) * min(100.0, max(0.0, pct)) / 100))))
+        now = self.clock()
+        if self.value != self.sent and (self.sent is None or now - self.at >= self.gap):
+            self.sent, self.at = self.value, now
+            self.emit(self.value)
 
 
 def apt_install_argv(packages):
@@ -570,24 +619,33 @@ class HttpLink:
 
 
 class LogSink:
-    """Collects output and sends it as log events of 4 KB at most."""
+    """Log events of 4 KB at most. The last len(secret)-1 characters wait, so a secret cut by two reads is found."""
 
     def __init__(self, emit, secrets, chunk=LOG_CHUNK, interval=1.0, clock=time.monotonic):
         self.emit, self.secrets, self.chunk, self.interval, self.clock = emit, secrets, chunk, interval, clock
+        self.hold = max((len(x) for x in secrets), default=1) - 1
+        self.tail = ""
         self.buf = ""
         self.last = clock()
 
     def add(self, text):
-        self.buf += scrub(text, self.secrets)
+        data = scrub(self.tail + text, self.secrets)
+        cut = max(0, len(data) - self.hold)
+        self.buf += data[:cut]
+        self.tail = data[cut:]
         if len(self.buf.encode("utf-8")) >= self.chunk or self.clock() - self.last >= self.interval:
-            self.flush()
+            self.send()
+
+    def send(self):
+        for part in split_utf8(self.buf, self.chunk):
+            self.emit(part)
+        self.buf = ""
+        self.last = self.clock()
 
     def flush(self):
-        if self.buf:
-            for part in split_utf8(self.buf, self.chunk):
-                self.emit(part)
-            self.buf = ""
-        self.last = self.clock()
+        self.buf += self.tail
+        self.tail = ""
+        self.send()
 
 
 # ---- the agent ----
@@ -595,7 +653,7 @@ class LogSink:
 class Agent:
     def __init__(self, n, runner=None, tree=None, root="/", link=None, catalogue=None, sleep=time.sleep,
                  clock=time.monotonic, connect=caps_mod.tcp_connect, min_poll=1.0, idle=IDLE_SECONDS,
-                 version=None):
+                 version=None, free_mb=None, progress_gap=PROGRESS_MIN_GAP, apt_grace=APT_GRACE):
         self.n = n
         self.runner = runner or caps_mod.Runner()
         self.tree = tree or os.path.dirname(os.path.abspath(__file__))
@@ -604,6 +662,10 @@ class Agent:
         self.link = link or HttpLink()
         self.cat = catalogue or load_catalogue(self.tree)
         self.sleep, self.clock, self.connect = sleep, clock, connect
+        self.free_mb = free_mb or (lambda: caps_mod.disk_free_mb(root))
+        self.progress_gap, self.apt_grace = progress_gap, apt_grace
+        self.repair_error = None
+        self.net_failed = False
         self.min_poll, self.idle = min_poll, idle
         self.version = version or self._tree_version()
         self.last_job = None
@@ -616,6 +678,10 @@ class Agent:
         self.after_done = []
         self.reboot = False
         self.reboot_after = False
+        self.step_i = 0
+        self.step_label = ""
+        self.progress = None
+        self.repaired = False
 
     def _tree_version(self):
         try:
@@ -656,31 +722,105 @@ class Agent:
         self.post(ev)
         return c
 
-    def step_event(self, i, status, msg=""):
-        self.post({"t": "step", "job": self.job_id, "i": i, "status": status, "msg": one_line(msg)})
+    def step_event(self, i, status, msg="", code=None, pct=None, needs=None):
+        ev = {"t": "step", "job": self.job_id, "i": i, "status": status, "msg": one_line(scrub(msg, self.secrets))}
+        if code:
+            ev["code"] = code
+        if needs:
+            ev["needs"] = needs
+        if pct is not None:
+            ev["pct"] = pct
+        self.post(ev)
 
     # running programs for a step: the output goes to the log
-    def run(self, argv, input=None, timeout=None, env=None, quiet=False):
+    def run(self, argv, input=None, timeout=None, env=None, quiet=False, cancellable=False, on_status=None, grace=None):
+        if on_status is None:
+            argv = self._no_status(argv)
         if self.sink is not None and not quiet:
-            self.sink.add("$ %s\n" % " ".join(argv))
+            self.sink.add("$ %s\n" % " ".join(self._no_status(argv)))
+        more = {}
+        if cancellable:
+            more["cancel"] = self.cancel_requested
+        if on_status is not None:
+            more["on_status"] = on_status
+        if grace is not None:
+            more["grace"] = grace
         r = self.runner.run(argv, input=input, timeout=timeout, env=env,
-                            on_output=None if (quiet or self.sink is None) else self.sink.add)
+                            on_output=None if (quiet or self.sink is None) else self.sink.add, **more)
         if self.sink is not None:
             self.sink.flush()
+        if r.cancelled:
+            raise Cancelled()
         return r
 
     def apt(self, argv):
         self.check_cancel()
-        return self.run(argv, timeout=APT_TIMEOUT, env={"DEBIAN_FRONTEND": "noninteractive"})
+        self.repair()
+        mode = "update" if "update" in argv else "install"
+        if self.progress:
+            self.progress.mode = mode
+        return self.run(argv, timeout=APT_TIMEOUT, env=APT_ENV, cancellable=True, grace=self.apt_grace,
+                        on_status=self.progress.line if self.progress else None)
+
+    def repair(self):
+        """A cancel or a power loss leaves packages half done: finish them before apt starts. It never removes one."""
+        if self.repair_error:
+            raise self.repair_error
+        if self.repaired:
+            return
+        self.repaired = True
+        kw = {"timeout": REPAIR_TIMEOUT, "env": APT_ENV, "cancellable": True, "grace": self.apt_grace}
+        r = self.run(["dpkg", "--audit"], env=APT_ENV, cancellable=True)
+        if r.rc != 0 or not r.out.strip():
+            return
+        self.run(["dpkg", "--configure", "-a", "--force-confdef", "--force-confold"], **kw)
+        r = self.run(["apt-get", "-f", "install"] + REPAIR_FLAGS + APT_OPTS, **kw)
+        if r.rc != 0:
+            if "No space left on device" in r.out:
+                err = StepError("The disk is full", "no_space")
+            elif not caps_mod.have_network(self.root, self.connect):
+                err = StepError("An interrupted install needs the internet to finish", "apt")
+            else:
+                err = StepError("Linux could not finish an interrupted install", "apt")
+            self.repair_error = err
+            raise err
+
+    def apt_run(self, argv, what, code="apt"):
+        r = self.apt(argv)
+        if r.rc != 0:
+            raise self.apt_fail(r, what, code)
+        return r
+
+    def apt_fail(self, r, what, code="apt"):
+        if "No space left on device" in r.out:
+            return StepError("The disk is full", "no_space")
+        if "Could not get lock" in r.out or "Unable to acquire the dpkg" in r.out:
+            return StepError("Another program is using the package manager", code)
+        return StepError(what, code)
+
+    @staticmethod
+    def _no_status(argv):
+        out, skip = [], False
+        for i, x in enumerate(argv):
+            if skip:
+                skip = False
+            elif x == "-o" and i + 1 < len(argv) and argv[i + 1] == APT_STATUS[1]:
+                skip = True
+            else:
+                out.append(x)
+        return out
+
+    def cancel_requested(self):
+        if self.stopping:
+            return True
+        try:
+            state, _ = self.link.get(None, timeout=CANCEL_POLL)
+        except (OSError, http.client.HTTPException):
+            return False  # no answer is no cancel
+        return bool(self.job_id and state.get("cancel_job") == self.job_id)  # a bare cancel is another job's
 
     def check_cancel(self):
-        if self.stopping:
-            raise Cancelled()
-        try:
-            state, _ = self.link.get(None, timeout=10)
-        except OSError:
-            return
-        if self.job_id and state.get("cancel_job") == self.job_id:  # a bare cancel is another job's
+        if self.cancel_requested():
             raise Cancelled()
 
     def busy_start(self):
@@ -709,10 +849,12 @@ class Agent:
 
     # steps
     def step_additions_install(self, c):
-        r = self.run(["sh", os.path.join(self.tree, "install")], timeout=APT_TIMEOUT,
-                     env={"DEBIAN_FRONTEND": "noninteractive"})
+        r = self.run(["sh", os.path.join(self.tree, "install")], timeout=APT_TIMEOUT, env=APT_ENV, cancellable=True,
+                     grace=self.apt_grace)
         if r.rc == 0:
             return "Tuxedo Additions are installed"
+        if "No space left on device" in r.out:
+            raise StepError("The disk is full", "no_space")
         why = {2: "This system is not supported", 3: "The old Henge packages are installed",
                4: "The media check failed"}.get(r.rc, "The install script failed (code %d)" % r.rc)
         raise StepError(why)
@@ -724,14 +866,14 @@ class Agent:
         name = c["name"] or first or "tux"
         exists = name in passwd
         # refusals come first: they change nothing
-        if exists and passwd[name]["uid"] != 1000:
-            raise StepError("%s is not a login account (its id is not 1000)" % name)
+        if exists and passwd[name]["uid"] != 1000 and not self.made_here(name, passwd[name], groups):
+            raise StepError("%s is not a login account (its id is not 1000)" % name, "account_refused")
         if exists and os.path.basename(passwd[name]["shell"]) in LOGIN_SHELLS_OFF:
-            raise StepError("%s has no login shell" % name)
+            raise StepError("%s has no login shell" % name, "account_refused")
         if c["lock_root"] and not c["sudo"]:
-            raise StepError("Root sign-in cannot end when the account has no sudo")
+            raise StepError("Root sign-in cannot end when the account has no sudo", "account_refused")
         if c["lock_root"] and "sudo" not in groups:
-            raise StepError("Root sign-in cannot end: the sudo group is missing")
+            raise StepError("Root sign-in cannot end: the sudo group is missing", "account_refused")
         notes = []
         want = ["audio", "video"] + (["sudo"] if c["sudo"] else [])
         have = [g for g in want if g in groups]
@@ -745,7 +887,7 @@ class Agent:
         if not exists:
             argv = useradd_argv(name, have, not any(u["uid"] == 1000 for u in passwd.values()))
             if self.run(argv).rc != 0:
-                raise StepError("The account was not created")
+                raise StepError("The account was not created", "account_refused")
         else:
             member = name in groups.get("sudo", set())
             if c["sudo"] and not member and "sudo" in groups:
@@ -758,7 +900,7 @@ class Agent:
             r = self.run(["chpasswd"], input="%s:%s\n" % (name, pw), quiet=True)
             pw = None
             if r.rc != 0:
-                raise StepError("The password was not set")
+                raise StepError("The password was not set", "password_refused")
         elif not exists and self.run(["passwd", "-d", name]).rc != 0:  # useradd leaves a locked password
             raise StepError("The account could not get an empty password")
         try:
@@ -794,6 +936,14 @@ class Agent:
             notes.append("The folder ~/Tux still uses /home/tux")
         how = "signs in on the console by itself" if c["autologin"] else "asks for a login on the console"
         return ". ".join(["Account %s is ready and %s" % (name, how)] + notes)
+
+    def made_here(self, name, u, groups):
+        """An account that an earlier try of this step made with another id: a normal id, a home, a login shell, its groups."""
+        if not 1000 < u["uid"] < 60000 or not u["shell"] or os.path.basename(u["shell"]) in LOGIN_SHELLS_OFF:
+            return False
+        if not self.fs.exists(u["home"]):
+            return False
+        return all(name in groups[g] for g in ("audio", "video") if g in groups)
 
     def _rename_stock(self, name):
         """tux to name: the same uid, groups and home content. The shared folder mount moves with it."""
@@ -870,20 +1020,50 @@ class Agent:
     def step_hostname_set(self, c):
         new = c["name"]
         old = (self.fs.read("/etc/hostname") or "").strip()
-        if self.run(["hostnamectl", "set-hostname", new]).rc != 0:
+        hosts = self.fs.read("/etc/hosts") or ""
+        if old == new and fix_hosts(hosts, old, new) == hosts:
+            return "Host name is %s already" % new
+        if old != new and self.run(["hostnamectl", "set-hostname", new]).rc != 0:
             raise StepError("The host name was not set")
-        self.fs.write("/etc/hosts", fix_hosts(self.fs.read("/etc/hosts") or "", old, new))
+        self.fs.write("/etc/hosts", fix_hosts(hosts, old, new))
         return "Host name is %s" % new
 
     def need_network(self):
-        if not caps_mod.have_network(self.root, self.connect):
-            raise StepError("No network")
+        if self.net_failed:  # one wait for the job is enough
+            raise StepError("No network", "no_network")
+        start, said = self.clock(), None
+        while not caps_mod.have_network(self.root, self.connect):
+            waited = self.clock() - start
+            if waited >= NET_WAIT:
+                self.net_failed = True
+                raise StepError("No network", "no_network")
+            if said is None or waited - said >= NET_EVENT:
+                said = waited
+                self.step_event(self.step_i, "running", "Waiting for the internet")
+            self.check_cancel()
+            self.sleep(NET_PROBE)
+        if said is not None:
+            self.step_event(self.step_i, "running", self.step_label)  # the wait is over
+
+    def need_space(self, items):
+        """Fails early when the catalogue gives sizes (installed_mb, download_mb) and the disk has less."""
+        def mb(it, key):
+            v = it.get(key)
+            return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+        sizes = [mb(it, "installed_mb") for it in items]
+        if not any(x is not None for x in sizes):
+            return
+        need = sum(x or 0 for x in sizes) + sum(mb(it, "download_mb") or 0 for it in items)
+        have = self.free_mb()
+        if have is None:  # the disk could not be read: do not guess
+            return
+        if have < need:
+            raise StepError("Not enough free space: %d MB needed, %d MB free" % (need, have), "no_space")
 
     def apt_update(self, force=False):
         if self.updated and not force:
             return
-        if self.apt(["apt-get", "update", "-o", "APT::Color=0"]).rc != 0:
-            raise StepError("apt-get update failed")
+        self.apt_run(["apt-get", "update", "-o", "APT::Color=0"] + APT_COMMON + APT_STATUS, "apt-get update failed", "apt_update")
         self.updated = True
 
     def step_desktop_install(self, c):
@@ -891,6 +1071,7 @@ class Agent:
         have = caps_mod.installed_packages(self.runner)
         present = all(p in have for p in d["packages"])
         if not present:
+            self.need_space([d])
             self.need_network()
         user, rec = self.account()
         if rec is None:
@@ -902,8 +1083,7 @@ class Agent:
             self.sink.add("%s is installed already\n" % d["title"])
         else:
             self.apt_update()
-            if self.apt(apt_install_argv(d["packages"])).rc != 0:
-                raise StepError("apt-get install failed")
+            self.apt_run(apt_install_argv(d["packages"]), "apt-get install failed")
             # a display manager would start next to the tty1 session
             for dm in ("sddm", "lightdm", "gdm3"):
                 self.run(["systemctl", "disable", dm + ".service"], quiet=True)
@@ -929,22 +1109,25 @@ class Agent:
             raise StepError("The console login on tty1 was not enabled")
 
     def step_apps_install(self, c):
-        self.need_network()
-        pk = []
+        have = caps_mod.installed_packages(self.runner)
+        pk, todo = [], []
         for i in c["ids"]:
-            for p in _find(self.cat, "apps", i)["packages"]:
+            app = _find(self.cat, "apps", i)
+            if not all(p in have for p in app["packages"]):
+                todo.append(app)
+            for p in app["packages"]:
                 if p not in pk:
                     pk.append(p)
+        self.need_space(todo)
+        self.need_network()
         self.apt_update()
-        if self.apt(apt_install_argv(pk)).rc != 0:
-            raise StepError("apt-get install failed")
+        self.apt_run(apt_install_argv(pk), "apt-get install failed")
         return "%d applications are installed" % len(c["ids"])
 
     def step_system_update(self, c):
         self.need_network()
         self.apt_update(force=True)
-        if self.apt(["apt-get", "upgrade"] + APT_OPTS).rc != 0:
-            raise StepError("apt-get upgrade failed")
+        self.apt_run(["apt-get", "upgrade"] + APT_OPTS, "apt-get upgrade failed")
         return "The system is up to date"
 
     def install_sshd_local(self):
@@ -957,17 +1140,15 @@ class Agent:
         self.fs.write(work + "/sources.list",
                       "deb [signed-by=%s] file:%s trixie main deps\n" % (KEYRING, repo))
         opts = ["-o", "Dir::Etc::sourcelist=" + work + "/sources.list", "-o", "Dir::Etc::sourceparts=-",
-                "-o", "Dir::State::lists=" + work + "/lists", "-o", "APT::Get::List-Cleanup=0", "-o", "APT::Color=0"]
+                "-o", "Dir::State::lists=" + work + "/lists", "-o", "APT::Get::List-Cleanup=0", "-o", "APT::Color=0"] + APT_COMMON + APT_STATUS
         made = False
         try:
-            if self.apt(["apt-get"] + opts + ["update"]).rc != 0:
-                raise StepError("The local repository did not load")
+            self.apt_run(["apt-get"] + opts + ["update"], "The local repository did not load", "apt_update")
             if not os.path.lexists(self.fs.p(POLICY_RC)):  # an admin's own file stays
                 self.fs.write(POLICY_RC, POLICY_TEXT, 0o755)
                 made = True
-            r = self.apt(["apt-get"] + opts + ["install", "--no-install-recommends"] + APT_OPTS + ["openssh-server"])
-            if r.rc != 0:
-                raise StepError("openssh-server was not installed")
+            self.apt_run(["apt-get"] + opts + ["install", "--no-install-recommends"] + APT_OPTS + ["openssh-server"],
+                         "openssh-server was not installed")
         finally:
             if made:
                 try:
@@ -1068,10 +1249,21 @@ class Agent:
         "apps.install": "Installing applications", "ssh.configure": "Setting up SSH", "system.update": "Updating the system",
     }
 
+    # a step that needs the account is skipped when the account step failed; the other steps do not depend on each other
+    DEPENDS = {"desktop.install": "user.setup", "ssh.configure": "user.setup"}
+
+    def unmet(self, p, failed):
+        """The index of the failed step that p needs, or None."""
+        need = self.DEPENDS.get(p.action)
+        if p.action == "ssh.configure" and not (p.clean or {}).get("authorized_key"):
+            return None  # only an SSH key needs the account
+        return failed.get(need)
+
     # jobs
     def run_job(self, raw):
         self.busy = True
         self.updated = False
+        self.repair_error, self.net_failed = None, False
         self.after_done = []
         self.reboot = False
         self.reboot_after = isinstance(raw, dict) and raw.get("reboot_after") is True
@@ -1096,30 +1288,43 @@ class Agent:
                 if isinstance(s, dict):
                     s.pop("password", None)
             ok = True
-            stop = None
+            cancelled = False
+            failed = {}  # action -> index of a step of that action that did not end ok
             for p in planned:
-                if stop:
-                    self.step_event(p.i, "skipped", stop)
+                if cancelled:
+                    self.step_event(p.i, "skipped", "Cancelled")
                     continue
                 try:
                     self.check_cancel()
                 except Cancelled:
-                    ok, stop = False, "Cancelled"
-                    self.step_event(p.i, "skipped", stop)
+                    ok, cancelled = False, True
+                    self.step_event(p.i, "skipped", "Cancelled")
                     continue
-                self.step_event(p.i, "running", self.LABELS.get(p.action, "Checking the step"))
+                need = self.unmet(p, failed)
+                if need is not None:
+                    ok = False
+                    failed.setdefault(p.action, p.i)
+                    self.step_event(p.i, "skipped", "Skipped: it needs the account step", needs=self.DEPENDS[p.action])
+                    continue
+                self.step_i, self.repaired = p.i, False
+                self.step_label = self.LABELS.get(p.action, "Checking the step")
+                self.progress = Progress(lambda pct, i=p.i, m=self.step_label: self.step_event(i, "running", m, pct=pct),
+                                         self.clock, self.progress_gap)
+                self.step_event(p.i, "running", self.step_label)
                 try:
                     if p.error:
-                        raise StepError(p.error)
+                        raise StepError(p.error, p.code)
                     self.step_event(p.i, "ok", self.HANDLERS[p.action](self, p.clean) or "Done")
                 except Cancelled:
-                    ok, stop = False, "Cancelled"
-                    self.step_event(p.i, "failed", "Cancelled")
+                    ok, cancelled = False, True
+                    self.step_event(p.i, "failed", "Cancelled", "cancelled")
                 except StepError as e:
-                    ok, stop = False, "Skipped: step %d failed" % (p.i + 1)
-                    self.step_event(p.i, "failed", str(e))
+                    ok = False
+                    failed.setdefault(p.action, p.i)
+                    self.step_event(p.i, "failed", str(e), e.code)
                 except Exception as e:  # a bug must end the step, not the agent
-                    ok, stop = False, "Skipped: step %d failed" % (p.i + 1)
+                    ok = False
+                    failed.setdefault(p.action, p.i)
                     self.sink.add("Internal error: %s: %s\n" % (type(e).__name__, e))
                     self.sink.flush()
                     self.step_event(p.i, "failed", "Internal error: %s" % type(e).__name__)

@@ -347,7 +347,13 @@ test-additions-builder:
 	TUX_LINUX_OUT=$(LINUX_OUT) uv run tools/linux/test_package_additions.py $(ADDITIONS_ARGS)
 test-additions-agent:
 	uv run tools/linux/test_additions_agent.py
-.PHONY: linux-additions test-additions-builder test-additions-agent
+# Agent first-start steps, the old agent tests, and the guest copy of the report script. No guest, no network.
+test-guest-agent:
+	uv run tools/linux/test_additions_agent.py
+	uv run tools/linux/test_guest_agent.py
+	uv run tools/linux/test_tux_guest_scripts.py
+	uv run tools/linux/test_package_additions.py
+.PHONY: linux-additions test-additions-builder test-additions-agent test-guest-agent
 
 # P6: the shared folder (~/Tux, davfs2) against --share. SHARE_ARGS="--image FILE" for an image that has davfs2.
 test-linux-share: $(B)/tuxvm
