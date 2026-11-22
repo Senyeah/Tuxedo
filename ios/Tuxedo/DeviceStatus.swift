@@ -28,6 +28,7 @@ final class DeviceStatus: NSObject {
         SystemVolume.shared.attach() // its slider is there by the time the guest asks
         // outputVolume is current, and its KVO fires, only in an active session; the category (TuxApp) stays as it is
         try? AVAudioSession.sharedInstance().setActive(true)
+        ThermalProbe.shared.sampleNow(reason: "session start") // before boot: the guest's tree lists the sensors that have a value
         sendBattery()
         sendBrightness()
         sendVolume()

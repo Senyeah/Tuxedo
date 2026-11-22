@@ -1253,6 +1253,7 @@ struct SessionView: View {
                              + "network tx \(framesOut), rx \(framesIn), dns \(tux_vm_dns(0)) answered \(tux_vm_dns(2)) unanswered, "
                              + "thermal \(Self.thermalLabel(heat))")
                 lastGPUFrames = gpuFrames
+                ThermalProbe.shared.sampleLater()
                 var perf = [UInt64](repeating: 0, count: Int(TUX_VM_PERF_N))
                 tux_vm_perf(&perf)
                 let d = zip(perf, lastPerf).map { $0 &- $1 }
