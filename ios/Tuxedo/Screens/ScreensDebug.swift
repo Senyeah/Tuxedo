@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import SwiftUI
+
+/// Launch arguments that put the settings screens in a known state for screenshots. Everything real is DEBUG only;
+/// a Release build gets the no-op forms below.
+///   --tux-open settings|storage|advanced|licences|source|ipad-screens   open Settings there, as a sheet
+///   --tux-layout split          an iPad: Settings as the detail column of a split view
+///   --tux-state a,b             free-up, free-up-selected, free-up-skipped, reset-settings, reset-warnings
+///   --tux-seed all|kept|unfinished|saved|exports|none   made-up files and one made-up machine, written before the first scan
+///   --tux-free BYTES            the free figure the report shows (the volume cannot be made low)
+enum ScreensDebug {
+    #if DEBUG
+    private static let args = ProcessInfo.processInfo.arguments
+
+    private static func value(_ flag: String) -> String? {
+        args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    }
+
+    static func wants(_ state: String) -> Bool { (value("--tux-state") ?? "").split(separator: ",").contains { $0 == state } }
+
+    static var route: [SettingsScreen.Route] {
+        switch value("--tux-open") {
+        case "storage": return [.storage]
+        case "advanced": return [.advanced]
+        case "licences": return [.licences]
+        case "source": return [.source]
+        case "ipad-screens": return [.ipadScreens]
+        default: return []
+        }
+    }
+
+    static var freeBytes: Int64? { value("--tux-free").flatMap { Int64($0) } }
+
+    /// Seeds files, then opens the screen. Called from `TuxApp.init`, before `collectImports` adopts the seeded machine.
+    static func start() {
+        if let seed = value("--tux-seed") { Seed.write(seed) }
+        guard value("--tux-open") != nil else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+                  let root = window.rootViewController else { return }
+            let host = UIHostingController(rootView: Presenter(split: value("--tux-layout") == "split"))
+            host.view.backgroundColor = .clear
+            host.modalPresentationStyle = .overFullScreen
+            var top = root
+            while let next = top.presentedViewController { top = next }
+            top.present(host, animated: false)
+        }
+    }
+
+    private struct Presenter: View {
+        var split: Bool
+        @State private var show = true
+
+        var body: some View {
+            if split {
+                NavigationSplitView {
+                    List { Text("Machines"); Text("Storage"); Text("Settings") }.navigationTitle("Tuxedo")
+                } detail: {
+                    SettingsScreen()
+                }
+            } else {
+                Color.clear.sheet(isPresented: $show) { SettingsScreen() }
+            }
+        }
+    }
+
+    /// Made-up files in the places the report reads. Sizes are real bytes, so the figures are real, only smaller than a device's.
+    private enum Seed {
+        static let mb = 1 << 20
+        static let catalogue = """
+        {"images":[
+         {"id":"debian-console","name":"Debian 13 (console)","version":"20261115","kind":"console","diskURL":"debian-console-20261115.hvsparse.lzfse","diskBytes":8388608,"diskSHA256":"fc84098af0b2b56f7a709e9f2fb1a7fe0906a26057b373a40dcad4d210a79cbc","unpackedBytes":16777216,"logicalBytes":3221225472,"firmwareURL":"u-boot-7b9486aed668.bin","firmwareBytes":1506312,"firmwareSHA256":"7b9486aed668717b8fa0b1d9d3d62516f96588993f0eccb3e8d8d7d5e4fe283e","kernel":"6.12","minBuild":1,"guestUser":"tux"},
+         {"id":"debian-desktop","name":"Debian 13 (desktop)","version":"20261115","kind":"desktop","diskURL":"debian-desktop-20261115.hvsparse.lzfse","diskBytes":12582912,"diskSHA256":"04db3d909c6e28c6d9ba3702eac149ec4b06c0b209f5a07270312c4dc2843445","unpackedBytes":25165824,"logicalBytes":3221225472,"firmwareURL":"u-boot-7b9486aed668.bin","firmwareBytes":1506312,"firmwareSHA256":"7b9486aed668717b8fa0b1d9d3d62516f96588993f0eccb3e8d8d7d5e4fe283e","kernel":"6.12","minBuild":1,"guestUser":"tux"}]}
+        """
+
+        static func put(_ url: URL, _ bytes: Int) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(count: bytes).write(to: url)
+        }
+
+        static func write(_ scenario: String) {
+            let all = scenario == "all"
+            let docs = Machines.inbox
+            guard scenario != "none" else { return }
+            CatalogueStore.write(CatalogueCache(source: CatalogueSource.builtIn.absoluteString, savedAt: Date(), json: Data(catalogue.utf8)))
+            let images = MachinePaths.root.appendingPathComponent(LinuxDownload.folderName, isDirectory: true)
+            if all || scenario == "saved" {
+                put(images.appendingPathComponent("debian-console-20261115.hvsparse.lzfse"), 8 * mb)
+                put(images.appendingPathComponent("u-boot-7b9486aed668.bin"), 1 * mb)
+            }
+            if all || scenario == "unfinished" {
+                put(images.appendingPathComponent("debian-desktop-20261115.hvsparse.lzfse.part"), 6 * mb)
+            }
+            if all || scenario == "kept" {
+                for (name, size) in [("Work Debian", 20), ("Old Test", 4)] {
+                    let f = docs.appendingPathComponent("Removed Machines/\(name)", isDirectory: true)
+                    put(f.appendingPathComponent("disk.img.hvsparse"), size * mb)
+                    put(f.appendingPathComponent("u-boot.bin"), 1 * mb)
+                    try? Data("{\"name\":\"\(name)\",\"ramMB\":2048}".utf8).write(to: f.appendingPathComponent("machine.json"))
+                }
+            }
+            if all || scenario == "exports" {
+                put(docs.appendingPathComponent("Exports/Debian Backup/disk.img.hvsparse"), 9 * mb)
+            }
+            if all {
+                let f = docs.appendingPathComponent("Seed Machine", isDirectory: true)
+                put(f.appendingPathComponent("disk.img"), 30 * mb)
+                put(f.appendingPathComponent("u-boot.bin"), 1 * mb)
+                try? Data("{\"name\":\"Seed Machine\",\"ramMB\":2048}".utf8).write(to: f.appendingPathComponent("machine.json"))
+            }
+        }
+    }
+    #else
+    static func wants(_ state: String) -> Bool { false }
+    static var route: [SettingsScreen.Route] { [] }
+    static func start() {}
+    #endif
+}

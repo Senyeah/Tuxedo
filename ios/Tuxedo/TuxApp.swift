@@ -21,6 +21,7 @@ struct TuxApp: App {
         // Without the guard, a brk no debugger answers kills the app instead of failing.
         JITBootstrap.installTrapGuard()
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
+        ScreensDebug.start() // DEBUG launch arguments; seeds files before the import below
         Machines.shared.collectImports()
     }
 
@@ -59,7 +60,7 @@ struct RootView: View {
                 InstallView(start: { machine in tab = .machines; running = machine })
                     .tabItem { Label("Install", systemImage: "arrow.down.circle") }
                     .tag(Tab.install)
-                SettingsView()
+                SettingsScreen()
                     .tabItem { Label("Settings", systemImage: "gearshape") }
                     .tag(Tab.settings)
             }
