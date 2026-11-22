@@ -26,7 +26,7 @@ final class InputHub {
     private let send: (LinkMessage) -> Void
     private var mouse = MouseCoalescer()
     private var keys = KeyState()
-    private var scroll = ScrollConverter()
+    private var scroll = ScrollConverter(swapsAxes: true) // this mouse API gives the wheel on its first axis
     private var rawButtons: UInt8 = 0
     private var mice: [GCMouse] = []
     private var moves = 0
@@ -52,7 +52,7 @@ final class InputHub {
     func attach() {
         guard !attached else { return }
         attached = true
-        scroll = ScrollConverter()
+        scroll = ScrollConverter(swapsAxes: true) // this mouse API gives the wheel on its first axis
         let target = LinkTarget { [weak self] in MainActor.assumeIsolated { self?.tick() } }
         let l = CADisplayLink(target: target, selector: #selector(LinkTarget.fire))
         l.isPaused = true
