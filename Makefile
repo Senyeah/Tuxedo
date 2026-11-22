@@ -611,6 +611,14 @@ test-memory-amount: $(B)/test_memory_amount
 	$<
 .PHONY: test-memory-amount
 
+# The session's phase machine: legal transitions, leave and return, shutdown wait, one machine at a time.
+$(B)/test_session_owner: ios/Tuxedo/SessionPhase.swift tests/test_session_owner.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-session-owner: $(B)/test_session_owner
+	$<
+.PHONY: test-session-owner
+
 LINK_SRC = ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Link/LinkKeyStore.swift ios/Link/LinkByteStream.swift ios/Link/LinkTransport.swift \
   ios/Link/LinkBonjour.swift ios/Link/LinkNetRegistry.swift ios/Link/LinkAware.swift ios/Link/LinkKeyExchange.swift ios/Link/LinkTransportPolicy.swift ios/Link/SoundDevices.swift
 
