@@ -93,7 +93,8 @@ struct MachinesScreen: View {
         ForEach(shown) { entry in
             let state = state(entry)
             let display = c.display(entry.machine, state: state)
-            let row = MachineRow(machine: entry.machine, display: display, allowPicture: c.pictureAllowed(entry.machine)) {
+            let row = MachineRow(machine: entry.machine, display: display, allowPicture: c.pictureAllowed(entry.machine),
+                                 selected: selecting && c.selection == entry.id) {
                 c.perform($0, on: entry.machine)
             }
             Group {

@@ -25,12 +25,12 @@ struct MachineRow: View {
     let machine: VirtualMachine
     let display: RowDisplay
     var allowPicture = false
+    /// The row is selected on the accent colour (iPad sidebar): symbol, text and control go white.
+    var selected = false
     var perform: (ListRowState.Control) -> Void = { _ in }
     @Environment(\.dynamicTypeSize) private var type
-    @Environment(\.backgroundProminence) private var prominence // increased: the row is selected on the accent colour
 
     private var stacked: Bool { type.isAccessibilitySize }
-    private var selected: Bool { prominence == .increased }
     private var ownLine: Bool { stacked || display.longControl }
 
     var body: some View {
@@ -62,10 +62,10 @@ struct MachineRow: View {
                     Image(systemName: symbol).font(.caption)
                         .foregroundStyle(selected ? Color.white : display.color) // colour only on the symbol; white when selected
                 }
-                Text(display.text).font(.subheadline)
+                Text(display.text).font(.footnote)
                     .foregroundStyle(selected ? Color.white : (display.tone == .warn ? Color.primary : Color.secondary))
-                    .lineLimit(stacked ? nil : 2)
-                    .minimumScaleFactor(stacked ? 1 : 0.85)
+                    .lineLimit(stacked ? nil : (display.longControl ? 2 : 1))
+                    .minimumScaleFactor(stacked ? 1 : 0.8)
             }
             if let progress = display.progress { ProgressView(value: progress).padding(.top, 2) }
         }

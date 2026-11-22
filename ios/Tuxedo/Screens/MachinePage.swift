@@ -32,6 +32,7 @@ struct MachinePageBody: View {
     let cpus: Int
     @ObservedObject private var c = MachinesController.shared
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var type
     @State private var width: CGFloat = 0
 
     private var regular: Bool { sizeClass == .regular }
@@ -90,7 +91,10 @@ struct MachinePageBody: View {
     @ViewBuilder private var issueBox: some View {
         if let issue = machine.issue, issue.showing, !state.isInstall {
             Section {
-                Label { Text(MachineText.reason(issue.reason, detail: issue.detail)) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                // The header already says it when the row state is the same words.
+                if MachineText.reason(issue.reason, detail: issue.detail) != display.text {
+                    Label { Text(MachineText.reason(issue.reason, detail: issue.detail)) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                }
                 if let fix = issue.fix { Button(MachineText.fixLabel(fix)) { c.perform(.fix(fix), on: machine) } }
                 if issue.dismissable { Button("Dismiss") { Machines.shared.dismissIssue(of: machine.id) } }
             }
@@ -200,7 +204,9 @@ struct MachinePageBody: View {
 
     @ViewBuilder private var actions: some View {
         let facts = c.accessFacts(machine)
-        HStack(spacing: 12) {
+        let stacked = type.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
             switch state.control {
             case .start: Button("Start") { c.start(machine) }.tuxProminent().keyboardShortcut(.defaultAction)
             case .show: Button("Show") { c.show(machine) }.tuxProminent().keyboardShortcut(.defaultAction)
@@ -215,10 +221,10 @@ struct MachinePageBody: View {
             if state.canShutDown, ListAccess.offered(.shutDown, facts) {
                 Button("Shut Down") { c.askShutDown(machine) }.tuxGlass()
             }
-            if !regular { Spacer(minLength: 0) }
         }
         .controlSize(.large)
         .buttonBorderShape(.capsule)
-        .frame(maxWidth: regular ? nil : .infinity, alignment: .leading)
+        .fixedSize(horizontal: !stacked, vertical: false)
+        .frame(maxWidth: regular && !stacked ? nil : .infinity, alignment: .leading)
     }
 }

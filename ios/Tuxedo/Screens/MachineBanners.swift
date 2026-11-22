@@ -25,7 +25,10 @@ struct MachineBanners: View {
         #endif
         return c.free
     }
-    private var notices: [MachineNotice] {
+    private var notices: [MachineNotice] { Self.current(machines) }
+
+    /// The notices to show; a debug build can put made-up ones in their place.
+    static func current(_ machines: Machines) -> [MachineNotice] {
         #if DEBUG
         if let fixtures = MachinesDebug.notices() { return fixtures }
         #endif
@@ -160,12 +163,12 @@ struct NoticesSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(machines.notices.items.sorted { $0.rank.rawValue < $1.rank.rawValue }) { NoticeView(notice: $0) }
+                ForEach(MachineBanners.current(machines).sorted { $0.rank.rawValue < $1.rank.rawValue }) { NoticeView(notice: $0) }
             }
             .navigationTitle("Notices")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { c.showNotices = false } } }
-            .onChange(of: machines.notices.items.isEmpty) { _, empty in if empty { c.showNotices = false } }
+            .onChange(of: MachineBanners.current(machines).isEmpty) { _, empty in if empty { c.showNotices = false } }
         }
         .presentationDetents([.medium, .large])
     }

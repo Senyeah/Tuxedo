@@ -35,7 +35,7 @@ struct RowDisplay: Equatable {
         case .waitingOther(let id): text = nameOf(id).map { "Waiting for “\($0)”" } ?? "Waiting for another install"
         case .waitingDisk: text = "Waiting to prepare the disk"
         case .downloading(let p): text = "Downloading \(p)%"; progress = Double(p) / 100
-        case .onHold(let done, let total): text = "On hold, \(SizeText.string(done)) of \(SizeText.string(total))"
+        case .onHold(let done, let total): text = "On hold, \(SizeText.pair(done, of: total))"
         case .openApp: text = "Open Tuxedo to continue"
         case .preparing(let p): text = "Preparing the disk \(p)%"; progress = Double(p) / 100
         case .finishing: text = "Finishing"; spinner = true

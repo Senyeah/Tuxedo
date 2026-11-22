@@ -9,6 +9,12 @@ enum SizeText {
         return "\(Int((Double(max(bytes, 0)) / Double(1 << 20)).rounded())) MB"
     }
 
+    /// "212 of 352 MB", or in GB when the total is that big
+    static func pair(_ done: Int64, of total: Int64) -> String {
+        if total >= 1 << 30 { return used(done, of: total) }
+        return "\(Int((Double(max(done, 0)) / Double(1 << 20)).rounded())) of \(Int((Double(max(total, 0)) / Double(1 << 20)).rounded())) MB"
+    }
+
     /// "4.2 of 16 GB"
     static func used(_ used: Int64, of total: Int64) -> String {
         let u = Double(max(used, 0)) / Double(1 << 30), t = Double(max(total, 0)) / Double(1 << 30)
