@@ -232,16 +232,18 @@ struct NewMachineModel: Equatable {
 
     // MARK: Account
 
-    /// Names Linux already uses. The catalogue's list when it has one, else this one.
+    /// Account and group names of a fresh Debian 13: a new account cannot take them.
     static let builtInReserved: Set<String> = [
-        "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "www-data", "backup", "list",
-        "irc", "nobody",
+        "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "www-data", "backup", "list", "irc",
+        "nobody", "messagebus", "sshd", "avahi", "polkitd", "rtkit", "colord", "geoclue", "pipewire", "bluetooth", "ntp", "dnsmasq", "usbmux",
+        "adm", "tty", "disk", "kmem", "dialout", "fax", "voice", "cdrom", "floppy", "tape", "sudo", "audio", "dip", "operator", "src", "shadow",
+        "utmp", "video", "sasl", "plugdev", "staff", "users", "nogroup", "input", "sgx", "kvm", "render", "crontab", "ssh", "netdev", "lpadmin",
+        "scanner", "wheel", "admin", "systemd-journal", "systemd-network", "systemd-timesync", "systemd-resolve", "systemd-coredump",
     ]
 
-    /// The image's own account is allowed: the guest keeps it (user id 1000).
+    /// The built-in names plus the catalogue's `reservedUsers`. The image's own account is allowed: the guest keeps it (user id 1000).
     static func reservedUsers(for image: LinuxImage?) -> Set<String> {
-        var names = Set((image?.reservedUsers ?? []).map { $0.lowercased() })
-        if image?.reservedUsers == nil { names = builtInReserved }
+        var names = builtInReserved.union((image?.reservedUsers ?? []).map { $0.lowercased() })
         if let own = image?.guestUser?.lowercased() { names.remove(own) }
         return names
     }
@@ -296,9 +298,12 @@ struct NewMachineModel: Equatable {
         return max(image, system.installsDesktop ? Self.defaultDiskGB : 1)
     }
 
+    /// The menu's sizes at or above the floor; a floor that is not one of them is added, so the picker always shows its value.
     var diskOptions: [Int] {
-        let max = LinuxCatalogue.maxDiskGB
-        return Self.diskChoices.filter { $0 >= diskFloorGB && $0 <= max }
+        let top = LinuxCatalogue.maxDiskGB
+        var sizes = Set(Self.diskChoices.filter { $0 >= diskFloorGB && $0 <= top })
+        if diskFloorGB <= top { sizes.insert(diskFloorGB) }
+        return sizes.sorted()
     }
 
     var effectiveDiskGB: Int { max(diskGB, diskFloorGB) }
@@ -323,8 +328,10 @@ struct NewMachineModel: Equatable {
     struct Storage: Equatable {
         enum Verdict: Equatable { case fits, short(by: Int64), unknown }
 
+        /// Includes what the desktop adds inside Linux, when it is known.
         var needed: Int64
         var afterwards: Int64
+        var desktopMB: Int?
         var free: Int64
         var savedFile: Bool
         var verdict: Verdict
@@ -335,8 +342,9 @@ struct NewMachineModel: Equatable {
             let n = NewMachineModel.sizeText(needed)
             let left = free > 0 ? " This \(device) has \(NewMachineModel.sizeText(free)) free." : ""
             if isShort { return "Needs \(n) to install.\(left)" }
-            if savedFile { return "Needs \(n) to install, using the saved system file.\(left)" }
-            return "Needs \(n) to install, \(NewMachineModel.sizeText(afterwards)) afterwards.\(left)"
+            let desktop = desktopMB.map { ", including \($0) MB for the desktop" } ?? ""
+            if savedFile { return "Needs \(n) to install\(desktop), using the saved system file.\(left)" }
+            return "Needs \(n) to install, \(NewMachineModel.sizeText(afterwards)) afterwards\(desktop).\(left)"
         }
     }
 
@@ -344,20 +352,22 @@ struct NewMachineModel: Equatable {
     /// The free space against it; an unknown free figure lets the install go on (InstallSpace.verdict).
     func storage(needed: Int64, free: Int64, savedFile: Bool) -> Storage {
         let image = selected.image
-        let after = (image?.unpackedBytes ?? 0) + (keepDownload ? image?.downloadBytes ?? 0 : 0)
+        let extra = Int64(selected.extraMB ?? 0) * 1_000_000
+        let needed = needed + extra
+        let after = (image?.unpackedBytes ?? 0) + (keepDownload ? image?.downloadBytes ?? 0 : 0) + extra
         let verdict: Storage.Verdict
         switch InstallSpace.verdict(needed: needed, free: free) {
         case .fits: verdict = .fits
         case .short(let by): verdict = .short(by: by)
         case .unknown: verdict = .unknown
         }
-        return Storage(needed: needed, afterwards: after, free: free, savedFile: savedFile, verdict: verdict)
+        return Storage(needed: needed, afterwards: after, desktopMB: selected.extraMB, free: free, savedFile: savedFile, verdict: verdict)
     }
 
     /// Decimal sizes as the system shows storage: "3.2 GB", "2 GB", "850 MB".
     static func sizeText(_ bytes: Int64) -> String {
         let b = Double(max(bytes, 0))
-        guard b >= 1e9 else { return "\(Int((b / 1e6).rounded())) MB" }
+        guard (b / 1e6).rounded() >= 1000 else { return "\(Int((b / 1e6).rounded())) MB" }
         let s = String(format: "%.1f", (b / 1e8).rounded() / 10)
         return (s.hasSuffix(".0") ? String(s.dropLast(2)) : s) + " GB"
     }

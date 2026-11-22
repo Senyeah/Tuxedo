@@ -95,7 +95,7 @@ final class NewMachineStore: ObservableObject {
     /// A note over a list that stands in for a fresh one.
     var savedNote: String? {
         guard let saved = installer.catalogueOutcome?.saved else { return nil }
-        return saved.because == .offline ? "You are offline. The download starts when the internet returns." : "The list could not be refreshed."
+        return saved.because == .offline ? "The download starts when the internet returns." : "The list could not be refreshed."
     }
 
     func retryList() { Task { await installer.refresh() } }
@@ -242,8 +242,8 @@ struct NewMachinePresenter: ViewModifier {
 }
 
 private extension View {
-    /// About 640 by 720 pt on an iPad (iOS 18 and later; earlier systems size it themselves).
+    /// A tall sheet on an iPad, so Set Up shows Storage with no scroll (iOS 18 and later; earlier systems size it themselves).
     @ViewBuilder func formSheetSize() -> some View {
-        if #available(iOS 18, *) { presentationSizing(.form) } else { self }
+        if #available(iOS 18, *) { presentationSizing(.page) } else { self }
     }
 }

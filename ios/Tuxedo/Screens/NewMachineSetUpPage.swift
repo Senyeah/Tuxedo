@@ -74,7 +74,10 @@ struct NewMachineSetUpPage: View {
             } header: {
                 Text("Hardware").textCase(nil)
             } footer: {
-                Text("Recommended for this \(Device.name). Change them in Customize.")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Recommended for this \(Device.name). Change them in Customize.")
+                    if let text = m.memoryProblem { warning(text) }
+                }
             }
 
             Section {
@@ -82,7 +85,7 @@ struct NewMachineSetUpPage: View {
                     Text(storage.text(device: Device.name))
                     if storage.isShort { warning("Free some space in Settings, General, \(Device.name) Storage.") }
                 }
-                if m.system.installsDesktop { Text("The desktop needs more space when Linux installs it.").foregroundStyle(.secondary) }
+                if m.system.installsDesktop, m.selected.extraMB == nil { Text("The desktop needs more space when Linux installs it.").foregroundStyle(.secondary) }
             } header: {
                 Text("Storage").textCase(nil)
             }

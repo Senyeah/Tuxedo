@@ -805,15 +805,19 @@ struct FirstStartPlan: Codable, Equatable, Hashable {
 
     enum CodingKeys: String, CodingKey { case userName, hostName, desktop, signInAutomatically, protectedByFaceID, created, steps }
 
+    /// A plan of the wrong type, or with no usable step, does not decode (a machine record reads it as no plan: see below).
     init(from decoder: Decoder) throws {
-        let c = try? decoder.container(keyedBy: CodingKeys.self)
-        userName = c.flatMap { Self.value(String.self, $0, .userName) } ?? "tux"
-        hostName = c.flatMap { Self.value(String.self, $0, .hostName) } ?? ""
-        desktop = c.flatMap { Self.value(String.self, $0, .desktop) }.flatMap(Desktop.init(rawValue:)) ?? .none
-        signInAutomatically = c.flatMap { Self.value(Bool.self, $0, .signInAutomatically) } ?? true
-        protectedByFaceID = c.flatMap { Self.value(Bool.self, $0, .protectedByFaceID) } ?? true
-        created = c.flatMap { Self.value(Date.self, $0, .created) } ?? Date(timeIntervalSince1970: 0)
-        steps = c.flatMap { Self.steps($0) } ?? Self.initialSteps(desktop: desktop)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let name = Self.value(String.self, c, .userName), let steps = Self.steps(c), !steps.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "not a first-start plan"))
+        }
+        userName = name
+        hostName = Self.value(String.self, c, .hostName) ?? ""
+        desktop = Self.value(String.self, c, .desktop).flatMap(Desktop.init(rawValue:)) ?? .none
+        signInAutomatically = Self.value(Bool.self, c, .signInAutomatically) ?? true
+        protectedByFaceID = Self.value(Bool.self, c, .protectedByFaceID) ?? true
+        created = Self.value(Date.self, c, .created) ?? Date(timeIntervalSince1970: 0)
+        self.steps = steps
     }
 
     private static func value<T: Decodable>(_ type: T.Type, _ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> T? {
@@ -829,5 +833,13 @@ struct FirstStartPlan: Codable, Equatable, Hashable {
     private static func steps(_ c: KeyedDecodingContainer<CodingKeys>) -> [Step]? {
         guard let items = value([Lossy].self, c, .steps) else { return nil }
         return items.compactMap(\.step)
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// The record's `firstStart`: a value that is not a usable plan reads as none, so the machine still loads.
+    func decodeIfPresent(_ type: FirstStartPlan.Type, forKey key: Key) throws -> FirstStartPlan? {
+        guard contains(key) else { return nil }
+        return try? decode(FirstStartPlan.self, forKey: key)
     }
 }

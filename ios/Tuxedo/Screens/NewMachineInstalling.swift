@@ -8,8 +8,6 @@ struct NewMachineInstalling: View {
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var c = MachinesController.shared
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var type
-    @State private var mobileData = !LinuxInstaller.wifiOnly
     @State private var confirmCancel = false
 
     private var machine: VirtualMachine? { (machines.installing + machines.all).first { $0.id == id } }
@@ -32,10 +30,12 @@ struct NewMachineInstalling: View {
     var body: some View {
         NavigationStack {
             if let machine {
+                let lines = InstallingModel.lines(facts)
                 NewMachineInstallingBody(
-                    name: machine.name, lines: InstallingModel.lines(facts),
+                    name: machine.name, lines: lines,
                     desktop: machine.firstStart?.desktop != nil && machine.firstStart?.desktop != FirstStartPlan.Desktop.none,
-                    mobileData: $mobileData, offered: installer.cancelInfo(id)?.offered ?? false,
+                    savedPassword: lines.ready && machine.firstStart?.isOpen == true && FirstBootSecret.exists(machine.id),
+                    mobileData: Binding(get: { installer.queue.mobileOK.contains(id) }, set: { installer.setMobileData(id, $0) }), offered: installer.cancelInfo(id)?.offered ?? false,
                     pause: { installer.pause(id) }, resume: { installer.resume(id) }, retry: { _ = installer.retry(id) },
                     freeUp: { c.openStorage() }, cancel: { confirmCancel = true },
                     start: { SetupHint.request(machine.id); dismiss(); c.start(machine) })
@@ -46,13 +46,12 @@ struct NewMachineInstalling: View {
                     installer.cancel(id, deleteFile: deleteFile)
                     dismiss()
                 })
-                .onChange(of: mobileData) { _, on in installer.setWiFiOnly(!on) }
             } else {
                 ContentUnavailableView("Machine Removed", systemImage: "trash")
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             }
         }
-        .presentationDetents(type.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDetents([.large])
     }
 }
 
@@ -61,6 +60,7 @@ struct NewMachineInstallingBody: View {
     let name: String
     let lines: InstallingLines
     var desktop = false
+    var savedPassword = false
     @Binding var mobileData: Bool
     var offered = true
     var pause: () -> Void = {}
@@ -91,7 +91,7 @@ struct NewMachineInstallingBody: View {
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
             } footer: {
-                Text(lines.ready ? "Face ID protects this machine's saved passwords." : InstallingModel.firstStartLine(desktop: desktop))
+                if lines.ready { if savedPassword { Text("Face ID protects the saved password.") } } else { Text(InstallingModel.firstStartLine(desktop: desktop)) }
             }
 
             if !lines.ready && !lines.stopping {

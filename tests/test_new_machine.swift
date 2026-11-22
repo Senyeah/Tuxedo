@@ -163,19 +163,26 @@ struct NewMachineTests {
         m.userName = "sam-2"
         check("a normal name", m.userNameProblem == nil)
 
-        // the catalogue's list replaces the built-in one
-        let custom = model([image("desktop", disk: 1, unpacked: 1, reserved: ["root", "tux", "admin"]), console])
+        // the catalogue's list adds to the built-in one
+        let custom = model([image("desktop", disk: 1, unpacked: 1, reserved: ["root", "tux", "zzcustom"]), console])
         var c = custom
-        c.userName = "admin"
+        c.userName = "zzcustom"
         check("a name only the catalogue lists", c.userNameProblem != nil)
         c.userName = "daemon"
-        check("a built-in name the catalogue left out is allowed", c.userNameProblem == nil)
+        check("a built-in name the catalogue left out is still reserved", c.userNameProblem != nil)
         c.userName = "tux"
         check("the image's own account is never reserved", c.userNameProblem == nil)
         let empty = model([image("desktop", disk: 1, unpacked: 1, reserved: []), console])
         var e = empty
-        e.userName = "root"
-        check("an empty catalogue list reserves nothing", e.userNameProblem == nil)
+        for name in ["root", "sudo", "adm", "staff", "users", "sshd", "www-data", "messagebus", "avahi", "polkitd", "tty", "disk", "audio", "video",
+                     "plugdev", "netdev", "shadow", "utmp", "input", "kvm", "render", "nogroup", "systemd-journal"] {
+            e.userName = name
+            check("an empty catalogue list still reserves \(name)", e.userNameProblem != nil)
+        }
+        let own = model([image("desktop", disk: 1, unpacked: 1, guest: "sudo"), console])
+        var o = own
+        o.userName = "sudo"
+        check("the guestUser is allowed even when it is a built-in name", o.userNameProblem == nil)
 
         // password
         m.userName = "tux"
@@ -233,7 +240,7 @@ struct NewMachineTests {
 
         // disk menu
         let ds = m.diskOptions
-        check("disk menu starts at 16 for the desktop? floor is the image's 3 GB", ds == [8, 16, 32, 64, 128, 256, 512])
+        check("the image's own 3 GB floor is a choice, so the picker always has a value", ds == [3, 8, 16, 32, 64, 128, 256, 512] && ds.contains(m.effectiveDiskGB))
         var p = model()
         p.choose(.plasma)
         check("a desktop that installs later needs 16 GB at least", p.diskOptions == [16, 32, 64, 128, 256, 512] && p.effectiveDiskGB == 16)
@@ -241,7 +248,7 @@ struct NewMachineTests {
                          diskURL: URL(string: "https://e.test/a")!, diskBytes: 1, diskSHA256: "", unpackedBytes: 1, logicalBytes: 20 << 30,
                          firmwareURL: URL(string: "https://e.test/b")!, firmwareBytes: 1, firmwareSHA256: "")])
         big2.choose(.terminal)
-        check("the disk cannot be under the image's disk", big2.diskOptions == [32, 64, 128, 256, 512] && big2.diskFloorGB == 20)
+        check("the disk cannot be under the image's disk", big2.diskOptions == [20, 32, 64, 128, 256, 512] && big2.diskFloorGB == 20 && big2.diskOptions.contains(big2.effectiveDiskGB))
         big2.diskGB = 8
         check("a smaller choice rises to the floor", big2.effectiveDiskGB == 20)
         var r = model()
@@ -277,6 +284,16 @@ struct NewMachineTests {
         let unknown = m.storage(needed: queue, free: 0, savedFile: false)
         check("an unknown free figure goes on", unknown.verdict == .unknown && !unknown.isShort)
         check("unknown free: no free sentence", !unknown.text(device: "iPhone").contains("has"))
+        // a desktop that installs at first start adds its size to the need, and the line says how much
+        var pl = model()
+        pl.choose(.plasma)
+        let plan1 = pl.storage(needed: 2_432_255_026, free: 21_300_000_000, savedFile: false)
+        check("Plasma adds its 455 MB", plan1.needed == 2_432_255_026 + 455_000_000 && plan1.desktopMB == 455)
+        check("and the line shows it", plan1.text(device: "iPhone") == "Needs 2.9 GB to install, 1.3 GB afterwards, including 455 MB for the desktop. This iPhone has 21.3 GB free.")
+        check("a desktop that fits only without the extra is short", pl.storage(needed: 2_432_255_026, free: 2_700_000_000, savedFile: false).isShort)
+        check("the Tuxedo desktop adds nothing", m.storage(needed: queue, free: 21_300_000_000, savedFile: false).desktopMB == nil)
+        check("a size just under 1 GB rounds into GB", NewMachineModel.sizeText(999_999_999) == "1 GB" && NewMachineModel.sizeText(999_499_999) == "999 MB"
+              && NewMachineModel.sizeText(1_000_000_000) == "1 GB" && NewMachineModel.sizeText(1_049_000_000) == "1 GB" && NewMachineModel.sizeText(1_050_000_000) == "1.1 GB")
         var drop = m
         drop.keepDownload = false
         check("afterwards without the download", drop.storage(needed: queue, free: 50 * gb, savedFile: false).afterwards == 893_421_344)
@@ -334,12 +351,15 @@ struct NewMachineTests {
         check("a plan with every step done is closed", !done.isOpen)
         let json = String(data: try JSONEncoder().encode(p), encoding: .utf8)!
         check("no password key", !json.lowercased().contains("password"))
-        // each way a plan can be damaged still decodes
-        for text in ["{}", "[]", "5", "\"x\"", "{\"userName\":7,\"steps\":\"no\"}", "{\"desktop\":\"gnome\",\"steps\":[{\"id\":1},{\"id\":\"user.setup\",\"status\":\"done\",\"attempts\":1}]}"] {
-            let decoded = try? JSONDecoder().decode(FirstStartPlan.self, from: Data(text.utf8))
-            check("damaged plan \(text) decodes", decoded != nil)
+        // a plan of the wrong type, or with no usable step, is no plan (on a record: nil, the machine still loads)
+        for text in ["{}", "[]", "5", "\"x\"", "{\"userName\":7,\"steps\":\"no\"}", "{\"userName\":\"tux\"}", "{\"userName\":\"tux\",\"steps\":[]}",
+                     "{\"userName\":\"tux\",\"steps\":[{\"id\":1}]}", "{\"desktop\":\"plasma\",\"steps\":[{\"id\":\"user.setup\",\"status\":\"done\",\"attempts\":1}]}"] {
+            check("unusable plan \(text) does not decode", (try? JSONDecoder().decode(FirstStartPlan.self, from: Data(text.utf8))) == nil)
+            let record = "[{\"id\":\"6E2B1C1D-3F4A-4B5C-8D9E-0A1B2C3D4E5F\",\"name\":\"M\",\"ramMB\":2048,\"diskBytes\":1,\"added\":785000000.25,\"firstStart\":\(text)}]"
+            let read = MachineList.read(Data(record.utf8))
+            check("a record with plan \(text) loads with no plan", read?.machines.count == 1 && read?.unreadable.isEmpty == true && read?.machines[0].firstStart == nil)
         }
-        let odd = try JSONDecoder().decode(FirstStartPlan.self, from: Data("{\"desktop\":\"gnome\",\"steps\":[{\"id\":1},{\"id\":\"user.setup\",\"status\":\"done\",\"attempts\":1}]}".utf8))
+        let odd = try JSONDecoder().decode(FirstStartPlan.self, from: Data("{\"userName\":\"tux\",\"desktop\":\"gnome\",\"steps\":[{\"id\":1},{\"id\":\"user.setup\",\"status\":\"done\",\"attempts\":1}]}".utf8))
         check("an unknown desktop is none, a bad step is left out", odd.desktop == FirstStartPlan.Desktop.none && odd.steps.count == 1 && odd.steps[0].status == .done && odd.userName == "tux")
     }
 
@@ -367,7 +387,7 @@ struct NewMachineTests {
         check("a plan round trips on the record", listed.machines == [planned])
         let bad = oldRecord.replacingOccurrences(of: "\"touchInput\":true", with: "\"touchInput\":true,\"firstStart\":42")
         let damaged = MachineList.read(Data(bad.utf8))!
-        check("a plan of the wrong type still leaves the machine readable", damaged.machines.count == 1 && damaged.unreadable.isEmpty)
+        check("a plan of the wrong type is no plan and the machine is readable", damaged.machines.count == 1 && damaged.unreadable.isEmpty && damaged.machines[0].firstStart == nil)
 
         // format 2 machine.json: no field for the plan, and an export does not carry one
         let file = """
@@ -425,22 +445,12 @@ struct NewMachineTests {
     // MARK: Sweep
 
     static func sweep() {
-        let now = Date(timeIntervalSince1970: 10_000_000)
-        let a = UUID(), b = UUID(), c = UUID(), d = UUID(), e = UUID()
-        let day: TimeInterval = 24 * 3600
-        let items = [
-            FirstBootRules.Item(machine: a, created: now - 1 * day),          // a machine, new
-            FirstBootRules.Item(machine: b, created: now - 8 * day),          // a machine, too old
-            FirstBootRules.Item(machine: c, created: now - 1 * day),          // no machine
-            FirstBootRules.Item(machine: d, created: nil),                    // a machine, no date
-            FirstBootRules.Item(machine: e, created: now + 3 * day),          // a machine, date in the future
-        ]
-        let gone = Set(FirstBootRules.sweep(items, machines: [a, b, d, e], now: now))
-        check("the sweep deletes the old one, the orphan and the undated one", gone == [b, c, d])
-        check("exactly 7 days stays, a second more goes", FirstBootRules.sweep([FirstBootRules.Item(machine: a, created: now - 7 * day)], machines: [a], now: now).isEmpty
-              && FirstBootRules.sweep([FirstBootRules.Item(machine: a, created: now - 7 * day - 1)], machines: [a], now: now) == [a])
-        check("nothing to sweep", FirstBootRules.sweep([], machines: [a], now: now).isEmpty)
-        check("an empty machine list sweeps every item", Set(FirstBootRules.sweep(items, machines: [], now: now)) == [a, b, c, d, e])
+        let a = UUID(), b = UUID(), c = UUID()
+        let items = [FirstBootRules.Item(machine: a), FirstBootRules.Item(machine: b), FirstBootRules.Item(machine: c)]
+        check("the sweep deletes only the item with no machine", FirstBootRules.sweep(items, machines: [a, b]) == [c])
+        check("a listed machine keeps its item however old it is: no age rule", FirstBootRules.sweep(items, machines: [a, b, c]).isEmpty)
+        check("nothing to sweep", FirstBootRules.sweep([], machines: [a]).isEmpty)
+        check("an empty machine list sweeps every item", Set(FirstBootRules.sweep(items, machines: [])) == [a, b, c])
         check("the item name is the lower case id", FirstBootRules.account(a) == a.uuidString.lowercased() && FirstBootRules.machine(account: FirstBootRules.account(a)) == a
               && FirstBootRules.machine(account: "nope") == nil)
     }

@@ -164,18 +164,17 @@ struct NewMachineInstallingFixture: View {
     @State private var mobile = false
     @State private var alert = NewMachineDebug.alertKind != nil
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         NavigationStack {
             NewMachineInstallingBody(name: "Debian Desktop", lines: NewMachineDebug.lines(key) ?? InstallingModel.lines(InstallingModel.Facts()), desktop: true,
-                                     mobileData: $mobile)
+                                     savedPassword: true, mobileData: $mobile)
                 .navigationTitle("Debian Desktop")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Hide") { dismiss() } } }
                 .modifier(CancelInstallAlert(name: "Debian Desktop", info: NewMachineDebug.cancelInfo(NewMachineDebug.alertKind ?? ""), isPresented: $alert) { _ in })
         }
-        .presentationDetents(type.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDetents([.large])
     }
 }
 
