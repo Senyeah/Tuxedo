@@ -301,6 +301,9 @@ struct NewMachineModel: Equatable {
         cpus != defaultCPUs || memoryMB != suggestedRAMGB * 1024 || effectiveDiskGB != max(Self.defaultDiskGB, diskFloorGB)
     }
 
+    /// Something in Customize is not the recommended value.
+    var differsFromRecommended: Bool { hardwareDiffers || touch != system.defaultTouch || screen != .device }
+
     mutating func useRecommended() {
         cpus = defaultCPUs
         memoryText = MemoryAmount.text(suggestedRAMGB * 1024)

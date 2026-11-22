@@ -104,7 +104,7 @@ struct MachinePageBody: View {
     }
 
     @ViewBuilder private var installSection: some View {
-        Section { Button("Show Progress") { c.showInstall = true } }
+        Section { Button("Show Progress") { c.installing = machine.id } }
     }
 
     // MARK: Summary

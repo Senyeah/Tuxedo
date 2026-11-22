@@ -56,8 +56,9 @@ struct MachineDialogs: ViewModifier {
                 default: EmptyView()
                 }
             }
-            .sheet(isPresented: $c.showInstall) {
-                InstallView(start: { m in c.showInstall = false; c.start(m) })
+            .modifier(NewMachinePresenter())
+            .sheet(item: Binding(get: { c.installing.map(InstallingTarget.init) }, set: { if $0 == nil { c.installing = nil } })) { target in
+                NewMachineInstalling(id: target.id)
             }
             .sheet(isPresented: $c.showSettings) { SettingsEntry() }
             .sheet(isPresented: $c.showStorage) { StorageEntry() }
@@ -109,6 +110,8 @@ struct MachineDialogs: ViewModifier {
         }
     }
 }
+
+private struct InstallingTarget: Identifiable { let id: UUID }
 
 // MARK: Sheets
 

@@ -44,6 +44,7 @@ struct NewMachineTests {
         try plan()
         try oldRecords()
         sweep()
+        installing()
         if failures > 0 { exit(1) }
         print("new machine: ok (\(total) checks)")
     }
@@ -363,6 +364,49 @@ struct NewMachineTests {
         let m = f.machine(diskBytes: 1 << 30, fallbackName: "x", fallbackRAMMB: 1024)
         check("a format 2 file gives a machine with no plan", f.format == 2 && m.firstStart == nil && m.name == "Work")
         check("an export has no plan and no password", !String(data: MachineFolder.infoData(planned), encoding: .utf8)!.contains("firstStart"))
+    }
+
+    // MARK: Installing page
+
+    static func lines(_ row: InstallRow?, phase: InstallPhase? = nil, checking: Bool = false, received: Int64 = 212_000_000, total: Int64 = 353_000_000,
+                      fraction: Double = 0.4, other: [UUID: String] = [:]) -> InstallingLines {
+        var f = InstallingModel.Facts()
+        f.row = row; f.phase = phase; f.checking = checking; f.received = received; f.total = total; f.fraction = fraction
+        f.name = "Work"; f.otherName = { other[$0] }; f.device = "iPhone"
+        return InstallingModel.lines(f)
+    }
+
+    static func installing() {
+        let id = UUID()
+        check("no row yet", lines(nil).stage == "Waiting" && lines(nil).action == .none)
+        check("Wi-Fi", lines(.waitingWiFi).reason == "Waiting for Wi-Fi." && lines(.waitingWiFi).action == .none)
+        check("internet", lines(.waitingInternet).reason == "Waiting for the internet.")
+        check("storage", lines(.waitingStorage(shortBy: 5)).reason == "Waiting for storage space.")
+        check("another machine, by name", lines(.waitingOther(id), other: [id: "Debian Desktop"]).reason == "Waiting for “Debian Desktop”.")
+        check("another machine that is gone", lines(.waitingOther(id)).reason == "Waiting for “another machine”.")
+        check("disk queue", lines(.waitingDisk).reason == "Waiting to prepare the disk.")
+        let d = lines(.downloading(percent: 60))
+        check("downloading: bytes, pause", d.stage == "Downloading" && d.detail == "212 of 353 MB" && d.action == .pause && d.fraction == 0.4)
+        check("checking the file has no pause", lines(.downloading(percent: 10), checking: true).stage == "Checking the file" && lines(.downloading(percent: 10), phase: .checking).action == .none)
+        let h = lines(.onHold(done: 100_000_000, total: 353_000_000))
+        check("on hold: resume", h.stage == "On hold" && h.detail == "100 of 353 MB" && h.action == .resume)
+        check("open the app", lines(.openApp).reason == "Open Tuxedo to continue.")
+        check("preparing", lines(.preparing(percent: 45)).stage == "Preparing the disk" && lines(.preparing(percent: 45)).detail == "Making the disk.")
+        check("finishing", lines(.finishing).stage == "Finishing" && lines(.finishing).action == .none)
+        check("ready", lines(.ready).ready && lines(.ready).fraction == 1)
+        check("cancelling", lines(.cancelling).stopping)
+        let kinds: [(InstallFailure.Kind, String, Bool)] = [(.serverStopped, "Resume", false), (.notFound, "Try Again", false), (.damaged, "Download Again", false),
+                                                           (.prepareFailed, "Download Again", false), (.wrongSize, "Download Again", false),
+                                                           (.lowStorage, "Resume", true), (.other, "Resume", false)]
+        for (kind, label, free) in kinds {
+            let l = lines(.failed(InstallFailure(kind, bytes: 1_400_000_000)))
+            check("failure \(kind): button \(label)", l.action == .retry(label: label) && l.failure != nil && l.freeUpSpace == free)
+        }
+        check("server stopped names the megabytes", lines(.failed(InstallFailure(.serverStopped, bytes: 212_000_000))).failure == "The server stopped at 212 of 353 MB. Try again later.")
+        check("low storage names the space", lines(.failed(InstallFailure(.lowStorage, bytes: 1_400_000_000))).failure == "Free 1.4 GB in Settings, General, iPhone Storage, then tap Resume.")
+        let newer = lines(.failed(InstallFailure(.needsNewerApp)))
+        check("a newer app is needed: no retry", newer.action == .none && newer.failure == "“Work” needs a newer Tuxedo. Update Tuxedo in the App Store.")
+        check("the first start line", InstallingModel.firstStartLine(desktop: true).contains("and the desktop") && !InstallingModel.firstStartLine(desktop: false).contains("desktop"))
     }
 
     // MARK: Sweep

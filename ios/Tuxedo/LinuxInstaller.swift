@@ -47,11 +47,26 @@ final class LinuxInstaller: ObservableObject {
         var ramMB: Int
         var diskBytes: Int64
         var keepDownload: Bool
+        /// The machine's id, when the caller needs it first (the Keychain item is keyed by it). Nil: a new one.
+        var id: UUID?
+        /// Sets more of the new record (the plan, hardware) before it is saved.
+        var configure: ((inout VirtualMachine) -> Void)?
+
+        init(name: String, ramMB: Int, diskBytes: Int64, keepDownload: Bool, id: UUID? = nil, configure: ((inout VirtualMachine) -> Void)? = nil) {
+            self.name = name
+            self.ramMB = ramMB
+            self.diskBytes = diskBytes
+            self.keepDownload = keepDownload
+            self.id = id
+            self.configure = configure
+        }
     }
 
     @Published private(set) var catalogue: Catalogue = .none
     /// Where the list came from, and its date when it is the saved one.
     @Published private(set) var catalogueOutcome: CatalogueOutcome?
+    /// Why the list could not be had; nil when it was, or while it loads.
+    @Published private(set) var catalogueFailure: CatalogueFailure?
     /// A fetch is under way; Install waits for it.
     @Published private(set) var refreshing = false
     private var refreshTask: Task<Void, Never>?
@@ -85,6 +100,14 @@ final class LinuxInstaller: ObservableObject {
 
     nonisolated static var folder: URL { LinuxDownload.folder(root: MachinePaths.root) }
     nonisolated static let wifiOnlyKey = "tux.install.wifiOnly"
+    /// Downloads use Wi-Fi only unless the person allowed mobile data (New Machine, Installing).
+    nonisolated static var wifiOnly: Bool { UserDefaults.standard.object(forKey: wifiOnlyKey) as? Bool ?? true }
+
+    /// The Installing switch: the queue holds or goes on at once.
+    func setWiFiOnly(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: Self.wifiOnlyKey)
+        recomputeNetwork()
+    }
 
     var busy: Bool { [.downloading, .checking, .decoding, .unpacking, .finishing].contains(phase) }
 
@@ -104,6 +127,7 @@ final class LinuxInstaller: ObservableObject {
     private func runRefresh(_ source: URL, _ generation: Int) async {
         refreshing = true
         catalogueOutcome = nil
+        catalogueFailure = nil
         // a saved list shows at once; Install waits for the fetch
         if let saved = CatalogueResolve.savedList(CatalogueStore.read(), source: source, because: .offline, appBuild: LinuxCatalogue.appBuild) {
             catalogue = .loaded(saved.images)
@@ -122,12 +146,14 @@ final class LinuxInstaller: ObservableObject {
         switch result {
         case .success(let outcome):
             catalogueOutcome = outcome
+            catalogueFailure = nil
             catalogue = .loaded(outcome.images)
             let how = outcome.saved.map { "saved \($0.at.ISO8601Format()), \($0.because.rawValue)" } ?? "fresh"
             TuxLog.log("linux", "catalogue: \(outcome.images.count) images from \(source.absoluteString) (\(origin), \(how))")
             for reason in outcome.dropped { TuxLog.log("linux", "catalogue: left out \(reason)") }
         case .failure(let failure):
             catalogueOutcome = nil
+            catalogueFailure = failure
             catalogue = .failed(failure.message)
             TuxLog.log("linux", "catalogue failed: \(failure.kind.rawValue) \(failure.detail) (\(origin) \(source.absoluteString))")
         }
@@ -164,13 +190,14 @@ final class LinuxInstaller: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
-        let wifiOnly = UserDefaults.standard.bool(forKey: Self.wifiOnlyKey)
+        let wifiOnly = Self.wifiOnly
         let throttle = ProgressThrottle()
         appActive = UIApplication.shared.applicationState != .background // a relaunch by the system starts in the background
         flags.front = appActive
         let flags = flags
         transfer = LinuxTransfer(folder: Self.folder, configuration: LinuxTransfer.backgroundConfiguration(wifiOnly: wifiOnly),
-                                 appInFront: { flags.front }, isOffline: { flags.offline }) { image, event in
+                                 appInFront: { flags.front }, isOffline: { flags.offline },
+                                 cellular: { !LinuxInstaller.wifiOnly }) { image, event in
             let quiet: Bool = { switch event { case .progress, .checking: return true; default: return false } }()
             if quiet && !throttle.allow(false) { return }
             DispatchQueue.main.async { MainActor.assumeIsolated { LinuxInstaller.shared.transferEvent(image, event) } }
@@ -311,11 +338,12 @@ final class LinuxInstaller: ObservableObject {
         try LinuxUnpack.checkDisk(options.diskBytes, for: image)
         try checkSpace(image)
         let name = options.name.trimmingCharacters(in: .whitespaces)
-        var machine = VirtualMachine(name: name.isEmpty ? "Debian" : name, ramMB: options.ramMB, diskBytes: options.diskBytes)
+        var machine = VirtualMachine(id: options.id ?? UUID(), name: name.isEmpty ? "Debian" : name, ramMB: options.ramMB, diskBytes: options.diskBytes)
         machine.osName = image.name
         if image.touch == true { machine.touchInput = true }
         machine.guestUser = image.guestUser
         machine.install = InstallState(image: InstallImage(image), keepDownload: options.keepDownload)
+        options.configure?(&machine)
         images[image.key] = image
         persisted[machine.id] = machine.install
         Machines.shared.addInstalling(machine)
@@ -628,11 +656,17 @@ final class LinuxInstaller: ObservableObject {
         let m = NWPathMonitor()
         m.pathUpdateHandler = { path in
             let state = InstallNetwork.from(satisfied: path.status == .satisfied, expensive: path.isExpensive, constrained: path.isConstrained,
-                                            wifiOnly: UserDefaults.standard.bool(forKey: LinuxInstaller.wifiOnlyKey))
+                                            wifiOnly: LinuxInstaller.wifiOnly)
             DispatchQueue.main.async { MainActor.assumeIsolated { LinuxInstaller.shared.networkChanged(state) } }
         }
         m.start(queue: DispatchQueue.global(qos: .utility))
         monitor = m
+    }
+
+    private func recomputeNetwork() {
+        guard let path = monitor?.currentPath else { return }
+        networkChanged(InstallNetwork.from(satisfied: path.status == .satisfied, expensive: path.isExpensive, constrained: path.isConstrained,
+                                           wifiOnly: Self.wifiOnly))
     }
 
     private func networkChanged(_ state: InstallNetwork) {

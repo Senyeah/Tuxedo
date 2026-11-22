@@ -89,7 +89,10 @@ final class MachinesController: ObservableObject {
 
     @Published var running: VirtualMachine?
     @Published var prompt: MachinePrompt?
+    /// The New Machine assistant.
     @Published var showInstall = false
+    /// The Installing page of this machine.
+    @Published var installing: UUID?
     @Published var showSettings = false
     @Published var showStorage = false
     @Published var showNotices = false
@@ -256,11 +259,11 @@ final class MachinesController: ObservableObject {
     func dismissToast() { toast = nil }
 
     private var sheetOpen: Bool {
-        showInstall || showSettings || showStorage || showNotices || configure != nil || (prompt?.isSheet ?? false)
+        showInstall || installing != nil || showSettings || showStorage || showNotices || configure != nil || (prompt?.isSheet ?? false)
     }
 
     private func dismissSheets() {
-        showInstall = false; showSettings = false; showStorage = false; showNotices = false; configure = nil
+        showInstall = false; installing = nil; showSettings = false; showStorage = false; showNotices = false; configure = nil
         if prompt?.isSheet == true { prompt = nil }
     }
 

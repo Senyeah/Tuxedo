@@ -104,7 +104,7 @@ enum MachinesDebug {
                 let line = raw.trimmingCharacters(in: .whitespaces)
                 let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
                 let arg = parts.count > 1 ? parts[1] : ""
-                TuxLog.log("ui-drive", line)
+                TuxLog.log("ui-drive", parts[0] == "nm-password" ? "nm-password …" : line)
                 switch parts[0] {
                 case "wait": try? await Task.sleep(nanoseconds: UInt64((Double(arg) ?? 1) * 1e9))
                 case "start": if let m = named(arg) { c.start(m) }
@@ -151,7 +151,8 @@ enum MachinesDebug {
                 case "removekeep": if let m = named(arg) { c.remove(m.id, mode: .keepFiles) }
                 case "rescan": c.rescan()
                 case "list": TuxLog.log("ui-drive", "machines: " + (machines.installing + machines.all).map { "\($0.name) [\(c.state(of: $0))]" }.joined(separator: ", "))
-                default: TuxLog.log("ui-drive", "unknown command")
+                default:
+                    if await !NewMachineDebug.drive(parts[0], arg, c, named: named) { TuxLog.log("ui-drive", "unknown command") }
                 }
             }
         }
@@ -185,6 +186,7 @@ enum MachinesDebug {
             if route.hasPrefix("page:"), let n = Int(route.dropFirst(5)), let id = entries()?[safe: n]?.id { select(id) }
             if route == "settings" { c.showSettings = true }
             if route == "install" { c.showInstall = true }
+            if route.hasPrefix("installing:") { NewMachineDebug.shared.installing = String(route.dropFirst(11)) }
             if route == "configure", let first { c.configure = first }
             guard let kind = env["TUX_UI_PROMPT"], let first else { return }
             switch kind {
