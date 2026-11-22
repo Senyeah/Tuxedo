@@ -67,6 +67,7 @@ int hv_virt_create(HvVirt *b, HvMachine *m, HvCpu *cpus, int ncpus, uint64_t ram
     hv_lp8556_init(&b->backlight, VIRT_I2C_BACKLIGHT);
     hv_ocores_i2c_attach(b->i2c, &b->battery.t);
     hv_tmp423_init(&b->temps, VIRT_I2C_TEMP);
+    for (int i = 0; i < HV_TEMPS; i++) b->temp_chan[i] = -1;
     hv_ocores_i2c_attach(b->i2c, &b->backlight.t);
     hv_ocores_i2c_attach(b->i2c, &b->temps.t);
     b->pcie = hv_pcie_create(m, b->gic, VIRT_PCIE_ECAM, VIRT_PCIE_ECAM_SIZE, VIRT_PCIE_MMIO, VIRT_PCIE_MMIO_SIZE,
@@ -156,6 +157,7 @@ void hv_virt_reset(HvVirt *b) {
 
 int hv_virt_place_fdt(HvVirt *b, const uint8_t *fdt, uint32_t size) {
     if (!fdt || size > b->mem.size) return -1;
+    b->temp_frozen = 1;
     memcpy(b->mem.host, fdt, size);
     hv_dma_written(b->m, VIRT_MEM, size);
     return 0;
@@ -173,7 +175,13 @@ void hv_virt_set_battery(HvVirt *b, int level, int state, int current_ma, int to
 }
 
 void hv_virt_set_temperatures(HvVirt *b, const int cdeg[HV_TEMPS]) {
-    for (int i = 0; i < HV_TEMPS; i++) hv_tmp423_set(&b->temps, i, cdeg[i]);
+    if (!b->temp_frozen) {
+        int n = 0;
+        for (int i = 0; i < HV_TEMPS; i++) b->temp_chan[i] = cdeg[i] == HV_TEMP_UNKNOWN ? -1 : n++;
+    }
+    for (int c = 0; c < HV_TMP423_CHANNELS; c++) hv_tmp423_set(&b->temps, c, HV_TEMP_UNKNOWN);
+    for (int i = 0; i < HV_TEMPS; i++)
+        if (b->temp_chan[i] >= 0) hv_tmp423_set(&b->temps, b->temp_chan[i], cdeg[i]);
     hv_sbs_battery_set_temp(&b->battery, cdeg[HV_TEMP_BATTERY]);
 }
 

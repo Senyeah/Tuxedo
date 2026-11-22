@@ -44,9 +44,9 @@ void hv_sbs_battery_set_temp(HvSbsBattery *b, int cdeg);
 /* The word the battery answers for an SBS command, as the guest would read it now. */
 uint16_t hv_sbs_battery_word(const HvSbsBattery *b, uint8_t cmd);
 
-/* The phone's temperatures as a TI TMP423 (hwmon "tmp423"): channel 0 is the local sensor, 1 and 2 the remote ones,
-   3 is never there. A reading is the 8.8 value in registers n and 0x10 + n. With no reading a channel says OPEN
-   (the driver's temp_fault), never a number. */
+/* The phone's temperatures as a TI TMP42x (hwmon "tmp421" or "tmp422"; the register map is the same, so one model
+   serves TMP421 to TMP423): channel 0 is the local sensor, the rest remote. A reading is the 8.8 value in registers n and
+   0x10 + n. With no reading a channel says OPEN (the driver's temp_fault), never a number. */
 #define HV_TMP423_CHANNELS 4
 typedef struct HvTmp423 {
     HvI2cTarget t;

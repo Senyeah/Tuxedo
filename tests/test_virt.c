@@ -1574,24 +1574,54 @@ static void test_temperature_tree(void) {
     uint8_t *blob = hv_virt_build_fdt(&vb, NULL, 0, 0, &size);
     char *dts = blob ? decode(blob, size) : NULL;
     free(blob);
-    check("tree: no sensor without a temperature", dts && strstr(dts, "tmp423") == NULL && strstr(dts, "temperature-sensor") == NULL, 1);
+    check("tree: no sensor without a temperature", dts && strstr(dts, "tmp42") == NULL && strstr(dts, "temperature-sensor") == NULL, 1);
     free(dts);
-    int have[HV_TEMPS] = {3100, 4000, HV_TEMP_UNKNOWN};
-    hv_virt_set_temperatures(&vb, have);
+    int soc_only[HV_TEMPS] = {HV_TEMP_UNKNOWN, 4000, HV_TEMP_UNKNOWN};
+    hv_virt_set_temperatures(&vb, soc_only);
     blob = hv_virt_build_fdt(&vb, NULL, 0, 0, &size);
     dts = blob ? decode(blob, size) : NULL;
     free(blob);
     check("tree: sensor node at 0x4c", dts && strstr(dts, "temperature-sensor@4c {") != NULL, 1);
-    check("tree: ti,tmp423", dts && strstr(dts, "compatible = \"ti,tmp423\";") != NULL, 1);
-    check("tree: battery label", dts && strstr(dts, "label = \"iPhone battery\";") != NULL, 1);
-    check("tree: SoC label", dts && strstr(dts, "label = \"iPhone SoC\";") != NULL, 1);
-    check("tree: skin label", dts && strstr(dts, "label = \"iPhone skin\";") != NULL, 1);
-    check("tree: four channels", dts && count(dts, "channel@") == 4, 1);
-    check("tree: channels with no value and the fourth are disabled", dts && count(dts, "status = \"disabled\";") == 2, 1);
+    check("tree: one sensor is a TMP421", dts && strstr(dts, "compatible = \"ti,tmp421\";") != NULL, 1);
+    check("tree: SoC label on channel 0", dts && strstr(dts, "channel@0 {\n\t\t\t\treg = <0x00>;\n\t\t\t\tlabel = \"iPhone SoC\";") != NULL, 1);
+    check("tree: no battery label", dts && strstr(dts, "iPhone battery") == NULL, 1);
+    check("tree: the spare channel is disabled", dts && count(dts, "status = \"disabled\";") == 1, 1);
+    free(dts);
+
+    int all3[HV_TEMPS] = {3100, 4000, 3500};
+    hv_virt_set_temperatures(&vb, all3);
+    blob = hv_virt_build_fdt(&vb, NULL, 0, 0, &size);
+    dts = blob ? decode(blob, size) : NULL;
+    check("tree: three sensors are a TMP422", dts && strstr(dts, "compatible = \"ti,tmp422\";") != NULL, 1);
+    check("tree: all three labels", dts && strstr(dts, "iPhone battery") && strstr(dts, "iPhone SoC") && strstr(dts, "iPhone skin"), 1);
+    check("tree: three channels, none disabled", dts && count(dts, "channel@") == 3 && strstr(dts, "disabled") == NULL, 1);
     check("tree: no dtc warnings", dts && strstr(dts, "Warning") == NULL && strstr(dts, "ERROR") == NULL, 1);
     free(dts);
+
+    /* after the tree is placed, a lost sensor is OPEN and a new one is not there */
+    check("tree placed", hv_virt_place_fdt(&vb, blob, size), 0);
+    free(blob);
+    int later[HV_TEMPS] = {HV_TEMP_UNKNOWN, 4000, HV_TEMP_UNKNOWN};
+    hv_virt_set_temperatures(&vb, later);
+    check("temp: after the tree, the SoC keeps channel 1", vb.temps.cdeg[1], 4000);
+    check("temp: after the tree, the lost battery is unknown", vb.temps.cdeg[0], HV_TEMP_UNKNOWN);
     hv_virt_destroy(&vb);
     hv_machine_free(&mm);
+
+    static HvMachine m2;
+    static HvVirt v2;
+    if (hv_machine_init(&m2, 1 << 20) != 0 || hv_virt_create(&v2, &m2, cc, 1, 64ull << 20, NULL, NULL, 0) != 0) {
+        check("second board for the temperature tree", 1, 0);
+        return;
+    }
+    hv_virt_set_temperatures(&v2, soc_only);
+    blob = hv_virt_build_fdt(&v2, NULL, 0, 0, &size);
+    hv_virt_place_fdt(&v2, blob, size);
+    free(blob);
+    hv_virt_set_temperatures(&v2, all3);
+    check("temp: a sensor that was not there at boot is still not there", v2.temps.cdeg[0] == 4000 && v2.temps.cdeg[1] == HV_TEMP_UNKNOWN, 1);
+    hv_virt_destroy(&v2);
+    hv_machine_free(&m2);
 }
 
 /* virtio-snd's control elements on the virt board, as sound/virtio/virtio_kctl.c uses them. */

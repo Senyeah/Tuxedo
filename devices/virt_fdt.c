@@ -132,24 +132,25 @@ uint8_t *hv_virt_build_fdt(const HvVirt *b, const char *bootargs, uint64_t initr
     hv_fdt_prop_u32(f, "reg", VIRT_I2C_BACKLIGHT);
     hv_fdt_prop_str(f, "compatible", "ti,lp8556");
     hv_fdt_end(f);
-    /* The phone's temperatures: listed only when the phone had a real value at boot. */
-    int any = 0;
-    for (int i = 0; i < HV_TEMPS; i++) any |= b->temps.cdeg[i] != HV_TEMP_UNKNOWN;
-    if (any) {
-        static const char *const label[HV_TMP423_CHANNELS] = {"iPhone battery", "iPhone SoC", "iPhone skin", NULL};
+    /* The phone's temperatures: only the sensors with a real value at boot, on the smallest chip that has the channels. */
+    static const char *const label[HV_TEMPS] = {"iPhone battery", "iPhone SoC", "iPhone skin"};
+    int n = 0, sensor_of[HV_TMP423_CHANNELS] = {-1, -1, -1, -1};
+    for (int i = 0; i < HV_TEMPS; i++)
+        if (b->temp_chan[i] >= 0) sensor_of[b->temp_chan[i]] = i, n++;
+    if (n) {
+        int chans = n < 2 ? 2 : n; /* the smallest chip has two */
         snprintf(node, sizeof node, "temperature-sensor@%x", VIRT_I2C_TEMP);
         hv_fdt_begin(f, node);
         hv_fdt_prop_u32(f, "#size-cells", 0);
         hv_fdt_prop_u32(f, "#address-cells", 1);
         hv_fdt_prop_u32(f, "reg", VIRT_I2C_TEMP);
-        hv_fdt_prop_str(f, "compatible", "ti,tmp423");
-        for (uint32_t i = 0; i < HV_TMP423_CHANNELS; i++) {
-            int on = i < HV_TEMPS && b->temps.cdeg[i] != HV_TEMP_UNKNOWN;
-            snprintf(node, sizeof node, "channel@%u", i);
+        hv_fdt_prop_str(f, "compatible", chans == 2 ? "ti,tmp421" : "ti,tmp422");
+        for (int c = 0; c < chans; c++) {
+            snprintf(node, sizeof node, "channel@%d", c);
             hv_fdt_begin(f, node);
-            hv_fdt_prop_u32(f, "reg", i);
-            if (label[i]) hv_fdt_prop_str(f, "label", label[i]);
-            if (!on) hv_fdt_prop_str(f, "status", "disabled"); /* no sensor: not there */
+            hv_fdt_prop_u32(f, "reg", (uint32_t)c);
+            if (sensor_of[c] >= 0) hv_fdt_prop_str(f, "label", label[sensor_of[c]]);
+            else hv_fdt_prop_str(f, "status", "disabled"); /* one sensor on a two-channel chip */
             hv_fdt_end(f);
         }
         hv_fdt_end(f);

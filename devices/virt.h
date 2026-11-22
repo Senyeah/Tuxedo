@@ -68,6 +68,8 @@ typedef struct HvVirt {
     HvSbsBattery battery;
     HvLp8556 backlight;
     HvTmp423 temps;
+    int temp_chan[HV_TEMPS]; /* the chip channel of each phone sensor, or -1: dense, in the order the phone gave them at boot */
+    int temp_frozen;         /* the tree is placed: the channels stay as they are */
     HvPcie *pcie;
     HvVirtioBlk *blk;
     HvVirtioNet *net;
@@ -100,8 +102,8 @@ uint8_t *hv_virt_build_fdt(const HvVirt *b, const char *bootargs, uint64_t initr
 int hv_virt_place_fdt(HvVirt *b, const uint8_t *fdt, uint32_t size);
 /* Under the device lock, or before the guest runs. level -1 or HV_BATTERY_UNKNOWN: no battery. */
 void hv_virt_set_battery(HvVirt *b, int level, int state, int current_ma, int to_empty_min, int to_full_min);
-/* The phone's temperatures (HV_TEMP_*, 0.01 C or HV_TEMP_UNKNOWN). The first call before hv_virt_build_fdt decides
-   which sensors the tree lists. */
+/* The phone's temperatures (HV_TEMP_*, 0.01 C or HV_TEMP_UNKNOWN). Until hv_virt_place_fdt, each call decides which
+   sensors the tree lists (those with a value); after it, a sensor with no value reads as OPEN and new ones are not there. */
 void hv_virt_set_temperatures(HvVirt *b, const int cdeg[HV_TEMPS]);
 /* The backlight's level at boot (the tree's init-brt), 0 to 255. Before hv_virt_build_fdt. */
 void hv_virt_set_backlight(HvVirt *b, uint8_t level);

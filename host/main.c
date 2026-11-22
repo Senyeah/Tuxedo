@@ -1035,7 +1035,7 @@ static void *cpu_thread(void *unused) {
 }
 
 static void usage(void) {
-    fprintf(stderr, "usage: tuxvm (--firmware FILE | --kernel FILE [--initrd FILE] [--append STRING]) [--disk FILE] [--no-reboot] [--dump-dtb FILE] [--ram MB] [--cpus N] [--log N] [--display WxH] [--gpu-accel [--gpu-video]] [--vcodec | --vcodec-dma] [--screenshot PNG] [--window [--touch]] [--folder NAME=DIR[:ro|cow|rw]]... [--fs-device] [--additions DIR] [--forward HOSTPORT:GUESTPORT]... [--forward-addr IPV4|local]\n"
+    fprintf(stderr, "usage: tuxvm (--firmware FILE | --kernel FILE [--initrd FILE] [--append STRING]) [--disk FILE] [--no-reboot] [--dump-dtb FILE] [--ram MB] [--cpus N] [--temp battery|soc|skin=DEGREES] [--log N] [--display WxH] [--gpu-accel [--gpu-video]] [--vcodec | --vcodec-dma] [--screenshot PNG] [--window [--touch]] [--folder NAME=DIR[:ro|cow|rw]]... [--fs-device] [--additions DIR] [--forward HOSTPORT:GUESTPORT]... [--forward-addr IPV4|local]\n"
                     "       (Ctrl-A x quits, Ctrl-A p and SIGTERM press the power key, Ctrl-A s pauses and resumes, Ctrl-A b is the app's background, SIGTSTP pauses and stops until SIGCONT; exit status 0 shutdown, 3 restart with --no-reboot, 4 panic or engine error)\n");
     exit(2);
 }
@@ -1129,6 +1129,13 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--disk")) disk_path = argv[++i];
         else if (!strcmp(argv[i], "--ram")) ram_mb = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--temp")) { /* NAME=DEGREES before boot: the tree lists the sensors known then */
+            static const char *const names[] = {"battery", "soc", "skin"};
+            char *eq = strchr(argv[++i], '=');
+            for (int k = 0; eq && k < HV_TEMPS; k++)
+                if (strlen(names[k]) == (size_t)(eq - argv[i]) && !strncmp(argv[i], names[k], (size_t)(eq - argv[i])))
+                    hv_vm_set_temperature(k, (int)lround(atof(eq + 1) * 100));
+        }
         else if (!strcmp(argv[i], "--log")) log = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--trace")) trace = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--screenshot")) screenshot = argv[++i];
