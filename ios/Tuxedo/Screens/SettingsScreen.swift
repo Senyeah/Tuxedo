@@ -91,14 +91,14 @@ struct SettingsScreen: View {
     private var resetSection: some View {
         Section {
             Button("Reset Warnings") { confirmWarnings = true }
-                .confirmationDialog("Show all hints again?", isPresented: $confirmWarnings, titleVisibility: .visible) {
+                .alert("Show all hints again?", isPresented: $confirmWarnings) {
                     Button("Reset Warnings") { SettingsReset.resetWarnings(); note("Warnings reset.") }
                     Button("Cancel", role: .cancel) {}
                 } message: {
                     Text("Tuxedo shows the trackpad and controls hints again.")
                 }
             Button("Reset Settings", role: .destructive) { confirmSettings = true }
-                .confirmationDialog("Reset All Settings?", isPresented: $confirmSettings, titleVisibility: .visible) {
+                .alert("Reset All Settings?", isPresented: $confirmSettings) {
                     Button("Reset Settings", role: .destructive) { SettingsReset.resetSettings(); note("Settings reset.") }
                     Button("Cancel", role: .cancel) {}
                 } message: {

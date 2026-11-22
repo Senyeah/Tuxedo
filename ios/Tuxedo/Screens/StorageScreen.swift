@@ -68,9 +68,10 @@ struct StorageScreen: View {
                 FreeUpSheet(model: model)
                     .presentationDetents([.medium, .large])
             }
-            .confirmationDialog(pending?.confirmation.title ?? "", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
-                                titleVisibility: .visible, presenting: pending) { p in
+            .alert(pending?.confirmation.title ?? "", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                   presenting: pending) { p in
                 Button("Delete", role: .destructive) { run(p.items) }
+                Button("Cancel", role: .cancel) {}
             } message: { p in
                 Text(p.confirmation.message)
             }

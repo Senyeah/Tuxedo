@@ -27,6 +27,19 @@ struct Captioned: View {
     }
 }
 
+/// A menu picker, or a pushed list at accessibility sizes, where a menu cuts its value short.
+private struct AdaptivePicker: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var type
+
+    func body(content: Content) -> some View {
+        if type.isAccessibilitySize { content.pickerStyle(.navigationLink) } else { content.pickerStyle(.menu) }
+    }
+}
+
+extension View {
+    func adaptivePicker() -> some View { modifier(AdaptivePicker()) }
+}
+
 /// Tells the walkthrough sheet and the root which of them presents it: Settings while it is up as a sheet.
 @MainActor
 final class SetupPresenter: ObservableObject {
@@ -266,13 +279,13 @@ struct TrackpadSections: View {
             Picker("Input Mode", selection: $inputMode) {
                 Text("Touchscreen").tag(VolumeClicks.InputMode.touchscreen)
                 Text("Volume Buttons").tag(VolumeClicks.InputMode.volumeButtons)
-            }
+            }.adaptivePicker()
             if inputMode == .volumeButtons {
                 Picker("Button Mode", selection: $volumeMode) {
                     Text("Delay Hold").tag(VolumeClicks.Mode.delayHold)
                     Text("Tap Then Drag").tag(VolumeClicks.Mode.tapThenDrag)
                     Text("Camera Intercept").tag(VolumeClicks.Mode.intercept)
-                }
+                }.adaptivePicker()
                 Toggle("Swap Buttons", isOn: $swapButtons)
             }
         }
@@ -281,13 +294,13 @@ struct TrackpadSections: View {
                 Text("All").tag(PadHaptics.Level.all)
                 Text("Clicks Only").tag(PadHaptics.Level.clicksOnly)
                 Text("Off").tag(PadHaptics.Level.off)
-            }
+            }.adaptivePicker()
             if haptics == .all {
                 Picker("Motion Feel", selection: $motionFeel) {
                     Text("Texture").tag("texture")
                     Text("Ticks").tag("ticks")
                     Text("Off").tag("none")
-                }
+                }.adaptivePicker()
             }
         }
     }
@@ -303,7 +316,7 @@ struct KeyboardSection: View {
             Picker("Paste With", selection: $pasteKeys) {
                 Text("Ctrl+V").tag(Sharing.PasteKeys.control.rawValue)
                 Text("Ctrl+Shift+V (terminals)").tag(Sharing.PasteKeys.controlShift.rawValue)
-            }
+            }.adaptivePicker()
         }
     }
 }

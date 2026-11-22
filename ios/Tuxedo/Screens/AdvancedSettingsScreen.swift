@@ -15,7 +15,7 @@ struct AdvancedSettingsScreen: View {
             Section {
                 Picker("Method", selection: $jit.method) {
                     ForEach(JITMethod.allCases) { Text($0.title).tag($0) }
-                }
+                }.adaptivePicker()
                 Toggle(isOn: $jitAtLaunch) { Captioned("Allow Linux When Tuxedo Opens", "Asks the built-in helper at launch.") }
                 Button("Set Up Linux Again") { jit.showSetup = true }
             } footer: {
@@ -28,7 +28,7 @@ struct AdvancedSettingsScreen: View {
                 Picker("Code Cache", selection: $codeCacheMB) {
                     Text("1 GB").tag(1024)
                     Text("1.5 GB").tag(1536)
-                }
+                }.adaptivePicker()
                 Text("Applies when Tuxedo next opens; 1 GB helps if Linux stops starting.")
                     .font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("In Use", value: "\(MemoryAmount.text(Int(JITBootstrap.jitBytes >> 20))) GB")

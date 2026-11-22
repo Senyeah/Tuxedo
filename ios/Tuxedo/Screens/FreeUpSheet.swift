@@ -42,9 +42,9 @@ struct FreeUpSheet: View {
                     ToolbarItem(placement: .bottomBar) { confirmButton }
                 }
             }
-            .confirmationDialog(confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
-                                titleVisibility: .visible) {
+            .alert(confirming?.title ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
                 Button("Delete", role: .destructive) { run() }
+                Button("Cancel", role: .cancel) {}
             } message: {
                 Text(confirming?.message ?? "")
             }
@@ -64,20 +64,6 @@ struct FreeUpSheet: View {
 
     private var list: some View {
         List(selection: $selection) {
-            if let f = model.freeing {
-                Section {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("Deleting \(f.done) of \(f.total)")
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            if !skipped.isEmpty {
-                Section {
-                    ForEach(skipped, id: \.self) { WarningLabel($0) }
-                } header: { Text("Not Deleted").textCase(nil) }
-            }
             ForEach(plan.groups, id: \.group) { g in
                 Section {
                     ForEach(g.items) { item in
@@ -97,6 +83,27 @@ struct FreeUpSheet: View {
         }
         .environment(\.editMode, .constant(.active))
         .disabled(busy)
+        .safeAreaInset(edge: .top, spacing: 0) { notices }
+    }
+
+    /// Progress and what was skipped sit above the list: they are not rows to check.
+    @ViewBuilder private var notices: some View {
+        if model.freeing != nil || !skipped.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                if let f = model.freeing {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text("Deleting \(f.done) of \(f.total)")
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                ForEach(skipped, id: \.self) { WarningLabel($0) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemGroupedBackground))
+        }
     }
 
     private func ask() {
