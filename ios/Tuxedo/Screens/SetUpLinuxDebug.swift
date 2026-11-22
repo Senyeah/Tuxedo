@@ -6,6 +6,7 @@ import SwiftUI
 /// The simulator has no helper, pairing or LocalDevVPN, so each state is the real `ReadinessMachine` driven by the events
 /// the engine would send; only those events are made up.
 ///   TUX_SETUP=NAME   opens the page in the state NAME (below). Not set: the page shows the real device state.
+///   TUX_SETUP_DELAY=SECONDS  waits that long before opening (default 1.5), so Settings can be up first
 ///   TUX_SETUP_LIVE=1  opens the page on the real device state
 ///   TUX_SETUP_ROUTE=other|file|stik|troll|jail   push that page on top
 ///   TUX_SETUP_WAYS=default|ios26|stik|nohelper   the facts of "Other Ways to Allow Linux"
@@ -33,7 +34,7 @@ enum SetUpLinuxDebug {
     static func start() {
         guard name != nil || env["TUX_SETUP_ROUTE"] != nil || env["TUX_SETUP_LIVE"] != nil else { return }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: UInt64((Double(env["TUX_SETUP_DELAY"] ?? "") ?? 1.5) * 1e9))
             JITCoordinator.shared.showSetup = true
         }
     }

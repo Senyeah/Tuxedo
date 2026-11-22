@@ -85,6 +85,8 @@ struct SetUpLinuxView: View {
             if type.isAccessibilitySize { Section { bottom(page) }.listRowBackground(Color.clear) }
         }
         .readableWidth()
+        .listSectionSpacing(.compact)
+        .contentMargins(.top, 0, for: .scrollContent)
         .softBottomEdge()
         // Large text pushes the current step off the screen: bring it back when the step changes.
         .task(id: page.current) {
