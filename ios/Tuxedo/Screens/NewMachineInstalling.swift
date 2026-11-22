@@ -118,6 +118,7 @@ struct NewMachineInstallingBody: View {
             if lines.ready {
                 Button(action: start) { Text("Start").frame(maxWidth: .infinity) }
                     .tuxProminent()
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .controlSize(.large)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)

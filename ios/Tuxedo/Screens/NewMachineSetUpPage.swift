@@ -86,6 +86,7 @@ struct NewMachineSetUpPage: View {
                 Group { if store.creating { ProgressView() } else { Text("Create") } }.frame(maxWidth: .infinity)
             }
             .tuxProminent()
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .controlSize(.large)
             .disabled(!store.canCreate || store.creating)
             .padding(.horizontal, 16)

@@ -26,6 +26,7 @@ struct NewMachineSystemPage: View {
             .safeAreaInset(edge: .bottom) {
                 Button { store.path.append(.setUp) } label: { Text("Continue").frame(maxWidth: .infinity) }
                     .tuxProminent()
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .controlSize(.large)
                     .disabled(store.list != .list || !store.model.canContinue)
                     .padding(.horizontal, 16)
