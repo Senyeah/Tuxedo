@@ -1,0 +1,11 @@
+[Unit]
+Description=Tuxedo sound cards: the device's iPad and display outputs plug in and out
+After=network.target
+
+[Service]
+ExecStart=/usr/lib/tux/tux-sound bus
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

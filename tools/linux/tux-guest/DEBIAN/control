@@ -1,5 +1,5 @@
 Package: tux-guest
-Version: 1.11.0
+Version: 1.12.0
 Architecture: all
 Maintainer: Tuxedo <tux@localhost>
 Section: admin
@@ -16,4 +16,5 @@ Description: Tuxedo guest tools
  KWallet) in the device's Keychain, mounts the folders from the
  device's Files app at /media/tux, and adds the Tuxedo apt
  repository, off until it is turned on. Runs the Tuxedo Additions agent from the media in
- the device's app, and signs in at the console as root until an account is set up.
+ the device's app, and signs in at the console as root until an account is set up. Plugs the device's
+ iPad and display sound outputs in and out and keeps the default sound output in step with the device.

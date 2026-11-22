@@ -13,7 +13,7 @@ tux-guest 1.10.2 image), so the shared image never changes. Needs build/tuxvm, a
 
 Boot 1, old image (the console is the tux user):
   a  bootstrap: the design's mount command, then `sh install` as tux (it must start sudo itself) with no network; it installs
-     tux-guest 1.11.0 from the local repository (exit 0); a second run says "nothing to do" (exit 0); tux-files starts the
+     the tux-guest of tools/linux/tux-guest from the local repository (exit 0); a second run says "nothing to do" (exit 0); tux-files starts the
      agent for that n and a report arrives with the new caps shape (account.configured false)
   b  the serial console is a root shell with no login (after a restart of the getty)
   j  the exit-3 path of install, with a faked henge-guest entry in the dpkg status file
@@ -50,6 +50,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = "TUX_RC_"
 PROMPT = r"(?:\x1b\[\?2004h)?([a-z_][a-z0-9_-]*)@([\w.-]+):[^\r\n]*([#$]) "
 MEDIA_MOUNT = "/media/tux/tux-additions"
+# the version the media installs: the package source's
+GV = re.search(r"^Version: (\S+)", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tux-guest", "DEBIAN", "control")).read(), re.M).group(1)
 PASSWORD = "Tx9-add!tions-PW-71"
 PASSWORD2 = "Qr4-sudo!off-PW-38"
 PASSWORD3 = "Hm2-old!image-PW-55"
@@ -374,19 +376,19 @@ def sc_a(m, media, n):
     took = time.monotonic() - t
     if rc != 0:
         raise Fail(f"bootstrap: install exited {rc}: {out[-1500:]!r}")
-    if "The media is good." not in out or not re.search(r"tux-guest 1\.10\.\d+ -> 1\.11\.0", out):
-        raise Fail(f"bootstrap: no 'The media is good.' or 'tux-guest 1.10.x -> 1.11.0' in the output: {out[-1200:]!r}")
-    m.need("dpkg-query -W -f='${Version}' tux-guest", lambda o: o == "1.11.0", "tux-guest 1.11.0 is installed")
+    if "The media is good." not in out or not re.search(r"tux-guest 1\.10\.\d+ -> " + re.escape(GV), out):
+        raise Fail(f"bootstrap: no 'The media is good.' or 'tux-guest 1.10.x -> {GV}' in the output: {out[-1200:]!r}")
+    m.need("dpkg-query -W -f='${Version}' tux-guest", lambda o: o == GV, f"tux-guest {GV} is installed")
     out, rc = m.sh("sh /mnt/tux/tux-additions/install 2>&1", 300)
     if rc != 0 or "nothing to do" not in out or "->" in out:
         raise Fail(f"second install: status {rc}, output {out[-700:]!r}")
     m.need("sudo " + NFT_FREE, what="unblock the network")
-    ok(f"a: sh install as tux (it started sudo) with no network installed tux-guest 1.11.0 from the media in {took:.0f} s, exit 0; "
+    ok(f"a: sh install as tux (it started sudo) with no network installed tux-guest {GV} from the media in {took:.0f} s, exit 0; "
        "the second run says nothing to do, exit 0")
     # tux-files of 1.11.0 starts the agent for n by itself
     ev = m.wait_report(mk, n, 150)
     c = ev["caps"]
-    if (c["installed"]["tux-guest"] != "1.11.0" or c["account"]["configured"] is not False or c["account"]["autologin"] != "root"
+    if (c["installed"]["tux-guest"] != GV or c["account"]["configured"] is not False or c["account"]["autologin"] != "root"
             or c["account"]["exists"] is not True or c["root"] is not True or c["legacy"] is not False):
         raise Fail(f"the agent's report: {json.dumps(c)[:800]}")
     for key in ("installed", "legacy", "account", "root", "network", "desktop", "ssh", "apps", "hostname", "disk_free_mb",
@@ -427,7 +429,7 @@ def sc_r(m):
     """tux-status posts a report at boot, with no media in: the app's auto-trigger needs it."""
     ev = m.wait_event(lambda e: e["t"] == "report" and e["n"] == 0, 90, "the boot report (n 0)")
     c = ev["caps"]
-    if c["account"]["configured"] is not False or c["account"]["autologin"] != "root" or c["installed"]["tux-guest"] != "1.11.0":
+    if c["account"]["configured"] is not False or c["account"]["autologin"] != "root" or c["installed"]["tux-guest"] != GV:
         raise Fail(f"the boot report: {json.dumps(c['account'])} {c['installed']}")
     ok("r: tux-status posted a report at boot with no media in (n 0, account.configured false, autologin root)")
 

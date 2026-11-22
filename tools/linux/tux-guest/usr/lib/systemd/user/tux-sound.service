@@ -1,0 +1,11 @@
+[Unit]
+Description=Tuxedo sound: the default output, in step with the device
+After=pipewire.service wireplumber.service
+
+[Service]
+ExecStart=/usr/lib/tux/tux-sound session
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

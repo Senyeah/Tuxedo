@@ -1,0 +1,282 @@
+#!/usr/bin/python3
+"""The guest's sound cards, in step with the device (host/sound.c, /.tux/sound).
+`tux-sound bus` runs as root: it finds a card the device plugs in (a PCI rescan) and drops one it unplugs.
+`tux-sound session` runs in the desktop user's session: it makes the sink the device asks for the default,
+and tells the device which sinks and which default the guest has, so the device's panel and Plasma agree."""
+import codecs
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+HOST = "10.0.2.4"
+PCI = "/sys/bus/pci"
+TIMEOUT = 130  # the device holds a long poll for 120 s
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def get(path, timeout=TIMEOUT):
+    c = http.client.HTTPConnection(HOST, 80, timeout=timeout)
+    try:
+        c.request("GET", path)
+        r = c.getresponse()
+        return r.status, int(r.getheader("X-Tux-Seq") or 0), r.read().decode(errors="replace")
+    finally:
+        c.close()
+
+
+def post(path, text):
+    c = http.client.HTTPConnection(HOST, 80, timeout=10)
+    try:
+        c.request("POST", path, body=text.encode(), headers={"Content-Type": "text/plain"})
+        return c.getresponse().status
+    finally:
+        c.close()
+
+
+def parse(body):
+    """The device's list: ({id: {"slot": int, "present": bool, "title": str}}, wished default id or None)."""
+    devs, want = {}, None
+    for line in body.splitlines():
+        words = line.split(" ", 2)
+        if words[0] == "dev" and len(words) == 3:
+            f = dict(w.split("=", 1) for w in re.findall(r"[a-z]+=\S+", words[2]))
+            title = re.search(r"title=(.*)$", words[2])
+            try:
+                devs[words[1]] = {"slot": int(f.get("slot", 0)), "present": f.get("present") == "1",
+                                  "title": title.group(1) if title else words[1]}
+            except ValueError:
+                continue
+        elif words[0] == "default" and len(words) >= 2:
+            want = words[1].strip()
+    return devs, want
+
+
+def pci_path(slot):
+    return f"{PCI}/devices/0000:00:{slot:02x}.0"
+
+
+def bus_actions(devs, exists):
+    """What the bus needs: ("rescan", None) when a plugged card is missing, ("remove", id) for an unplugged one still there.
+    The first card is never removed. `exists` tells whether a slot's PCI device is there."""
+    acts = []
+    for i, d in devs.items():
+        if d["slot"] < 1:
+            continue
+        there = exists(d["slot"])
+        if d["present"] and not there:
+            acts.append(("rescan", None))
+        elif not d["present"] and there and i != "iphone":
+            acts.append(("remove", i))
+    return list(dict.fromkeys(acts))
+
+
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def bus_apply(devs):
+    for attempt in range(6):  # the device shows a card at its next tick: look again for a moment
+        acts = bus_actions(devs, lambda s: os.path.isdir(pci_path(s)))
+        if not acts:
+            return
+        for what, i in acts:
+            try:
+                if what == "rescan":
+                    write(f"{PCI}/rescan", "1")
+                    log("rescan: a card was plugged")
+                else:
+                    write(pci_path(devs[i]["slot"]) + "/remove", "1")
+                    log(f"removed the card {i}")
+            except OSError as e:
+                log(f"{what} {i or ''}: {e}")
+        time.sleep(1)
+
+
+def run_bus():
+    seq = 0
+    while True:
+        try:
+            status, seq_now, body = get(f"/.tux/sound?since={seq}")
+        except (OSError, http.client.HTTPException):
+            time.sleep(30)  # no share yet
+            continue
+        if status == 404:
+            time.sleep(600)  # a device with no sound cards of this kind
+            continue
+        if status != 200:
+            time.sleep(30)
+            continue
+        seq = seq_now
+        bus_apply(parse(body)[0])
+
+
+# ---- the session half ----
+
+def sink_dev(name, devs):
+    """The device id of a PipeWire sink name, by the PCI slot in it ("pci-0000_00_18.0"), or None."""
+    m = re.search(r"pci-0000_00_([0-9a-f]{2})\.0", name or "")
+    if not m:
+        return None
+    slot = int(m.group(1), 16)
+    for i, d in devs.items():
+        if d["slot"] == slot:
+            return i
+    return None
+
+
+class Graph:
+    """What `pw-dump -m` tells: the audio sinks (id to node name) and the default sink's name."""
+
+    def __init__(self):
+        self.sinks = {}
+        self.default = None
+
+    def update(self, obj):
+        i, t = obj.get("id"), obj.get("type", "")
+        if obj.get("info") is None and "metadata" not in obj:
+            self.sinks.pop(i, None)
+            return
+        if t.endswith("Interface:Node"):
+            p = (obj.get("info") or {}).get("props") or {}
+            if p.get("media.class") == "Audio/Sink" and p.get("node.name"):
+                self.sinks[i] = p["node.name"]
+            else:
+                self.sinks.pop(i, None)
+        elif t.endswith("Interface:Metadata") and (obj.get("props") or {}).get("metadata.name") == "default":
+            self.default = None
+            for e in obj.get("metadata") or []:
+                if e.get("key") == "default.audio.sink" and e.get("subject") == 0:
+                    v = e.get("value")
+                    self.default = v.get("name") if isinstance(v, dict) else None
+
+    def report(self, devs):
+        have = sorted({d for d in (sink_dev(n, devs) for n in self.sinks.values()) if d})
+        text = "".join(f"sink {d}\n" for d in have)
+        text += f"default {sink_dev(self.default, devs) or 'none'}\n"
+        return text
+
+    def name_of(self, dev, devs):
+        for n in self.sinks.values():
+            if sink_dev(n, devs) == dev:
+                return n
+        return None
+
+
+def set_default(name):
+    value = json.dumps({"name": name})
+    r = subprocess.run(["pw-metadata", "-n", "default", "0", "default.configured.audio.sink", value, "Spa:String:JSON"],
+                       capture_output=True, text=True, timeout=10)
+    return r.returncode == 0
+
+
+class Session:
+    def __init__(self):
+        self.lock = threading.Condition()
+        self.devs, self.want, self.graph = {}, None, Graph()
+        self.posted = None
+        self.wished = None  # the last wish applied, so a user's later choice in Plasma is not undone
+
+    def poll_device(self):
+        seq = 0
+        while True:
+            try:
+                status, seq_now, body = get(f"/.tux/sound?since={seq}")
+            except (OSError, http.client.HTTPException):
+                time.sleep(30)
+                continue
+            if status != 200:
+                time.sleep(600 if status == 404 else 30)
+                continue
+            seq = seq_now
+            devs, want = parse(body)
+            with self.lock:
+                self.devs, self.want = devs, want
+                if want is None:
+                    self.wished = None
+                self.lock.notify_all()
+
+    def watch_graph(self):
+        dec = json.JSONDecoder()
+        while True:
+            try:
+                p = subprocess.Popen(["pw-dump", "-m"], stdout=subprocess.PIPE)
+            except OSError as e:
+                log(f"no pw-dump: {e}")
+                time.sleep(60)
+                continue
+            buf, utf8 = "", codecs.getincrementaldecoder("utf-8")("replace")
+            while True:
+                data = os.read(p.stdout.fileno(), 65536)
+                if not data:
+                    break
+                buf += utf8.decode(data)
+                while True:
+                    buf = buf.lstrip()
+                    if not buf:
+                        break
+                    try:
+                        objs, end = dec.raw_decode(buf)
+                    except ValueError:
+                        break  # the rest has not come
+                    buf = buf[end:]
+                    with self.lock:
+                        for o in objs:
+                            self.graph.update(o)
+                        self.lock.notify_all()
+            p.wait()
+            log("pw-dump ended")
+            time.sleep(5)  # PipeWire is not up yet, or restarted
+
+    def step(self):
+        """One look at the state: apply a wish and report what changed. Called under the lock."""
+        if self.want and self.want != self.wished:
+            name = self.graph.name_of(self.want, self.devs)
+            cur = sink_dev(self.graph.default, self.devs)
+            if name and cur != self.want:
+                if set_default(name):
+                    self.wished = self.want
+                    log(f"default sink is now {self.want}")
+            elif name:
+                self.wished = self.want
+        text = self.graph.report(self.devs) if self.devs else None
+        if text and text != self.posted:
+            self.posted = text
+            return text
+        return None
+
+    def run(self):
+        threading.Thread(target=self.poll_device, daemon=True).start()
+        threading.Thread(target=self.watch_graph, daemon=True).start()
+        while True:
+            with self.lock:
+                self.lock.wait(30)
+                text = self.step()
+            if text is not None:
+                try:
+                    if post("/.tux/sound", text) not in (200, 204):
+                        self.posted = None
+                except (OSError, http.client.HTTPException):
+                    self.posted = None
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "bus":
+        run_bus()
+    elif mode == "session":
+        Session().run()
+    else:
+        sys.exit("usage: tux-sound bus|session")
+
+
+if __name__ == "__main__":
+    main()
