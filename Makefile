@@ -416,6 +416,11 @@ test-linux-sound-devices: $(B)/tuxvm
 	uv run tools/linux/sound-devices-check.py $(SOUND_DEVICES_ARGS)
 .PHONY: test-linux-sound-devices
 
+# The pure parts of tux-sound (the device's list, the bus actions, sink-to-card mapping, the PipeWire graph); no guest.
+test-linux-sound-helper:
+	uv run tools/linux/test_tux_sound.py
+.PHONY: test-linux-sound-helper
+
 # E15: hv_vm_pause hides a frozen tuxvm from the guest (30 s and 120 s at 4 CPUs): no RCU stall, no clock jump, near zero host CPU while paused.
 test-linux-suspend: $(B)/tuxvm
 	uv run tools/linux/suspend-check.py $(SUSPEND_ARGS)
