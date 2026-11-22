@@ -16,12 +16,10 @@ struct RootView: View {
                 case .waiting: WaitingView(model: model)
                 case .picture: PictureScreen(model: model, safe: geo.safeAreaInsets)
                 }
-                if model.settingsOpen {
-                    SettingsModal(model: model, available: geo.size)
-                        .transition(.opacity)
-                }
             }
-            .animation(.easeOut(duration: 0.2), value: model.settingsOpen)
+            .sheet(isPresented: Binding(get: { model.settingsOpen }, set: { if !$0 { model.closeSettings() } })) {
+                SettingsSheet(model: model)
+            }
             .frame(width: geo.size.width, height: geo.size.height)
             .onAppear { model.updateMetrics(points: geo.size, scale: displayScale) }
             .onChange(of: geo.size) { _, size in model.updateMetrics(points: size, scale: displayScale) }
@@ -202,7 +200,7 @@ struct ControlButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .deskGlass(in: Circle())
+        .deskGlass(in: Circle(), interactive: true)
         .environment(\.colorScheme, .dark)
         .accessibilityLabel(label)
     }

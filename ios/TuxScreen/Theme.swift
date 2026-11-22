@@ -26,10 +26,10 @@ enum Desk {
 
 extension View {
     /// Liquid Glass where iOS has it, for controls floating over the picture.
-    @ViewBuilder func deskGlass<S: Shape>(in shape: S) -> some View {
+    @ViewBuilder func deskGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            glassEffect(.regular, in: shape)
+            glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
         } else {
             background(.ultraThinMaterial, in: shape)
         }
