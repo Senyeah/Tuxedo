@@ -27,6 +27,9 @@ void hv_audio_set_route(int dev, HvAudioRoute route);
    rate (as the speaker would pull it). NULL: back to the route. After the call returns the old sink is not called
    again; the sink must not call this. */
 void hv_audio_set_dev_sink(int dev, HvAudioSink sink, void *opaque);
+/* Sinks of devices in one non-zero group share a destination (the link to the iPad has one audio stream): only the
+   sink of the device that started last gets PCM, the others run silent. Group 0 (the default) is alone. */
+void hv_audio_set_group(int dev, int group);
 /* Device 0 only (the iPhone card): the sink of a guest that has one card. */
 void hv_audio_set_sink(HvAudioSink sink, void *opaque);
 /* What the device sounds on now: 0 nothing (no stream, or silent), 1 the local output, 2 a sink. */
@@ -35,6 +38,9 @@ int hv_audio_dev_mode(int dev);
 uint64_t hv_audio_dev_frames(int dev);
 /* A line about a routing decision. Default: stderr. Any thread; the hook must not call back in here. */
 extern void (*hv_audio_log)(const char *line);
+/* Called when the device that sounds on the local output changes (-1: none), with an engine lock held: the hook must
+   only note it (the app moves to its own thread) and must not call back in here. */
+extern void (*hv_audio_local_changed)(int dev);
 /* Called on a CPU's thread after the guest stops a stream, or NULL. */
 extern void (*hv_audio_stopped)(void);
 

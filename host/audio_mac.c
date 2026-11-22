@@ -32,6 +32,8 @@ typedef struct Out {
     HvAudioRoute route;
     HvAudioSink sink;
     void *sink_op;
+    int group;              /* sinks in one group share a destination: only the latest start gets its PCM */
+    _Atomic int gated;      /* its sink waits: another device of the group started later */
     pthread_mutex_t cb_mu;
     unsigned ch, fmt, rate; /* the stream, if stream_on */
     int stream_on;
@@ -55,7 +57,9 @@ static _Atomic int pace_hold;
 static uint64_t start_seq;
 static unsigned cur_channels, cur_format, cur_rate;
 static pthread_mutex_t mode_mu = PTHREAD_MUTEX_INITIALIZER;
+static int last_local = -1;
 void (*hv_audio_stopped)(void);
+void (*hv_audio_local_changed)(int dev);
 
 static void default_log(const char *line) { fprintf(stderr, "tuxvm: sound: %s\n", line); }
 void (*hv_audio_log)(const char *line) = default_log;
@@ -135,7 +139,7 @@ static void *pace_main(void *arg) {
         }
         delivered += chunk;
         pthread_mutex_lock(&o->cb_mu);
-        if (o->sink) o->sink(o->sink_op, out, chunk, ch, rate);
+        if (o->sink && !atomic_load(&o->gated)) o->sink(o->sink_op, out, chunk, ch, rate);
         pthread_mutex_unlock(&o->cb_mu);
     }
     free(raw);
@@ -219,6 +223,19 @@ static Out *local_winner(void) {
 static int reconcile(Out *who) {
     Out *w = local_winner();
     int rc = 0;
+    for (int i = 0; i < HV_SND_DEVICES; i++) { /* the latest sink start in a group gets the PCM */
+        Out *o = &outs[i];
+        int gated = 0;
+        for (int j = 0; j < HV_SND_DEVICES && o->sink && o->group; j++) {
+            Out *p = &outs[j];
+            if (p != o && p->d && p->stream_on && p->sink && p->group == o->group && p->started > o->started) gated = 1;
+        }
+        atomic_store(&o->gated, o->d && o->stream_on && gated);
+    }
+    if ((w ? dev_of(w) : -1) != last_local) {
+        last_local = w ? dev_of(w) : -1;
+        if (hv_audio_local_changed) hv_audio_local_changed(last_local);
+    }
     if (unit && unit_out != w) dispose_unit(); /* its device lost the output, or stopped */
     for (int i = 0; i < HV_SND_DEVICES; i++) {
         Out *o = &outs[i];
@@ -250,7 +267,7 @@ static void log_state(const Out *who, const char *why) {
         if (!o->d || !o->stream_on) continue;
         size_t n = strlen(list);
         snprintf(list + n, sizeof list - n, "%s%s %s", n ? ", " : "", hv_snd_dev_id(i),
-                 o->sink ? "to its sink" : o == w ? "on the phone" : o->route == HV_AUDIO_SILENT ? "silent" : "silent, the phone output is taken");
+                 o->sink ? (atomic_load(&o->gated) ? "silent, the sink is taken" : "to its sink") : o == w ? "on the phone" : o->route == HV_AUDIO_SILENT ? "silent" : "silent, the phone output is taken");
     }
     say("%s %s: %s", hv_snd_dev_id(dev_of(who)), why, list[0] ? list : "nothing plays");
 }
@@ -338,13 +355,21 @@ void hv_audio_set_dev_sink(int dev, HvAudioSink sink, void *opaque) {
     pthread_mutex_unlock(&mode_mu);
 }
 
+void hv_audio_set_group(int dev, int group) {
+    if (dev < 0 || dev >= HV_SND_DEVICES) return;
+    pthread_mutex_lock(&mode_mu);
+    outs[dev].group = group;
+    reconcile(&outs[dev]);
+    pthread_mutex_unlock(&mode_mu);
+}
+
 void hv_audio_set_sink(HvAudioSink sink, void *opaque) { hv_audio_set_dev_sink(HV_SND_IPHONE, sink, opaque); }
 
 int hv_audio_dev_mode(int dev) {
     if (dev < 0 || dev >= HV_SND_DEVICES) return 0;
     pthread_mutex_lock(&mode_mu);
     const Out *o = &outs[dev];
-    int r = !o->stream_on ? 0 : o->sink ? 2 : local_winner() == o ? 1 : 0;
+    int r = !o->stream_on ? 0 : o->sink ? (atomic_load(&o->gated) ? 0 : 2) : local_winner() == o ? 1 : 0;
     pthread_mutex_unlock(&mode_mu);
     return r;
 }
@@ -375,5 +400,6 @@ void hv_audio_detach(void) {
         outs[i].d = NULL;
     }
     start_seq = 0;
+    last_local = -1;
     pthread_mutex_unlock(&mode_mu);
 }

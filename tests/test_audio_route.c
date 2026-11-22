@@ -97,6 +97,21 @@ static void on_pcm(void *o, const int16_t *frames, unsigned n, unsigned ch, unsi
         if (frames[i] != (int16_t)atomic_load(&sink_expect)) atomic_fetch_add(&sink_wrong, 1);
 }
 
+static _Atomic uint64_t sink3_frames, sink3_wrong;
+static void on_pcm3(void *o, const int16_t *frames, unsigned n, unsigned ch, unsigned rate) {
+    (void)o, (void)rate;
+    atomic_fetch_add(&sink3_frames, n);
+    for (unsigned i = 0; i < n * ch; i++)
+        if (frames[i] != value_of(HV_SND_IPAD_DISPLAY)) atomic_fetch_add(&sink3_wrong, 1);
+}
+
+static _Atomic int local_dev = -2;
+static _Atomic int local_changes;
+static void on_local(int dev) {
+    atomic_store(&local_dev, dev);
+    atomic_fetch_add(&local_changes, 1);
+}
+
 static double now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
 
 /* Frames taken from device d in the next `secs` seconds, per second. */
@@ -116,6 +131,7 @@ int main(void) {
     snprintf(cap, sizeof cap, "%s/cap", dir);
     setenv("HV_SND_CAPTURE", cap, 1);
     hv_audio_log = on_log;
+    hv_audio_local_changed = on_local;
     for (int d = 0; d < HV_SND_DEVICES; d++) {
         snd[d].vio.m = &machine;
         snd[d].dev = d;
@@ -126,6 +142,7 @@ int main(void) {
     check("the iPhone device is local at first", hv_audio_dev_mode(HV_SND_IPHONE), 0); /* no stream yet */
     begin(HV_SND_IPHONE);
     usleep(300000);
+    check("the local hook names the iPhone device", (uint64_t)atomic_load(&local_dev), HV_SND_IPHONE);
     check("one local stream sounds on the phone", hv_audio_dev_mode(HV_SND_IPHONE), 1);
     check_near("and plays at the real-time rate", rate_of(HV_SND_IPHONE, 1.0), 48000, 48000 * 0.06);
     check("the log says it starts on the phone", log_has("iphone starts: iphone on the phone"), 1);
@@ -144,6 +161,7 @@ int main(void) {
     begin(HV_SND_IPHONE_DISPLAY);
     usleep(400000);
     check("the latest local start sounds", hv_audio_dev_mode(HV_SND_IPHONE_DISPLAY), 1);
+    check("the local hook names the new device", (uint64_t)atomic_load(&local_dev), HV_SND_IPHONE_DISPLAY);
     check("the earlier local device goes silent", hv_audio_dev_mode(HV_SND_IPHONE), 0);
     check("the log says the phone output is taken", log_has("iphone silent, the phone output is taken"), 1);
     check("and who sounds", log_has("iphone-display on the phone"), 1);
@@ -197,6 +215,36 @@ int main(void) {
     usleep(300000);
     check("a cleared sink gives the phone back", hv_audio_dev_mode(HV_SND_IPHONE), 1);
 
+    /* two sinks that share a destination (the iPad and the iPad display on one link): the later start gets the PCM */
+    atomic_store(&sink_expect, (unsigned)(uint16_t)value_of(HV_SND_IPAD));
+    hv_audio_set_group(HV_SND_IPAD, 1);
+    hv_audio_set_group(HV_SND_IPAD_DISPLAY, 1);
+    sink_frames = sink_wrong = sink3_frames = sink3_wrong = 0;
+    hv_audio_set_dev_sink(HV_SND_IPAD, on_pcm, NULL);
+    hv_audio_set_dev_sink(HV_SND_IPAD_DISPLAY, on_pcm3, NULL);
+    usleep(500000);
+    check("the iPad sink gets the PCM while it is alone", hv_audio_dev_mode(HV_SND_IPAD), 2);
+    check("and has its own samples", atomic_load(&sink_frames) > 15000 && atomic_load(&sink_wrong) == 0, 1);
+    log_clear();
+    begin(HV_SND_IPAD_DISPLAY);
+    usleep(500000);
+    check("the later start gets the sink", hv_audio_dev_mode(HV_SND_IPAD_DISPLAY), 2);
+    check("the earlier sink is gated", hv_audio_dev_mode(HV_SND_IPAD), 0);
+    check("the log says the sink is taken", log_has("ipad silent, the sink is taken"), 1);
+    uint64_t seen = atomic_load(&sink_frames);
+    usleep(300000);
+    check("the gated sink gets no PCM", atomic_load(&sink_frames), seen);
+    check_near("the winner's sink gets the real-time rate", (double)atomic_load(&sink3_frames), 0.8 * 48000, 0.8 * 48000 * 0.1);
+    check("and has its own samples", atomic_load(&sink3_wrong), 0);
+    check_near("the gated device still runs at its pace", rate_of(HV_SND_IPAD, 1.0), 48000, 48000 * 0.06);
+    end(HV_SND_IPAD_DISPLAY);
+    usleep(300000);
+    check("when the later one stops the earlier sink gets the PCM again", hv_audio_dev_mode(HV_SND_IPAD), 2);
+    hv_audio_set_dev_sink(HV_SND_IPAD, NULL, NULL);
+    hv_audio_set_dev_sink(HV_SND_IPAD_DISPLAY, NULL, NULL);
+    hv_audio_set_group(HV_SND_IPAD, 0);
+    hv_audio_set_group(HV_SND_IPAD_DISPLAY, 0);
+
     /* the capture files hold what each device had taken */
     struct stat st;
     char path[320];
@@ -207,7 +255,7 @@ int main(void) {
     snprintf(path, sizeof path, "%s/cap.2", dir);
     check("the capture of device 2 has the played bytes", stat(path, &st) == 0 && st.st_size > 48000 * 2, 1);
     snprintf(path, sizeof path, "%s/cap.3", dir);
-    check("device 3 never played, so it has no capture", stat(path, &st) != 0, 1);
+    check("device 3 played too, so it has a capture", stat(path, &st) == 0 && st.st_size > 48000 * 2, 1);
 
     check("playing is reported while any stream runs", (uint64_t)hv_audio_playing(), 1);
     end(HV_SND_IPAD);
