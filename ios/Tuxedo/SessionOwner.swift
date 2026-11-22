@@ -4,9 +4,7 @@ import Combine
 import GameController
 import LocalAuthentication
 
-/// The running machine, outside the view tree. SessionView is a window onto it: the view can go and come back
-/// while the machine, its folders, forwards, Additions watcher, console and iPad link go on.
-/// The engine is global (tux-vm.h), so one session at most exists; SessionPhase holds the rules.
+/// The one running machine, outside the view tree; SessionView is a window onto it (rules: SessionPhase).
 @MainActor
 final class SessionOwner: ObservableObject {
     static let shared = SessionOwner()
@@ -39,14 +37,14 @@ final class SessionOwner: ObservableObject {
     /// The machine of the session, as it was when the session started.
     @Published private(set) var machine: VirtualMachine?
     /// A start another machine blocks: the sentence for the card.
-    @Published private(set) var blocked: String?
     @Published private(set) var error: String?
-    @Published private(set) var state: Int32 = 0 { didSet { if state != oldValue { screenLink.machineState(state) } } }
-    @Published private(set) var userCode = false
-    @Published private(set) var cpusOn: Int32 = 0
-    @Published private(set) var blocksPerSecond: Double = 0
-    @Published private(set) var framesOut: UInt64 = 0
-    @Published private(set) var framesIn: UInt64 = 0
+    @Published private(set) var readout = EngineReadout() { didSet { if readout.state != oldValue.state { screenLink.machineState(readout.state) } } }
+    private(set) var state: Int32 { get { readout.state } set { readout.state = newValue } }
+    private(set) var userCode: Bool { get { readout.userCode } set { readout.userCode = newValue } }
+    private(set) var cpusOn: Int32 { get { readout.cpusOn } set { readout.cpusOn = newValue } }
+    private(set) var blocksPerSecond: Double { get { readout.blocksPerSecond } set { readout.blocksPerSecond = newValue } }
+    private(set) var framesOut: UInt64 { get { readout.framesOut } set { readout.framesOut = newValue } }
+    private(set) var framesIn: UInt64 { get { readout.framesIn } set { readout.framesIn = newValue } }
     @Published private(set) var log: [String] = []
     @Published private(set) var started = Date()
     @Published private(set) var thermalState = ProcessInfo.processInfo.thermalState
@@ -70,7 +68,7 @@ final class SessionOwner: ObservableObject {
     @Published var detailsPath: [String] = []
     @Published var confirmStop = false
     @Published var wizard: AdditionsWizardRequest? { didSet { syncAdditionsPhase() } }
-    @Published var pendingWizard: AdditionsWizardRequest? // waits for Details to close: one sheet at a time
+    @Published var pendingWizard: AdditionsWizardRequest? { didSet { syncAdditionsPhase() } } // waits for Details or for the screen
     // Linux starts on the console: U-Boot draws on the GPU at once, so "until the GPU draws" would never show it.
     @Published var consoleChoice = ConsoleChoice.screen
 
@@ -92,6 +90,10 @@ final class SessionOwner: ObservableObject {
     private var presentation: MachinePresentation?
     private var scenePhase = ScenePhase.active
     private var cancellables = Set<AnyCancellable>()
+    private var authTask: Task<Void, Never>?
+    private var choiceKey: ScreenChoiceKey?
+    /// Debug: the next leave keeps the machine.
+    private var keepOnLeave = false
     /// Closes the screen that shows the session (the root's `running`); nil while the screen is away.
     private var screenClose: (() -> Void)?
 
@@ -116,11 +118,24 @@ final class SessionOwner: ObservableObject {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.applyLinuxScreen(rescale: true) } }
             .store(in: &cancellables)
         Machines.shared.$all
-            .map { [weak self] all in self?.machine.flatMap { m in all.first { $0.id == m.id } }.map(ScreenChoiceKey.init) }
-            .removeDuplicates()
-            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.screenChoiceChanged() } }
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let key = self.current.map(ScreenChoiceKey.init), key != self.choiceKey else { return }
+                    self.choiceKey = key
+                    self.screenChoiceChanged()
+                }
+            }
+            .store(in: &cancellables)
+        FolderSession.shared.$notice
+            .compactMap { $0 }
+            .filter { !$0.hasPrefix("Downloading ") } // a download notice stays until it is done
+            .sink { text in
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    if FolderSession.shared.notice == text { FolderSession.shared.notice = nil }
+                }
+            }
             .store(in: &cancellables)
         let center = NotificationCenter.default
         center.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
@@ -206,29 +221,51 @@ final class SessionOwner: ObservableObject {
 
     // MARK: The screen comes and goes
 
+    enum ScreenMode: Equatable {
+        case session
+        case waiting                // the engine is being stopped: this machine starts when it is off
+        case blocked(running: UUID) // no guest, no input and no power action for another machine's session
+    }
+
+    /// What a screen for machine `id` may show and do.
+    func screenMode(for id: UUID) -> ScreenMode {
+        if pendingMachine == id { return .waiting }
+        switch core.arrival(of: id) {
+        case .start, .returnToScreen: return .session
+        case .waitForExit: return .waiting
+        case .blocked(let running): return .blocked(running: running)
+        }
+    }
+
     /// The screen appeared for `m`: a start, or a return to a session that kept running.
     func screenAppeared(_ m: VirtualMachine, close: @escaping () -> Void) {
         screenClose = close
-        if core.machine == m.id, core.phase != .off {
+        switch core.arrival(of: m.id) {
+        case .start:
+            startSession(m)
+        case .returnToScreen:
             core.send(.returnToScreen)
-            objectWillChange.send()
+            if wizard == nil, !showDetails, let request = pendingWizard { // it waited for the screen
+                pendingWizard = nil
+                wizard = request
+            }
             TuxLog.log("session", "screen back, phase \(core.phase)")
-            return
+        case .waitForExit:
+            waitThenStart(m)
+        case .blocked(let running):
+            TuxLog.log("session", "start of \(m.name) refused: \(running) is not off (\(core.phase))")
+            objectWillChange.send()
         }
-        if core.machine != nil, core.machine != m.id {
-            handleBusy(m)
-            return
-        }
-        startSession(m)
     }
 
     /// The screen went. `id`: the machine it showed. What stays depends on the phase (SessionMachine.leave).
     func screenDisappeared(_ id: UUID) {
         if pendingMachine == id { pendingStart?.cancel(); pendingStart = nil; pendingMachine = nil }
-        if blocked != nil && core.machine != id { blocked = nil }
         screenClose = nil
         releaseScreenInput()
         guard core.machine == id else { return }
+        let keep = keepOnLeave
+        keepOnLeave = false
         switch SessionMachine.leave(from: core.phase) {
         case .nothing:
             break
@@ -236,10 +273,14 @@ final class SessionOwner: ObservableObject {
             core.send(.leaveScreen)
             endSession()
         case .keepRunning:
-            // Present screens leave a live machine only through a shutdown or a stop; any other leave keeps it,
-            // and a Start of the same machine shows it again.
-            core.send(.leaveScreen)
-            TuxLog.log("session", "screen left, phase \(core.phase)")
+            if keep || core.phase == .shuttingDown || core.phase == .forceStopped {
+                core.send(.leaveScreen)
+                TuxLog.log("session", "screen left, phase \(core.phase)")
+            } else { // as the old view: tear down the session, leave the engine as it is
+                TuxLog.log("session", "screen left a live machine (\(core.phase)): session ended, engine untouched")
+                core.send(.abandon)
+                endSession()
+            }
         }
     }
 
@@ -257,32 +298,27 @@ final class SessionOwner: ObservableObject {
 
     // MARK: Starting
 
-    private func handleBusy(_ m: VirtualMachine) {
-        let other = core.machine
-        let waits = core.phase == .forceStopped // the engine is about to be free: wait, as the engine's own start does
-        if waits {
-            pendingMachine = m.id
-            pendingStart = Task { @MainActor [weak self] in
-                while let self, self.core.phase != .off {
-                    try? await Task.sleep(nanoseconds: 100_000_000)
-                    guard !Task.isCancelled else { return }
-                }
-                guard let self, !Task.isCancelled else { return }
-                self.pendingMachine = nil
-                self.startSession(m)
+    private func waitThenStart(_ m: VirtualMachine) {
+        pendingMachine = m.id
+        pendingStart?.cancel()
+        pendingStart = Task { @MainActor [weak self] in
+            while let self, self.core.phase != .off {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard !Task.isCancelled else { return }
             }
-            return
+            guard let self, !Task.isCancelled else { return }
+            self.pendingMachine = nil
+            self.startSession(m)
         }
-        let name = Machines.shared.all.first { $0.id == other }?.name ?? "the other machine"
-        blocked = "Tuxedo runs one machine at a time. Shut it down to start “\(name)”." // SHARED 3.3
-        TuxLog.log("session", "start of \(m.name) refused: \(name) is not off (\(core.phase))")
+        objectWillChange.send()
     }
 
     private func startSession(_ m: VirtualMachine) {
         guard core.send(.start(m.id)) == .accepted else { return }
         machine = m
-        blocked = nil
         gate = Self.makeGate()
+        inactive = scenePhase != .active
+        choiceKey = current.map(ScreenChoiceKey.init)
         screenLink.attach(display: display)
         screenLink.machineState(state)
         let presentation = MachinePresentation(display: display, aspect: layoutAspect)
@@ -295,8 +331,7 @@ final class SessionOwner: ObservableObject {
     private func beginRun() {
         guard let m = machine else { return }
         error = nil // before the first frame: a stale stopped card must not show
-        state = 0
-        userCode = false
+        readout = EngineReadout()
         runTask?.cancel()
         keyboardTask?.cancel()
         runTask = Task { @MainActor [weak self] in await self?.run(m) }
@@ -472,7 +507,9 @@ final class SessionOwner: ObservableObject {
 
     /// Opens the wizard now, or when Details has closed.
     func openWizard(_ request: AdditionsWizardRequest) {
-        if showDetails {
+        if screenClose == nil { // no screen: it waits for the return
+            pendingWizard = request
+        } else if showDetails {
             pendingWizard = request
             showDetails = false
         } else {
@@ -485,7 +522,7 @@ final class SessionOwner: ObservableObject {
         guard let m = current, core.machine != nil else { return }
         let job = additions.state.running
         let account = m.guestUser != nil
-        if (job || wizard != nil) && !account { core.send(.setupBegan) } else if core.phase == .firstStartSetup { core.send(.setupEnded) }
+        if (job || wizard != nil || pendingWizard != nil) && !account { core.send(.setupBegan) } else if core.phase == .firstStartSetup { core.send(.setupEnded) }
         if job && account { core.send(.updateBegan) } else if core.phase == .updatingAdditions { core.send(.updateEnded) }
         objectWillChange.send()
     }
@@ -494,12 +531,7 @@ final class SessionOwner: ObservableObject {
 
     private func run(_ machine: VirtualMachine) async {
         error = nil
-        state = 0
-        userCode = false
-        cpusOn = 0
-        blocksPerSecond = 0
-        framesOut = 0
-        framesIn = 0
+        readout = EngineReadout()
         zoomed = false
         tux_vm_screen_touch_cancel()
         controlsHidden = false
@@ -679,6 +711,10 @@ final class SessionOwner: ObservableObject {
 
     /// The session is over: nothing of it is left running, and the next start begins clean.
     private func endSession() {
+        authTask?.cancel()
+        authTask = nil
+        readout = EngineReadout()
+        error = nil
         runTask?.cancel()
         runTask = nil
         keyboardTask?.cancel()
@@ -713,6 +749,7 @@ final class SessionOwner: ObservableObject {
         wizard = nil
         pendingWizard = nil
         confirmStop = false
+        choiceKey = nil
         machine = nil
         TuxLog.log("session", "session ended")
     }
@@ -759,8 +796,7 @@ final class SessionOwner: ObservableObject {
         VolumeClicks.shared.releaseButtons()
         PointerButtons.guest.releaseAll()
         DeviceStatus.shared.leaveForeground()
-        // An external screen's scene may still be up; then the app is not in the background: the machine runs on,
-        // but the wallet locks and the return asks again.
+        // An external screen's scene can keep the app out of the background: the machine runs on, the wallet locks.
         let away = SessionGate.away(scene: phase == .background ? .background : .inactive,
                                     appInBackground: UIApplication.shared.applicationState == .background, deviceLocking: false)
         if away.pause { setBackground(true) }
@@ -770,9 +806,7 @@ final class SessionOwner: ObservableObject {
 
     private func syncGuestHidden() { display.guestHidden = gate.blanksExternal(inactive: inactive) }
 
-    /// The machine pauses while the app is away, so iOS freezing it does not jump the guest's clock (RCU stalls).
-    /// A machine with graphics acceleration always pauses, even while it plays sound: iOS allows no Metal work in the background.
-    /// Every machine locks in the background and asks for Face ID when the app comes back (SessionGate).
+    /// Pauses in the background so iOS freezing it does not jump the guest's clock; a machine with graphics always pauses.
     private func setBackground(_ away: Bool) {
         if away {
             leaveGate()
@@ -809,9 +843,11 @@ final class SessionOwner: ObservableObject {
             setBackground(false)
         case .check(let ticket):
             gateMessage = nil
-            Task { @MainActor [weak self] in
+            let generation = core.generation
+            authTask?.cancel()
+            authTask = Task { @MainActor [weak self] in
                 let outcome = await SessionAuth.check(machine.name)
-                guard let self else { return }
+                guard let self, !Task.isCancelled, self.core.isCurrent(generation) else { return } // an earlier session's answer
                 switch outcome {
                 case .passed:
                     self.gate.checked(ticket, passed: true)
@@ -836,6 +872,7 @@ final class SessionOwner: ObservableObject {
     /// Leaves the screen with the machine kept, and comes back after `away` seconds.
     func debugLeaveAndReturn(away: TimeInterval) {
         guard core.machine != nil else { return }
+        keepOnLeave = true
         NotificationCenter.default.post(name: Self.debugLeave, object: nil)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(away * 1e9))

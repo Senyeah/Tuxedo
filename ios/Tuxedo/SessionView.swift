@@ -18,11 +18,11 @@ struct SessionView: View {
     @ObservedObject private var console = SessionOwner.shared.console
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var folders = FolderSession.shared
-    @State private var folderNotice: String?
 
     private var gate: SessionGate { owner.gate }
     private var hidesGuest: Bool { owner.hidesGuest }
-    private var error: String? { owner.error ?? owner.blocked }
+    private var error: String? { owner.error }
+    private var folderNotice: String? { folders.notice }
     private var state: Int32 { owner.state }
     private var userCode: Bool { owner.userCode }
     private var cpusOn: Int32 { owner.cpusOn }
@@ -98,6 +98,50 @@ struct SessionView: View {
 
 
     var body: some View {
+        Group {
+            switch owner.screenMode(for: machine.id) {
+            case .session: sessionBody
+            case .waiting: waitingCover
+            case .blocked(let running): blockedCover(running)
+            }
+        }
+        .onAppear { owner.screenAppeared(machine, close: close) }
+        .onDisappear {
+            zoomFollowing?.cancel()
+            owner.screenDisappeared(machine.id)
+        }
+    }
+
+    /// Another machine's session runs: this screen shows none of it and acts on none of it (SHARED 3.3).
+    private func blockedCover(_ running: UUID) -> some View {
+        let other = machines.all.first { $0.id == running }?.name ?? "the other machine"
+        return ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 10) {
+                Text("\u{201C}\(other)\u{201D} is running").font(.system(size: 17, weight: .semibold))
+                Text("Tuxedo runs one machine at a time. Shut it down to start \u{201C}\(machine.name)\u{201D}.")
+                    .font(.system(size: 14)).foregroundStyle(Desk.dim)
+                Button("Cancel") { close() }.font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight)
+            }
+            .padding(18)
+            .frame(maxWidth: 390, alignment: .leading)
+            .background(Desk.raised, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(16)
+        }
+    }
+
+    /// The engine is still stopping: this machine starts as soon as it is off.
+    private var waitingCover: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 16) {
+                ProgressView().tint(.white)
+                Button("Cancel") { close() }.font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight)
+            }
+        }
+    }
+
+    private var sessionBody: some View {
         GeometryReader { geo in
             let insets = geo.safeAreaInsets
             let full = CGSize(width: geo.size.width + insets.leading + insets.trailing,
@@ -215,13 +259,6 @@ struct SessionView: View {
             .animation(.easeInOut(duration: 0.25), value: controlsHidden)
             .animation(.easeInOut(duration: 0.25), value: showRevealHint)
             .animation(.easeInOut(duration: 0.25), value: folderNotice)
-            .onChange(of: folders.notice) { text in
-                folderNotice = text
-                guard let text else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { // a download notice stays until it is done
-                    if folderNotice == text && !text.hasPrefix("Downloading ") { folderNotice = nil; folders.notice = nil }
-                }
-            }
             .onReceive(NotificationCenter.default.publisher(for: UIPointerLockState.didChangeNotification)) { _ in
                 pointerRefused = PointerLock.refused
             }
@@ -281,18 +318,16 @@ struct SessionView: View {
             if showing { HardwareKeys.releaseAll(); StickyKeys.shared.releaseAll() }
         }
         .onAppear {
-            owner.screenAppeared(machine, close: close)
             UIApplication.shared.isIdleTimerDisabled = true
             HardwareMouse.shared.start()
             VolumeClicks.shared.start()
             tux_vm_set_touch_mode(touchActive ? 1 : 0)
             if zoomShown { zoomFollowing = Task { await followPointer() } } // back from a leave with the zoom on
         }
-        .onDisappear {
-            zoomFollowing?.cancel()
-            owner.screenDisappeared(machine.id)
+        .onChange(of: state) {
+            if $0 == 2 { zoomFollowing?.cancel() }
+            if $0 == 0 { map = nil; showRevealHint = false } // a restart through the card
         }
-        .onChange(of: state) { if $0 == 2 { zoomFollowing?.cancel() } }
         .modifier(ExternalDisplayModifier(presentation: MachinePresentation(display: display, aspect: layoutAspect)))
     }
 

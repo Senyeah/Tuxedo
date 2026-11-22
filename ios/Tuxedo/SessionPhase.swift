@@ -46,6 +46,7 @@ enum SessionEvent: Equatable {
     case dismiss // the stopped or failed card is closed
     case leaveScreen
     case returnToScreen
+    case abandon // the screens offer no Keep Running: the session ends and the engine is left as it is
     // The engine and the owner
     case booting
     case bootFailed
@@ -66,6 +67,24 @@ enum SessionResult: Equatable {
     case accepted
     case ignored // legal and harmless: nothing changes
     case refused(SessionRefusal)
+}
+
+/// What a screen for machine `id` finds when it appears.
+enum Arrival: Equatable {
+    case start                  // no session: this screen starts one
+    case returnToScreen         // the session is this machine's
+    case waitForExit            // the engine is being force stopped: start when it is off
+    case blocked(running: UUID) // another machine is not off: this screen may show no guest and take no input
+}
+
+/// What the engine reports, as the details and the cards read it.
+struct EngineReadout: Equatable {
+    var state: Int32 = 0
+    var userCode = false
+    var cpusOn: Int32 = 0
+    var blocksPerSecond: Double = 0
+    var framesOut: UInt64 = 0
+    var framesIn: UInt64 = 0
 }
 
 /// What leaving the screen does in a phase.
@@ -96,12 +115,14 @@ struct SessionMachine: Equatable {
     private(set) var phase = SessionPhase.off
     private(set) var outcome: StopOutcome?
     private(set) var screenAway = false
+    /// Counts every start and restart: a late answer from an earlier one is dropped (isCurrent).
+    private(set) var generation = 0
     /// The last machine that stopped on its own while the screen was away: no card waits, the list says so.
     private(set) var endedAway: (machine: UUID, outcome: StopOutcome)?
     private var waitingSince: TimeInterval?
 
     static func == (a: SessionMachine, b: SessionMachine) -> Bool {
-        a.machine == b.machine && a.phase == b.phase && a.outcome == b.outcome && a.screenAway == b.screenAway
+        a.machine == b.machine && a.generation == b.generation && a.phase == b.phase && a.outcome == b.outcome && a.screenAway == b.screenAway
             && a.waitingSince == b.waitingSince && a.endedAway?.machine == b.endedAway?.machine && a.endedAway?.outcome == b.endedAway?.outcome
     }
 
@@ -112,6 +133,14 @@ struct SessionMachine: Equatable {
         case .booting, .running, .firstStartSetup, .updatingAdditions, .shuttingDown, .forceStopped: return .keepRunning
         case .stopped, .failed: return .closeCard
         }
+    }
+
+    func isCurrent(_ generation: Int) -> Bool { generation == self.generation && phase != .off }
+
+    func arrival(of id: UUID) -> Arrival {
+        guard let machine else { return .start }
+        if phase == .forceStopped { return .waitForExit }
+        return machine == id ? .returnToScreen : .blocked(running: machine)
     }
 
     func shutdownOverdue(now: TimeInterval) -> Bool {
@@ -199,6 +228,10 @@ struct SessionMachine: Equatable {
             guard screenAway else { return .ignored }
             screenAway = false
             return .accepted
+        case .abandon:
+            guard phase != .off else { return .refused(.wrongPhase) }
+            clear()
+            return .accepted
         case .booting:
             guard phase == .starting else { return .refused(.wrongPhase) }
             phase = .booting
@@ -268,6 +301,7 @@ struct SessionMachine: Equatable {
     private mutating func begin(_ id: UUID) {
         if endedAway?.machine == id { endedAway = nil }
         machine = id
+        generation += 1
         phase = .starting
         outcome = nil
         screenAway = false

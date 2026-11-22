@@ -51,7 +51,7 @@ let events: [(String, SessionEvent)] = [
     ("booting", .booting), ("bootFailed", .bootFailed), ("guestRan", .guestRan),
     ("setupBegan", .setupBegan), ("setupEnded", .setupEnded), ("updateBegan", .updateBegan), ("updateEnded", .updateEnded),
     ("exit shutdown", .engineExited(.shutdown)), ("exit error", .engineExited(.error)),
-    ("exit restart", .engineExited(.restart, canStart: true)),
+    ("exit restart", .engineExited(.restart, canStart: true)), ("abandon", .abandon),
 ]
 
 enum R { case ok, ignored, refused }
@@ -78,6 +78,7 @@ func expected(_ phase: P, _ name: String) -> R {
     case "updateBegan": return phase == .running ? .ok : phase == .updatingAdditions ? .ignored : .refused
     case "updateEnded": return phase == .updatingAdditions ? .ok : phase == .running ? .ignored : .refused
     case "exit shutdown", "exit error", "exit restart": return live.contains(phase) || phase == .shuttingDown || phase == .forceStopped ? .ok : .refused
+    case "abandon": return phase == .off ? .refused : .ok
     default: fatalError(name)
     }
 }
@@ -238,6 +239,49 @@ func oneMachine() {
     }
 }
 
+func screens() {
+    // a screen for the running machine returns to it; one for another machine is blocked and gets no control
+    for phase in P.allCases where phase != .off && phase != .forceStopped {
+        let m = machine(in: phase)
+        check(m.arrival(of: a) == .returnToScreen, "screen of the session's machine in \(phase)")
+        check(m.arrival(of: b) == .blocked(running: a), "screen of another machine in \(phase)")
+    }
+    check(SessionMachine().arrival(of: a) == .start, "no session: start")
+    let forced = machine(in: .forceStopped)
+    check(forced.arrival(of: a) == .waitForExit && forced.arrival(of: b) == .waitForExit, "force stop: both wait for the exit")
+    // a blocked screen leaves the session alone
+    let m = away(in: .running)
+    check(m.arrival(of: b) == .blocked(running: a) && m.phase == .running && m.screenAway, "arrival changes nothing")
+}
+
+func generations() {
+    var m = SessionMachine()
+    check(m.generation == 0 && !m.isCurrent(0), "no session: nothing is current")
+    m.send(.start(a))
+    let first = m.generation
+    check(m.isCurrent(first), "first start is current")
+    m.send(.cancelStart)
+    check(!m.isCurrent(first), "a cancelled start is not current")
+    m.send(.start(a))
+    check(m.generation == first + 1 && !m.isCurrent(first) && m.isCurrent(first + 1), "a new session drops the old answer")
+    m.send(.bootFailed)
+    m.send(.start(a)) // retry from the card
+    check(m.generation == first + 2 && !m.isCurrent(first + 1), "a restart drops the old answer")
+    var other = machine(in: .running)
+    let g = other.generation
+    other.send(.abandon)
+    check(!other.isCurrent(g) && other.phase == .off && other.machine == nil, "abandon ends the session")
+    check(other.send(.abandon) == .refused(.wrongPhase), "abandon with no session")
+}
+
+func readout() {
+    var r = EngineReadout()
+    r.state = 2; r.userCode = true; r.cpusOn = 4; r.blocksPerSecond = 9; r.framesOut = 1; r.framesIn = 2
+    check(r != EngineReadout() && EngineReadout().state == 0 && !EngineReadout().userCode && EngineReadout().cpusOn == 0, "readout starts clean")
+    r = EngineReadout()
+    check(r == EngineReadout(), "reset readout")
+}
+
 func rows() {
     func row(_ phase: P, locked: Bool = false) -> MachineRowState { machine(in: phase).rowState(for: a, locked: locked, now: 101) }
     check(row(.off) == .off, "row off")
@@ -278,6 +322,9 @@ struct SessionOwnerTests {
         engineExitWhileAway()
         oneMachine()
         rows()
+        screens()
+        generations()
+        readout()
         restartAndBoot()
         if failures > 0 {
             print("session owner: \(failures) failed")
