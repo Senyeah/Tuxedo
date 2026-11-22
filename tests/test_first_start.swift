@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-// FirstStartRunner: the ledger rules (3.9b), the phases and limits (3.9a), the job spec, the texts, the finish cases (3.9c),
-// the sheet (3.9d) and the Keychain delete rules. The runner never takes the password; a sentinel proves no text holds it.
+// FirstStartRunner: the ledger rules, the phases and limits, the job spec, the texts, the finish cases,
+// the sheet and the Keychain delete rules. The runner never takes the password; a sentinel proves no text holds it.
 @main
 struct FirstStartTests {
     static var failures = 0

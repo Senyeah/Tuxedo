@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 
-/// Change Account Details (design 3.9d): a new name and password for the steps that are not done. Face ID asks before it opens.
+/// Change Account Details: a new name and password for the steps that are not done. Face ID asks before it opens.
 struct ChangeAccountDetailsSheet: View {
     let machineName: String
     @State var userName: String

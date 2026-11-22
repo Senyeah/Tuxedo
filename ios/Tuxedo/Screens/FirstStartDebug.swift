@@ -4,9 +4,9 @@ import LocalAuthentication
 
 /// Debug builds only (Release answers false and holds none of this): launch environment that puts each first-start view in each state.
 ///   TUX_UI_FS=starting|starting-slow|starting-stuck|tools-slow|account|account-desktop|tools-update|network|install-pct|install-min|slow-step|
-///             ready|restart|fail-unlock|fail-apt|fail-account|fail-nocode|fail-network|fail-pw|fail-tools|fail-noanswer|change|saved-fail|saved-pw
+///             ready|restart|fail-unlock|fail-apt|fail-account|fail-nocode|fail-network|fail-pw|fail-tools|fail-noanswer|change|saved-fail|saved-pw|saved-open
 ///   TUX_UI_FS_DESKTOP=plasma|xfce|none   the plan's desktop (default plasma where a desktop makes the state clearer)
-///   TUX_UI_FS_OPEN=stop,skip,details     opens the stop alert, the skip alert, the details
+///   TUX_UI_FS_OPEN=stop,skip,details,refused     opens the stop alert, the skip alert, the details
 ///   TUX_UI_FS_FAKE=happy|desktop|fail|refused|password   a real FirstStartSession against a made-up guest and Keychain (no engine)
 enum FirstStartDebug {
     static func opens(_ what: String) -> Bool {
@@ -144,6 +144,7 @@ private struct FakeSheetAnchor: View {
         Color.clear.sheet(isPresented: Binding(get: { session.panelShown }, set: { _ in })) {
             FirstStartPanel(session: session)
         }
+        .overlay(alignment: .bottom) { FirstStartReopen(session: session) }
     }
 }
 
@@ -165,17 +166,18 @@ struct FixtureSheet: View {
         let desktop = FirstStartDebug.desktop
         if key == "change" {
             ChangeAccountDetailsSheet(machineName: "Debian Terminal", userName: "sam", blocked: ["sam"]) { _, _ in true }
-        } else if key == "saved-fail" || key == "saved-pw" {
+        } else if key.hasPrefix("saved") {
             let d = desktop ?? .plasma
-            let plan = savedPlan(d, passwordGone: key == "saved-pw")
-            if let sheet = SetupSheet.saved(plan: plan, machineName: "Debian Plasma", passwordMissing: key == "saved-pw", device: Device.name) {
-                SetupNotFinishedSheet(sheet: sheet)
+            let plan = savedPlan(d, key: key)
+            let reason = key == "saved-open" ? FirstStartText.toolsNotReady : nil
+            if let sheet = SetupSheet.saved(plan: plan, machineName: "Debian Plasma", passwordMissing: key == "saved-pw", reason: reason, device: Device.name) {
+                SetupNotFinishedSheet(sheet: sheet, tryAgainLabel: FirstStartText.start)
             }
         } else if let runner = FirstStartDebug.runner(key, desktop: desktop) {
             if key.hasPrefix("fail"), let sheet = runner.sheet {
                 SetupNotFinishedSheet(sheet: sheet, details: ["$ apt-get install plasma-desktop", "Reading package lists...", "E: Unable to locate package"])
             } else if let f = runner.finishing, key == "restart" {
-                FirstStartRestartSheet(finishing: f)
+                FirstStartRestartSheet(finishing: f, refused: FirstStartDebug.opens("refused"))
             } else {
                 FirstStartChecklist(runner: runner)
             }
@@ -184,9 +186,9 @@ struct FixtureSheet: View {
         }
     }
 
-    private func savedPlan(_ d: FirstStartPlan.Desktop, passwordGone: Bool) -> FirstStartPlan {
+    private func savedPlan(_ d: FirstStartPlan.Desktop, key: String) -> FirstStartPlan {
         var p = FirstStartPlan(userName: "tux", hostName: "debian-plasma", desktop: d)
-        if passwordGone { return p }
+        if key == "saved-pw" || key == "saved-open" { return p }
         p.steps[0].status = .done
         p.steps[1].status = .done
         if p.steps.count > 2 { p.steps[2].status = .failed; p.steps[2].code = "no_network"; p.steps[2].attempts = 2 }

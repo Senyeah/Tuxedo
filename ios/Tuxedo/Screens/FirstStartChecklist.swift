@@ -204,16 +204,7 @@ struct FirstStartHost: ViewModifier {
                 FirstStartPanel(session: session, showConsole: { owner.consoleChoice = .console }, forceStop: { owner.forceStop() },
                                 restart: { restartGuest() })
             }
-            .overlay(alignment: .bottom) {
-                if session.canReopen, let runner = session.runner {
-                    Button { session.showPanel() } label: {
-                        Text(runner.panel == .failure ? FirstStartText.sheetTitle : runner.counter).padding(.horizontal, 6)
-                    }
-                    .tuxGlass()
-                    .controlSize(.large)
-                    .padding(.bottom, 12)
-                }
-            }
+            .overlay(alignment: .bottom) { FirstStartReopen(session: session) }
     }
 
     /// The same shut down and start again as the machine list's: the machine asks Linux to shut down, then starts.
@@ -221,5 +212,21 @@ struct FirstStartHost: ViewModifier {
         guard let id = owner.machine?.id, owner.phase.canAskShutdown else { return false }
         MachinesController.shared.shutDownAndStart(next: id)
         return true
+    }
+}
+
+/// The small control that opens the setup sheet again after Close or Hide.
+struct FirstStartReopen: View {
+    @ObservedObject var session: FirstStartSession
+
+    var body: some View {
+        if session.canReopen, let runner = session.runner {
+            Button { session.showPanel() } label: {
+                Text(runner.panel == .failure ? FirstStartText.sheetTitle : runner.counter).padding(.horizontal, 6)
+            }
+            .tuxGlass()
+            .controlSize(.large)
+            .padding(.bottom, 12)
+        }
     }
 }
