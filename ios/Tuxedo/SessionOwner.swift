@@ -689,7 +689,15 @@ final class SessionOwner: ObservableObject {
             }
             if tick % 30 == 0 { TuxLog.logFootprint("session") } // how close to the limit, for a memory kill leaves no crash report
             if tick % 60 == 0 { MachinePreview.save(for: machine) }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            // An idle console guest is in user code for a few ms only: one look each second can miss it for ever.
+            for _ in 0..<50 where !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                if !userCode, tux_vm_guest_el0() != 0 {
+                    userCode = true
+                    core.send(.guestRan)
+                    debugScheduleLeave()
+                }
+            }
         }
     }
 
