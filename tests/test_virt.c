@@ -1524,7 +1524,7 @@ static void test_temperatures(void) {
     int none[HV_TEMPS] = {HV_TEMP_UNKNOWN, HV_TEMP_UNKNOWN, HV_TEMP_UNKNOWN};
     hv_virt_set_battery(&b, 80, HV_BATTERY_UNPLUGGED, 0, -1, -1);
     hv_virt_set_temperatures(&b, none);
-    check("temp: battery temperature NACKs while unknown", (uint64_t)smbus_read_word(VIRT_I2C_BATTERY, 0x08), (uint64_t)-1);
+    check("temp: battery temperature is nominal while unknown", (uint64_t)smbus_read_word(VIRT_I2C_BATTERY, 0x08), 2982);
     check("temp: other battery registers still answer", smbus_read_word(VIRT_I2C_BATTERY, 0x0d), 80);
     check("temp: unknown channel is OPEN, not a number", smbus_read_byte(VIRT_I2C_TEMP, 0x10) == 0x01 && smbus_read_byte(VIRT_I2C_TEMP, 0x00) == 0x80, 1);
     check("temp: manufacturer id", smbus_read_byte(VIRT_I2C_TEMP, 0xfe), 0x55);

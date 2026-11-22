@@ -19,7 +19,8 @@ static int capacity(const HvSbsBattery *b) {
 uint16_t hv_sbs_battery_word(const HvSbsBattery *b, uint8_t cmd) {
     switch (cmd) {
     case 0x03: return b->mode;
-    case 0x08: return (uint16_t)((b->temp_cdeg + 27315 + 5) / 10); /* 0.1 K; read only when known */
+    case 0x08: /* 0.1 K. Nominal while unknown: a NACK fails the whole power-supply uevent, and the guest loses the battery */
+        return b->temp_cdeg == HV_TEMP_UNKNOWN ? 2982 : (uint16_t)((b->temp_cdeg + 27315 + 5) / 10);
     case 0x09: return HV_SBS_MV;
     case 0x0a: case 0x0b: return (uint16_t)(int16_t)b->current_ma;
     case 0x0d: case 0x0e: return (uint16_t)b->level;
@@ -41,7 +42,6 @@ uint16_t hv_sbs_battery_word(const HvSbsBattery *b, uint8_t cmd) {
 static int sbs_start(void *opaque, int read) {
     HvSbsBattery *b = opaque;
     if (b->state == HV_BATTERY_UNKNOWN || b->level < 0) return -1;
-    if (read && b->cmd == 0x08 && b->temp_cdeg == HV_TEMP_UNKNOWN) return -1;
     if (!read) {
         b->got_cmd = b->ndata = 0;
         return 0;

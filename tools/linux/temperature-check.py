@@ -10,7 +10,7 @@ Boots a clone of the console image with temperature lines in HV_INPUT_FILE befor
   1. the stock tmp421 driver binds "ti,tmp421" (two sensors): hwmon "tmp421", temp1 and temp2 with the labels and values sent;
   2. the battery's sysfs temp follows the battery value (0.1 C);
   3. a new value shows within seconds, and a lost one is a fault, not a number;
-  4. with --none (no temperature before boot): no tmp42x hwmon, and the battery has no temp number.
+  4. with --none (no temperature before boot): no tmp42x hwmon, and the battery has its nominal temperature.
 The shared image never changes: the guest writes to a clone. Exit 1 on a failed check.
 """
 import argparse
@@ -101,9 +101,9 @@ def run(p, inp, args):
             raise Fail("a tmp42x hwmon exists with no temperature sent")
         out, rc = sh(p, f"cat {BAT}/temp 2>&1", 10)
         print(f"battery temp with no value: rc {rc}, {out.strip()!r}", flush=True)
-        if rc == 0 and out.strip().lstrip('-').isdigit():
-            raise Fail(f"the battery shows a temperature ({out.strip()}) with no value sent")
-        print("ok: no tmp42x hwmon and no battery temperature without a value", flush=True)
+        if rc != 0 or out.strip() not in ("250", "251"):  # 0.1 C: the nominal value, so the battery's uevent stays whole
+            raise Fail(f"the battery temperature is not the nominal 25.0 C with no value sent ({out.strip()!r}, rc {rc})")
+        print("ok: no tmp42x hwmon, and the nominal battery temperature without a value", flush=True)
         bad = value("sudo dmesg | grep -iE 'sbs|tmp42|i2c' | grep -iE 'fail|error|unable|timeout' || true")
         print(f"dmesg errors: {bad or 'none'}", flush=True)
         return
