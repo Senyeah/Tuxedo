@@ -38,45 +38,31 @@ struct TuxApp: App {
 }
 
 struct RootView: View {
-    enum Tab: Hashable { case machines, install, settings }
-
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var jit = JITCoordinator.shared
+    @ObservedObject private var controller = MachinesController.shared
     private let session = SessionOwner.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var running: VirtualMachine?
-    @State private var tab = Tab.machines
     @State private var demo: AdditionsWizardRequest? // testing only: Autopilot additions-demo
     @State private var demoAdditions: TuxAdditions?
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
+    private var running: VirtualMachine? { controller.running }
 
     var body: some View {
         ZStack {
-            TabView(selection: $tab) {
-                HomeView(running: $running, tab: $tab)
-                    .tabItem { Label(MachineList.tabTitle, systemImage: "terminal") }
-                    .tag(Tab.machines)
-                InstallView(start: { machine in tab = .machines; running = machine })
-                    .tabItem { Label("Install", systemImage: "arrow.down.circle") }
-                    .tag(Tab.install)
-                SettingsView()
-                    .tabItem { Label("Settings", systemImage: "gearshape") }
-                    .tag(Tab.settings)
-            }
-            .tint(Desk.accentLight)
+            MachinesScreen()
             if let running {
-                SessionView(machine: running) { self.running = nil }
+                SessionView(machine: running) { controller.running = nil }
                     .environment(\.colorScheme, .dark) // still dark while it fades out over a light page
                     .transition(.opacity)
             }
         }
         .background(WindowStyle(style: running != nil ? .dark : appearance.style))
-        .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
-        .onChange(of: scenePhase, initial: true) { _, phase in session.scenePhaseChanged(phase) } // the owner needs it while no screen shows the session
+                .onChange(of: scenePhase, initial: true) { _, phase in session.scenePhaseChanged(phase) } // the owner needs it while no screen shows the session
         #if DEBUG
-        .onReceive(NotificationCenter.default.publisher(for: SessionOwner.debugLeave)) { _ in running = nil } // the owner keeps the machine
+        .onReceive(NotificationCenter.default.publisher(for: SessionOwner.debugLeave)) { _ in controller.running = nil } // the owner keeps the machine
         .onReceive(NotificationCenter.default.publisher(for: SessionOwner.debugReturn)) { note in
-            if let machine = note.object as? VirtualMachine { running = machine }
+            if let machine = note.object as? VirtualMachine { controller.running = machine }
         }
         #endif
         .onReceive(NotificationCenter.default.publisher(for: Autopilot.additionsDemo)) { note in
@@ -102,9 +88,9 @@ struct RootView: View {
         .task { // testing only: TUX_AUTOPILOT
             await Autopilot.run { machine in
                 // A session still on screen (its machine stopped) is closed first: the same value again would start nothing.
-                guard running != nil else { running = machine; return }
-                running = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { running = machine }
+                guard controller.running != nil else { controller.running = machine; return }
+                controller.running = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { controller.running = machine }
             }
         }
     }

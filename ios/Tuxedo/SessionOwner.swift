@@ -317,6 +317,7 @@ final class SessionOwner: ObservableObject {
         guard Machines.shared.startRefusal(m.id) == nil, core.send(.start(m.id)) == .accepted else { return } // a job holds the disk
         machine = m
         gate = Self.makeGate()
+        gate.apply(current?.requireFaceID) // the machine's own field (nil: once for each launch, as before)
         inactive = scenePhase != .active
         choiceKey = current.map(ScreenChoiceKey.init)
         screenLink.attach(display: display)

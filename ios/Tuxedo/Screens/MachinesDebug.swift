@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#if DEBUG
+import SwiftUI
+
+/// Debug builds only: launch environment that puts the Machines screens in a state, for repeatable screenshots.
+///   TUX_UI_ROWS=off,never,running,...  made-up rows in those states (nothing is stored; actions find no machine)
+///   TUX_UI_EMPTY=1                     no machines
+///   TUX_UI_BANNERS=setup,low,notices   banners and notices
+///   TUX_UI_PROMPT=other|shut|force|low|cancel|remove|removenew|rename|duplicate|export|details
+///   TUX_UI_ROUTE=page:N|settings|install|configure   open the Nth made-up machine's page, or a sheet
+enum MachinesDebug {
+    private static var env: [String: String] { ProcessInfo.processInfo.environment }
+
+    static func fixture(_ index: Int, _ name: String, never: Bool = false) -> VirtualMachine {
+        var m = VirtualMachine(name: name, ramMB: 4096, diskBytes: 16 << 30)
+        m.id = UUID(uuid: (0xF1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, UInt8(index)))
+        m.osName = "Debian 13 desktop"
+        m.lastUsed = never ? nil : Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 21))
+        return m
+    }
+
+    private static let names = ["Work Debian", "Test Box", "Console Lab", "Old Disk", "Build Farm", "Notes", "Scratch", "Demo", "Extra", "Spare", "More", "Last"]
+
+    static func rowState(_ key: String, other: UUID) -> (ListRowState, never: Bool)? {
+        switch key {
+        case "off": return (.off(lastUsed: Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 21))), false)
+        case "never": return (.off(lastUsed: nil), true)
+        case "starting": return (.starting, false)
+        case "running": return (.running, false)
+        case "shutting": return (.shuttingDown(overdue: false), false)
+        case "overdue": return (.shuttingDown(overdue: true), false)
+        case "setup": return (.settingUp, false)
+        case "updating": return (.updatingAdditions, false)
+        case "locked": return (.locked, false)
+        case "stopped": return (.stoppedUnexpectedly, false)
+        case "queued": return (.waitingToStart, false)
+        case "wifi": return (.waitingWiFi, true)
+        case "internet": return (.waitingInternet, true)
+        case "storage": return (.waitingStorage(shortBy: 1 << 30), true)
+        case "other": return (.waitingOther(other), true)
+        case "disk": return (.waitingDisk, true)
+        case "down": return (.downloading(percent: 60), true)
+        case "hold": return (.onHold(done: 212 << 20, total: 352 << 20), true)
+        case "openapp": return (.openApp, true)
+        case "prep": return (.preparing(percent: 45), true)
+        case "dlstopped": return (.downloadStopped(InstallFailure(.serverStopped)), true)
+        case "ready": return (.readyToStart, true)
+        case "exporting": return (.busy(.exporting), false)
+        case "duplicating": return (.busy(.duplicating), false)
+        case "missing": return (.diskMissing, false)
+        case "restart": return (.restartNeeded(.restartForAdditions), false)
+        case "internetissue": return (.needsAttention(.noInternet), false)
+        case "stoppedissue": return (.needsAttention(.stoppedAtStart), false)
+        case "folderissue": return (.needsAttention(.folderUnreadable), false)
+        case "lowissue": return (.needsAttention(.lowStorage), false)
+        case "newer": return (.needsAttention(.needsNewerTuxedo), false)
+        case "setupstopped": return (.setupStopped, false)
+        case "setupattn": return (.setupNeedsAttention, false)
+        case "setuppw": return (.setupNeedsPassword, false)
+        default: return nil
+        }
+    }
+
+    static func entries() -> [MachineEntry]? {
+        if env["TUX_UI_EMPTY"] != nil { return [] }
+        guard let rows = env["TUX_UI_ROWS"] else { return nil }
+        let keys = rows.split(separator: ",").map(String.init)
+        let other = fixture(1, names[1]).id
+        return keys.enumerated().compactMap { i, key in
+            guard let (state, never) = rowState(key, other: other) else { return nil }
+            var m = fixture(i, names[i % names.count], never: never)
+            if case .off(let d) = state { m.lastUsed = d }
+            if key.hasSuffix("issue") || key == "newer" {
+                m.issue = MachineIssue(key == "internetissue" ? .noInternet : key == "stoppedissue" ? .stoppedAtStart : key == "folderissue" ? .folderUnreadable : key == "lowissue" ? .lowStorage : .needsNewerTuxedo, detail: "boot: kernel panic\nboot: not syncing")
+            }
+            return MachineEntry(machine: m, fixed: state)
+        }
+    }
+
+    static func banner(_ name: String) -> Bool? {
+        guard let list = env["TUX_UI_BANNERS"] else { return nil }
+        return list.split(separator: ",").contains { $0 == Substring(name) }
+    }
+
+    static func notices() -> [MachineNotice]? {
+        guard banner("notices") == true else { return nil }
+        return [
+            MachineNotice(kind: .duplicating, machine: "Work Debian"),
+            MachineNotice(kind: .exporting, machine: "Work Debian", progress: 0.41),
+            MachineNotice(kind: .exportFinished, machine: "Work Debian"),
+            MachineNotice(kind: .exportFailed, machine: "Work Debian", detail: "The place you chose has too little space."),
+            MachineNotice(kind: .machinesFound, count: 2),
+        ]
+    }
+
+    @MainActor static func apply(_ c: MachinesController, select: @escaping (UUID) -> Void) {
+        let first = entries()?.first?.id
+        let second = entries().flatMap { $0.count > 1 ? $0[1].id : nil }
+        let route = env["TUX_UI_ROUTE"] ?? ""
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            if route.hasPrefix("page:"), let n = Int(route.dropFirst(5)), let id = entries()?[safe: n]?.id { select(id) }
+            if route == "settings" { c.showSettings = true }
+            if route == "install" { c.showInstall = true }
+            if route == "configure", let first { c.configure = first }
+            guard let kind = env["TUX_UI_PROMPT"], let first else { return }
+            switch kind {
+            case "other": c.prompt = .otherRunning(running: first, next: second ?? first)
+            case "shut": c.prompt = .shutDown(first)
+            case "force": c.prompt = .forceStop(first)
+            case "low": c.prompt = .lowSpace(free: 2_200_000_000)
+            case "cancel": c.prompt = .cancelInstall(first)
+            case "remove", "removenew": c.prompt = .remove(first)
+            case "rename": c.prompt = .rename(first)
+            case "duplicate": c.prompt = .duplicate(first)
+            case "export": c.prompt = .export(first)
+            case "details": c.prompt = .details(first)
+            default: break
+            }
+        }
+    }
+}
+
+private extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+#Preview("Rows, every state") {
+    List {
+        ForEach(["off", "never", "starting", "running", "shutting", "overdue", "setup", "updating", "locked", "stopped", "queued",
+                 "wifi", "internet", "storage", "other", "disk", "down", "hold", "openapp", "prep", "dlstopped", "ready", "exporting",
+                 "missing", "restart", "internetissue", "stoppedissue", "folderissue", "lowissue", "newer", "setupstopped", "setupattn", "setuppw"], id: \.self) { key in
+            if let (state, never) = MachinesDebug.rowState(key, other: MachinesDebug.fixture(1, "Test Box").id) {
+                MachineRow(machine: MachinesDebug.fixture(0, "Work Debian", never: never), display: RowDisplay(state, nameOf: { _ in "Test Box" }, waitingFor: "Test Box"))
+            }
+        }
+    }
+}
+
+#Preview("Machine page, off") {
+    NavigationStack {
+        MachinePageBody(machine: MachinesDebug.fixture(0, "Work Debian"), state: .off(lastUsed: Date()), display: RowDisplay(.off(lastUsed: Date())), cpus: 4)
+    }
+}
+
+#Preview("Machine page, running") {
+    NavigationStack {
+        MachinePageBody(machine: MachinesDebug.fixture(0, "Work Debian"), state: .running, display: RowDisplay(.running), cpus: 4)
+    }
+}
+#endif
