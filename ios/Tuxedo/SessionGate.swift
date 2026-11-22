@@ -2,7 +2,7 @@
 /// When a session asks for Face ID, and when a machine's wallet is open. A machine asks once for each launch of the app
 /// (oncePerLaunch): a start, a restart or a return from the background asks no more after a pass. The device locking
 /// still asks again. The machine stays paused and hidden until the check passes.
-/// Pure policy: SessionAuth does the check, SessionView follows the phase and opens KeychainStore with it.
+/// Pure policy: SessionAuth does the check, SessionOwner follows the phase and opens KeychainStore with it.
 struct SessionGate: Equatable {
     /// Face ID only, with no passcode fallback, for the session's check (SessionAuth). The owner chose the fallback.
     /// It does not bind the wallet's items to Face ID: they have no rule of their own (KeychainStore).

@@ -94,9 +94,6 @@ final class SessionOwner: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     /// Closes the screen that shows the session (the root's `running`); nil while the screen is away.
     private var screenClose: (() -> Void)?
-    /// Leaving the screen keeps the machine running only when this is set (debug) or the phase asks for it.
-    /// Until the screens that offer "Keep Running" exist, a leave ends the session.
-    private var keepOnLeave = false
 
     private init() {
         // Not weakly captured from a view: the owner and these objects live as long as the app.
@@ -232,8 +229,6 @@ final class SessionOwner: ObservableObject {
         screenClose = nil
         releaseScreenInput()
         guard core.machine == id else { return }
-        let keep = keepOnLeave
-        keepOnLeave = false
         switch SessionMachine.leave(from: core.phase) {
         case .nothing:
             break
@@ -241,12 +236,8 @@ final class SessionOwner: ObservableObject {
             core.send(.leaveScreen)
             endSession()
         case .keepRunning:
-            if !keep && core.phase != .shuttingDown && core.phase != .forceStopped {
-                // No screen offers Keep Running yet: a machine nobody can reach must not go on.
-                TuxLog.log("session", "screen left a live machine: force stop")
-                tux_vm_stop()
-                core.send(.forceStop)
-            }
+            // Present screens leave a live machine only through a shutdown or a stop; any other leave keeps it,
+            // and a Start of the same machine shows it again.
             core.send(.leaveScreen)
             TuxLog.log("session", "screen left, phase \(core.phase)")
         }
@@ -303,6 +294,9 @@ final class SessionOwner: ObservableObject {
 
     private func beginRun() {
         guard let m = machine else { return }
+        error = nil // before the first frame: a stale stopped card must not show
+        state = 0
+        userCode = false
         runTask?.cancel()
         keyboardTask?.cancel()
         runTask = Task { @MainActor [weak self] in await self?.run(m) }
@@ -491,8 +485,8 @@ final class SessionOwner: ObservableObject {
         guard let m = current, core.machine != nil else { return }
         let job = additions.state.running
         let account = m.guestUser != nil
-        if job && account { core.send(.updateBegan) } else if core.phase == .updatingAdditions { core.send(.updateEnded) }
         if (job || wizard != nil) && !account { core.send(.setupBegan) } else if core.phase == .firstStartSetup { core.send(.setupEnded) }
+        if job && account { core.send(.updateBegan) } else if core.phase == .updatingAdditions { core.send(.updateEnded) }
         objectWillChange.send()
     }
 
@@ -842,7 +836,6 @@ final class SessionOwner: ObservableObject {
     /// Leaves the screen with the machine kept, and comes back after `away` seconds.
     func debugLeaveAndReturn(away: TimeInterval) {
         guard core.machine != nil else { return }
-        keepOnLeave = true
         NotificationCenter.default.post(name: Self.debugLeave, object: nil)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(away * 1e9))
