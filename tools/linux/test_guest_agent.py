@@ -797,7 +797,7 @@ class RunnerSafety(unittest.TestCase):
         for kw in ({"on_output": lambda t: 1 / 0}, {"on_status": lambda t: 1 / 0}):
             with tempfile.TemporaryDirectory() as d:
                 pf = os.path.join(d, "pid")
-                script = "echo $$ > %s; echo hello; printf 'a:1\\n' >&%s; sleep 30" % (pf, caps_mod.STATUS_FD)
+                script = "echo $$ > %s; echo hello; %ssleep 30" % (pf, "printf 'a:1\\n' >&%s; " % caps_mod.STATUS_FD if "on_status" in kw else "")
                 script = script.replace("sleep 30", "sleep 20")
                 t0 = time.time()
                 with self.assertRaises(ZeroDivisionError):
