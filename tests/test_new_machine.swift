@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+
+// NewMachineModel: the two pages of the assistant (choices, rules, storage, the values Create makes), FirstStartPlan
+// (old records still decode, no password) and FirstBootRules (which saved passwords the launch sweep deletes).
+@main
+struct NewMachineTests {
+    static var failures = 0
+    static var total = 0
+
+    static func check(_ what: String, _ ok: Bool) {
+        total += 1
+        if !ok {
+            print("FAIL \(what)")
+            failures += 1
+        }
+    }
+
+    static let gb: Int64 = 1_000_000_000
+    static let gib: Int64 = 1 << 30
+
+    // The live catalogue (23/11/2026) as the model sees it: no touch, no reservedUsers, no optional field at all.
+    static func image(_ kind: String, disk: Int64, unpacked: Int64, minBuild: Int? = nil, guest: String? = "tux", reserved: [String]? = nil) -> LinuxImage {
+        LinuxImage(id: "debian-\(kind)", name: "Debian 13 (\(kind))", version: "20261115", kind: kind,
+                   diskURL: URL(string: "https://example.test/\(kind).lzfse")!, diskBytes: disk, diskSHA256: "x", unpackedBytes: unpacked,
+                   logicalBytes: 3 << 30, firmwareURL: URL(string: "https://example.test/u-boot.bin")!, firmwareBytes: 1_506_312,
+                   firmwareSHA256: "y", kernel: nil, minBuild: minBuild, touch: nil, guestUser: guest, reservedUsers: reserved)
+    }
+
+    static let desktop = image("desktop", disk: 352_426_547, unpacked: 893_421_344)
+    static let console = image("console", disk: 239_156_970, unpacked: 558_924_960)
+
+    static func model(_ images: [LinuxImage] = [desktop, console], names: [String] = []) -> NewMachineModel {
+        NewMachineModel(images: images, extraMB: ["plasma": 455, "xfce": 95], existingNames: names, suggestedRAMGB: 4, defaultCPUs: 4, appBuild: 200)
+    }
+
+    static func main() throws {
+        system()
+        names()
+        account()
+        hardware()
+        storage()
+        create()
+        try plan()
+        try oldRecords()
+        sweep()
+        if failures > 0 { exit(1) }
+        print("new machine: ok (\(total) checks)")
+    }
+
+    // MARK: System page
+
+    static func system() {
+        var m = model()
+        let o = m.options
+        check("four rows in order", o.map(\.system) == [.tuxedoDesktop, .plasma, .xfce, .terminal])
+        check("row 1 is the desktop entry, rows 2 to 4 the console entry", o[0].image?.kind == "desktop" && o[1].image?.kind == "console" && o[3].image?.kind == "console")
+        check("all available", o.allSatisfy(\.isAvailable))
+        check("row 1 text", o[0].detail == "A light desktop for touch and pointer. Downloads 353 MB.")
+        check("Plasma text with the extra size", o[1].detail == "A full desktop. Downloads 240 MB, then 455 MB more inside Linux.")
+        check("Xfce text", o[2].detail == "A small desktop. Downloads 240 MB, then 95 MB more inside Linux.")
+        check("terminal text", o[3].detail == "No desktop, for commands and servers. Downloads 240 MB.")
+        check("footer for a desktop install", o[1].footer.contains("15 minutes") && !o[0].footer.contains("15 minutes"))
+        check("preselected row", m.system == .tuxedoDesktop && m.name == "Debian Desktop" && m.touch)
+
+        // an entry with none of the optional fields, and no actions.json size
+        let bare = NewMachineModel(images: [desktop, console])
+        check("no extra size: the text says more, with no number", bare.options[1].detail == "A full desktop. Downloads 240 MB, then more inside Linux.")
+        check("a bare entry can be continued", bare.canContinue)
+
+        // one kind missing
+        let only = model([console])
+        check("desktop row missing", only.options[0].availability == .missing && only.options[0].detail == "Not available now")
+        check("console rows stay", only.options[1].isAvailable && only.options[3].isAvailable)
+        check("Continue is off for the missing row", !only.canContinue)
+        var chosen = only
+        chosen.choose(.terminal)
+        check("Continue is on for the terminal", chosen.canContinue)
+        check("nothing at all", !model([]).canContinue && model([]).options.allSatisfy { $0.availability == .missing })
+
+        // needs a newer app
+        let newer = model([image("desktop", disk: 1, unpacked: 1, minBuild: 999), console])
+        check("minBuild above the app", newer.options[0].availability == .needsNewerApp && !newer.canContinue)
+        check("minBuild equal to the app is fine", model([image("desktop", disk: 1, unpacked: 1, minBuild: 200), console]).canContinue)
+
+        // choosing a row
+        m.choose(.terminal)
+        check("terminal: name and pointer", m.name == "Debian Terminal" && !m.touch)
+        m.choose(.plasma)
+        check("plasma: name and touch", m.name == "Debian Plasma" && m.touch && m.plan().desktop == .plasma)
+        m.rename("My box")
+        m.choose(.xfce)
+        check("a typed name stays", m.name == "My box")
+        let dup = model(names: ["Debian Desktop", "debian desktop 2"])
+        check("default name already taken", dup.name == "Debian Desktop 3")
+    }
+
+    // MARK: Machine name
+
+    static func names() {
+        var m = model(names: ["Work"])
+        check("default name is fine", m.nameProblem == nil)
+        m.rename("")
+        check("empty", m.nameProblem == "Enter a name for the machine.")
+        m.rename("   ")
+        check("blank", m.nameProblem == "Enter a name for the machine.")
+        m.rename("work")
+        check("duplicate, any case", m.nameProblem == "Another machine has this name.")
+        m.rename(" Work ")
+        check("duplicate with spaces", m.nameProblem == "Another machine has this name.")
+        m.rename("a/b")
+        check("slash", m.nameProblem == "Use a name with no slash and no control character.")
+        m.rename("a\u{7}b")
+        check("control character", m.nameProblem != nil)
+        m.rename("..")
+        check("dot name", m.nameProblem != nil)
+        m.rename(String(repeating: "a", count: 101))
+        check("too long", m.nameProblem == "Use 100 characters or fewer.")
+        m.rename("日本語")
+        check("only letters Linux cannot use: no host name", m.hostName == "" && m.nameProblem == "Use at least one letter or number in the name.")
+        m.rename("Café Ünï 2")
+        check("accents go, spaces become a dash", m.hostName == "cafe-uni-2" && m.nameProblem == nil)
+        check("host name rule", AdditionsPolicy.validHostName(m.hostName))
+        check("runs of other characters make one dash, ends are cut", NewMachineModel.hostName(from: "--A!!  b__") == "a-b")
+        check("63 bytes at most", NewMachineModel.hostName(from: String(repeating: "ab-", count: 40)).utf8.count <= 63
+              && !NewMachineModel.hostName(from: String(repeating: "ab-", count: 40)).hasSuffix("-"))
+        check("a name is checked against installing machines too", model(names: ["Debian Desktop"]).name != "Debian Desktop")
+    }
+
+    // MARK: Account
+
+    static func account() {
+        var m = model()
+        check("tux is allowed (the image's own account)", m.userName == "tux" && m.userNameProblem == nil)
+        for bad in ["", "Tux", "1abc", "a b", "a:b", String(repeating: "a", count: 33), "tüx"] {
+            m.userName = bad
+            check("bad user name '\(bad)'", m.userNameProblem != nil)
+        }
+        m.userName = ""
+        check("empty user name text", m.userNameProblem == "Enter a user name.")
+        m.userName = "Tux"
+        check("rule text", m.userNameProblem == "Use lowercase letters, numbers, - or _, starting with a letter or _, up to 32 characters.")
+        for reserved in ["root", "daemon", "nobody", "www-data", "sys", "_apt", "systemd-network"] {
+            m.userName = reserved
+            check("reserved '\(reserved)'", m.userNameProblem == "Linux already uses this name. Choose another name.")
+        }
+        m.userName = "_"
+        check("a single underscore is a valid name", m.userNameProblem == nil)
+        m.userName = "sam-2"
+        check("a normal name", m.userNameProblem == nil)
+
+        // the catalogue's list replaces the built-in one
+        let custom = model([image("desktop", disk: 1, unpacked: 1, reserved: ["root", "tux", "admin"]), console])
+        var c = custom
+        c.userName = "admin"
+        check("a name only the catalogue lists", c.userNameProblem != nil)
+        c.userName = "daemon"
+        check("a built-in name the catalogue left out is allowed", c.userNameProblem == nil)
+        c.userName = "tux"
+        check("the image's own account is never reserved", c.userNameProblem == nil)
+        let empty = model([image("desktop", disk: 1, unpacked: 1, reserved: []), console])
+        var e = empty
+        e.userName = "root"
+        check("an empty catalogue list reserves nothing", e.userNameProblem == nil)
+
+        // password
+        m.userName = "tux"
+        check("empty password", m.passwordProblem == "Enter a password.")
+        m.password = "abc"
+        check("too short", m.passwordProblem == "Use at least 4 characters.")
+        m.password = "abcd"
+        check("four characters pass", m.passwordProblem == nil)
+        m.password = "ab\ncd"
+        check("line break", m.passwordProblem == AdditionsText.passwordControl)
+        m.password = "ab\u{7f}cd"
+        check("control character", m.passwordProblem == AdditionsText.passwordControl)
+        m.password = String(repeating: "é", count: 65)
+        check("129 bytes", m.passwordProblem == AdditionsText.passwordLong)
+        m.password = String(repeating: "é", count: 64)
+        check("128 bytes pass", m.passwordProblem == nil)
+        m.password = "pa:ss word"
+        check("colon and space are allowed", m.passwordProblem == nil)
+        m.confirm = ""
+        check("confirm empty", m.confirmProblem == AdditionsText.passwordMismatch)
+        m.confirm = "pa:ss word"
+        check("confirm equal", m.confirmProblem == nil)
+        m.password = ""
+        m.confirm = "x"
+        check("no second error while the password itself is empty", m.confirmProblem == nil)
+    }
+
+    // MARK: Hardware
+
+    static func hardware() {
+        var m = model()
+        check("memory default is the device's value", m.memoryText == "4" && m.memoryMB == 4096 && m.memoryNote == nil)
+        check("processors default", m.cpus == 4)
+        check("disk default 16 GB", m.effectiveDiskGB == 16 && m.diskBytes() == 16 * gib)
+        check("not changed", !m.hardwareDiffers)
+        m.memoryText = "6"
+        check("above the suggested value warns", m.memoryNote == "More than 4 GB can make iOS close Tuxedo when Linux is busy." && m.hardwareDiffers)
+        m.memoryText = "1.25"
+        check("a step of 0.5 only", m.memoryProblem == MemoryAmount.Problem.notAStep.message && m.memoryMB == nil)
+        m.memoryText = "17"
+        check("16 GB at most", m.memoryProblem == MemoryAmount.Problem.tooLarge.message)
+        m.memoryText = "0.5"
+        check("1 GB at least", m.memoryProblem == MemoryAmount.Problem.tooSmall.message)
+        m.memoryText = ""
+        check("empty memory", m.memoryProblem == MemoryAmount.Problem.empty.message)
+        m.memoryText = "1,5"
+        check("a comma works", m.memoryMB == 1536)
+        let big = NewMachineModel(images: [desktop, console], suggestedRAMGB: 8)
+        check("the suggested memory follows the device", big.memoryText == "8" && big.memoryMB == 8192)
+        // what the engine would give
+        check("room for the memory: no cut", m.memoryCut(free: 100 * gib, largestMappingMB: 16896) == nil)
+        m.memoryText = "4"
+        check("5 GB free cuts 4 GB to 3", m.memoryCut(free: 5 * gib, largestMappingMB: 16896) == "Running with 3 GB, not the 4 GB you chose. Free storage for the full amount.")
+        check("unknown free space cuts nothing", m.memoryCut(free: 0, largestMappingMB: 16896) == nil)
+
+        // disk menu
+        let ds = m.diskOptions
+        check("disk menu starts at 16 for the desktop? floor is the image's 3 GB", ds == [8, 16, 32, 64, 128, 256, 512])
+        var p = model()
+        p.choose(.plasma)
+        check("a desktop that installs later needs 16 GB at least", p.diskOptions == [16, 32, 64, 128, 256, 512] && p.effectiveDiskGB == 16)
+        var big2 = model([image("desktop", disk: 1, unpacked: 1), LinuxImage(id: "c", name: "c", version: "1", kind: "console",
+                         diskURL: URL(string: "https://e.test/a")!, diskBytes: 1, diskSHA256: "", unpackedBytes: 1, logicalBytes: 20 << 30,
+                         firmwareURL: URL(string: "https://e.test/b")!, firmwareBytes: 1, firmwareSHA256: "")])
+        big2.choose(.terminal)
+        check("the disk cannot be under the image's disk", big2.diskOptions == [32, 64, 128, 256, 512] && big2.diskFloorGB == 20)
+        big2.diskGB = 8
+        check("a smaller choice rises to the floor", big2.effectiveDiskGB == 20)
+        var r = model()
+        r.cpus = 2; r.memoryText = "2"; r.diskGB = 64; r.touch = false; r.screen = .quadHD
+        r.useRecommended()
+        check("Use Recommended Settings", r.cpus == 4 && r.memoryMB == 4096 && r.effectiveDiskGB == 16 && r.touch && r.screen == .device)
+        var cpuBound = NewMachineModel(defaultCPUs: 99)
+        check("cpu default is clamped", cpuBound.defaultCPUs == 6)
+        cpuBound.cpus = 1
+        check("cpu range", NewMachineModel.cpuRange == 1...6)
+    }
+
+    // MARK: Storage
+
+    static func storage() {
+        let m = model()
+        let live = desktop.spaceNeeded()
+        check("live file: the image's own figure", live == 352_426_547 + 1_506_312 + 893_421_344 + gib)
+        let queue = InstallQueue().spaceIfAdding(InstallImage.of(desktop), received: 0)
+        // the queue counts the decoded file and the disk together: 2 x unpacked + 1 GiB + download
+        check("queue figure for the desktop", queue == 352_426_547 + 1_506_312 + 2 * 893_421_344 + gib)
+        let fits = m.storage(needed: queue, free: 21_300_000_000, savedFile: false)
+        check("fits", fits.verdict == .fits && !fits.isShort)
+        check("text", fits.text(device: "iPhone") == "Needs 3.2 GB to install, 1.2 GB afterwards. This iPhone has 21.3 GB free.")
+        let saved = m.storage(needed: 2_900_000_000, free: 21_300_000_000, savedFile: true)
+        check("saved file text", saved.text(device: "iPhone") == "Needs 2.9 GB to install, using the saved system file. This iPhone has 21.3 GB free.")
+        let short = m.storage(needed: queue, free: 2 * gb, savedFile: false)
+        check("too little space", short.isShort && short.verdict == .short(by: queue - 2 * gb))
+        check("short text", short.text(device: "iPad") == "Needs 3.2 GB to install. This iPad has 2 GB free.")
+        check("Create is blocked", !m.canCreate(storage: short))
+        let exact = m.storage(needed: 5 * gb, free: 5 * gb, savedFile: false)
+        check("exactly enough fits", exact.verdict == .fits)
+        let unknown = m.storage(needed: queue, free: 0, savedFile: false)
+        check("an unknown free figure goes on", unknown.verdict == .unknown && !unknown.isShort)
+        check("unknown free: no free sentence", !unknown.text(device: "iPhone").contains("has"))
+        var drop = m
+        drop.keepDownload = false
+        check("afterwards without the download", drop.storage(needed: queue, free: 50 * gb, savedFile: false).afterwards == 893_421_344)
+    }
+
+    // MARK: Create
+
+    static func create() {
+        var m = model(names: ["Other"])
+        let ok = m.storage(needed: 3 * gb, free: 50 * gb, savedFile: false)
+        check("blocked until a password", m.createBlocker(storage: ok) == "Enter a password.")
+        m.password = "secret1"
+        check("blocked until it is confirmed", m.createBlocker(storage: ok) == AdditionsText.passwordMismatch)
+        m.confirm = "secret1"
+        check("ready", m.canCreate(storage: ok) && m.createBlocker(storage: ok) == nil)
+        m.memoryText = "x"
+        check("a bad memory blocks", !m.canCreate(storage: ok))
+        m.memoryText = "4"
+        m.userName = "root"
+        check("a reserved user blocks", !m.canCreate(storage: ok))
+        m.userName = "tux"
+        let missing = model([console])
+        check("a missing system blocks", missing.createBlocker(storage: ok) == "Choose a system.")
+
+        m.cpus = 3; m.screen = .fullHD; m.touch = false
+        m.folders = [SharedFolder(name: "Projects", bookmark: Data([1]))]
+        m.rename("  Work  ")
+        var machine = VirtualMachine(name: m.machineName, ramMB: m.memoryMB!, diskBytes: m.diskBytes())
+        m.configure(&machine, now: Date(timeIntervalSince1970: 1000))
+        check("name trimmed", m.machineName == "Work" && machine.name == "Work")
+        check("record gets the choices", machine.cpus == 3 && machine.touchInput == false && machine.screenWidth == 1920 && machine.screenHeight == 1080
+              && machine.folders?.count == 1 && machine.ramMB == 4096)
+        check("record gets the plan", machine.firstStart?.userName == "tux" && machine.firstStart?.hostName == "work" && machine.firstStart?.desktop == FirstStartPlan.Desktop.none)
+        var auto = model()
+        auto.password = "abcd"; auto.confirm = "abcd"
+        var plain = VirtualMachine(name: "A", ramMB: 1024, diskBytes: 1 << 30)
+        auto.configure(&plain)
+        check("screen follows the device: no size saved, no folders", plain.screenWidth == nil && plain.screenHeight == nil && plain.folders == nil)
+        let blob = (try? JSONEncoder().encode(machine)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        check("the password is nowhere in the record", !blob.contains("secret1") && !blob.contains("password"))
+        var plasma = model()
+        plasma.choose(.plasma)
+        check("Plasma plan has a desktop step", plasma.plan().steps.map(\.id) == ["user.setup", "hostname.set", "desktop.install"])
+        check("Terminal plan has no desktop step", { var t = model(); t.choose(.terminal); return t.plan().steps.map(\.id) == ["user.setup", "hostname.set"] }())
+    }
+
+    // MARK: FirstStartPlan
+
+    static func plan() throws {
+        let p = FirstStartPlan(userName: "tux", hostName: "debian", desktop: .xfce, created: Date(timeIntervalSince1970: 5))
+        let back = try JSONDecoder().decode(FirstStartPlan.self, from: JSONEncoder().encode(p))
+        check("the plan round trips", back == p && p.isOpen)
+        var done = p
+        for i in done.steps.indices { done.steps[i].status = .done }
+        check("a plan with every step done is closed", !done.isOpen)
+        let json = String(data: try JSONEncoder().encode(p), encoding: .utf8)!
+        check("no password key", !json.lowercased().contains("password"))
+        // each way a plan can be damaged still decodes
+        for text in ["{}", "[]", "5", "\"x\"", "{\"userName\":7,\"steps\":\"no\"}", "{\"desktop\":\"gnome\",\"steps\":[{\"id\":1},{\"id\":\"user.setup\",\"status\":\"done\",\"attempts\":1}]}"] {
+            let decoded = try? JSONDecoder().decode(FirstStartPlan.self, from: Data(text.utf8))
+            check("damaged plan \(text) decodes", decoded != nil)
+        }
+        let odd = try JSONDecoder().decode(FirstStartPlan.self, from: Data("{\"desktop\":\"gnome\",\"steps\":[{\"id\":1},{\"id\":\"user.setup\",\"status\":\"done\",\"attempts\":1}]}".utf8))
+        check("an unknown desktop is none, a bad step is left out", odd.desktop == FirstStartPlan.Desktop.none && odd.steps.count == 1 && odd.steps[0].status == .done && odd.userName == "tux")
+    }
+
+    // MARK: Old records
+
+    // The real record a phone has today (no firstStart key), and a record of an install in progress.
+    static let oldRecord = """
+    [{"id":"6E2B1C1D-3F4A-4B5C-8D9E-0A1B2C3D4E5F","name":"Work Debian","ramMB":6144,"diskBytes":17179869184,
+      "added":785000000.25,"lastUsed":785123456.5,"osName":"Debian 13","cpus":4,"guestUser":"tux","touchInput":true}]
+    """
+
+    static func oldRecords() throws {
+        let read = MachineList.read(Data(oldRecord.utf8))!
+        check("an old record loads", read.machines.count == 1 && read.unreadable.isEmpty)
+        check("with no plan", read.machines[0].firstStart == nil && read.machines[0].name == "Work Debian")
+        let again = MachineList.read(try JSONEncoder().encode(read.machines))!
+        check("and writes back the same", again.machines == read.machines)
+        let key = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(read.machines)) as? [[String: Any]])?[0]["firstStart"]
+        check("no firstStart key is written for a machine without a plan", key == nil)
+
+        // a record with a plan, and a record whose plan is wrong in type
+        var planned = read.machines[0]
+        planned.firstStart = FirstStartPlan(userName: "sam", hostName: "work", desktop: .plasma)
+        let listed = MachineList.read(try JSONEncoder().encode([planned]))!
+        check("a plan round trips on the record", listed.machines == [planned])
+        let bad = oldRecord.replacingOccurrences(of: "\"touchInput\":true", with: "\"touchInput\":true,\"firstStart\":42")
+        let damaged = MachineList.read(Data(bad.utf8))!
+        check("a plan of the wrong type still leaves the machine readable", damaged.machines.count == 1 && damaged.unreadable.isEmpty)
+
+        // format 2 machine.json: no field for the plan, and an export does not carry one
+        let file = """
+        {"format":2,"name":"Work","ramMB":4096,"guestUser":"tux","cpus":2,"touchInput":true}
+        """
+        guard case .success(let f) = MachineFile.read(Data(file.utf8)) else { check("format 2 reads", false); return }
+        let m = f.machine(diskBytes: 1 << 30, fallbackName: "x", fallbackRAMMB: 1024)
+        check("a format 2 file gives a machine with no plan", f.format == 2 && m.firstStart == nil && m.name == "Work")
+        check("an export has no plan and no password", !String(data: MachineFolder.infoData(planned), encoding: .utf8)!.contains("firstStart"))
+    }
+
+    // MARK: Sweep
+
+    static func sweep() {
+        let now = Date(timeIntervalSince1970: 10_000_000)
+        let a = UUID(), b = UUID(), c = UUID(), d = UUID(), e = UUID()
+        let day: TimeInterval = 24 * 3600
+        let items = [
+            FirstBootRules.Item(machine: a, created: now - 1 * day),          // a machine, new
+            FirstBootRules.Item(machine: b, created: now - 8 * day),          // a machine, too old
+            FirstBootRules.Item(machine: c, created: now - 1 * day),          // no machine
+            FirstBootRules.Item(machine: d, created: nil),                    // a machine, no date
+            FirstBootRules.Item(machine: e, created: now + 3 * day),          // a machine, date in the future
+        ]
+        let gone = Set(FirstBootRules.sweep(items, machines: [a, b, d, e], now: now))
+        check("the sweep deletes the old one, the orphan and the undated one", gone == [b, c, d])
+        check("exactly 7 days stays, a second more goes", FirstBootRules.sweep([FirstBootRules.Item(machine: a, created: now - 7 * day)], machines: [a], now: now).isEmpty
+              && FirstBootRules.sweep([FirstBootRules.Item(machine: a, created: now - 7 * day - 1)], machines: [a], now: now) == [a])
+        check("nothing to sweep", FirstBootRules.sweep([], machines: [a], now: now).isEmpty)
+        check("an empty machine list sweeps every item", Set(FirstBootRules.sweep(items, machines: [], now: now)) == [a, b, c, d, e])
+        check("the item name is the lower case id", FirstBootRules.account(a) == a.uuidString.lowercased() && FirstBootRules.machine(account: FirstBootRules.account(a)) == a
+              && FirstBootRules.machine(account: "nope") == nil)
+    }
+}
+
+extension InstallImage {
+    static func of(_ i: LinuxImage) -> InstallImage {
+        InstallImage(id: i.id, name: i.name, version: i.version, kind: i.kind, diskURL: i.diskURL, diskBytes: i.diskBytes, diskSHA256: i.diskSHA256,
+                     unpackedBytes: i.unpackedBytes, logicalBytes: i.logicalBytes, firmwareURL: i.firmwareURL, firmwareBytes: i.firmwareBytes,
+                     firmwareSHA256: i.firmwareSHA256, kernel: i.kernel, minBuild: i.minBuild, touch: i.touch, guestUser: i.guestUser)
+    }
+}

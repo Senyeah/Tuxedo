@@ -39,6 +39,7 @@ final class KeychainStore {
 
     /// A deleted machine's items go with it.
     static func removeAll(machine: UUID) {
+        FirstBootSecret.delete(machine)
         let status = SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: WalletScope.service(machine),
                                     kSecUseDataProtectionKeychain: true] as CFDictionary)
         if status != errSecSuccess && status != errSecItemNotFound { TuxLog.log("wallet", "remove all: \(status)") }

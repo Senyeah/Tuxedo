@@ -950,6 +950,14 @@ test-additions-policy: $(B)/test_additions_policy
 	$(B)/test_additions_policy
 .PHONY: test-additions-policy
 
+# New Machine assistant: the two pages' rules, the first-start plan on the machine record, the saved-password sweep rule.
+$(B)/test_new_machine: ios/Tuxedo/NewMachineModel.swift ios/Tuxedo/FirstStartPlan.swift ios/Tuxedo/FirstBootRules.swift ios/Tuxedo/MachineModel.swift ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/MemoryAmount.swift ios/Tuxedo/GuestMemoryRule.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift ios/Tuxedo/AdditionsWizardModel.swift ios/Tuxedo/FolderPolicy.swift tests/test_new_machine.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-new-machine: $(B)/test_new_machine
+	$(B)/test_new_machine
+.PHONY: test-new-machine
+
 test-linux-catalogue: $(B)/test_linux_catalogue
 	$(B)/test_linux_catalogue
 .PHONY: test-linux-catalogue

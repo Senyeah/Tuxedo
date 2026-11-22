@@ -102,6 +102,8 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var requireFaceID: RequireFaceID?
     /// The problem this machine shows on its row until it is fixed or dismissed. Missing: none.
     var issue: MachineIssue?
+    /// What the person chose in New Machine for the first start, with no password. Missing: a machine made before it, or added.
+    var firstStart: FirstStartPlan?
 
     var directory: URL { MachinePaths.directory(for: id) }
     var disk: URL { directory.appendingPathComponent("disk.img") }

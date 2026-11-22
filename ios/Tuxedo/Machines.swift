@@ -153,6 +153,7 @@ final class Machines: ObservableObject {
             return
         }
         cleanedUp = true
+        FirstBootSecret.sweep(machines: knownIDs.union(unreadableRecords.compactMap(\.id)))
         let result = scan()
         if !result.recovered.isEmpty {
             list(result.recovered)
@@ -476,6 +477,7 @@ final class Machines: ObservableObject {
         machine.additionsPromptDismissed = old.additionsPromptDismissed
         machine.install = old.install
         machine.issue = old.issue
+        machine.firstStart = old.firstStart
         if MachineName.problem(machine.name) != nil { machine.name = old.name }
         modify(machine.id) { $0 = machine }
         persist()

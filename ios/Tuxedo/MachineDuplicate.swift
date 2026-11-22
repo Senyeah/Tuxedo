@@ -42,6 +42,7 @@ enum MachineDuplicate {
         copy.additionsReport = nil
         copy.issue = nil
         copy.install = nil
+        copy.firstStart = nil // its Keychain item belongs to the source
         return copy
     }
 
