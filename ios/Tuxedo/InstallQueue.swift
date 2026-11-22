@@ -27,6 +27,8 @@ enum InstallEvent {
     case cancel(UUID, deleteFile: Bool)
     case forget(UUID)
     case network(InstallNetwork)
+    /// The person lets this install use mobile data (or takes it back).
+    case mobileData(UUID, Bool)
     case appActive(Bool)
     case storageShort(UUID, shortBy: Int64)
     case fail(UUID, InstallFailure)
@@ -151,7 +153,10 @@ struct InstallQueue {
 
     private(set) var entries: [UUID: Entry] = [:]
     private(set) var jobs: [String: Job] = [:]
+    /// `.needsWiFi` here means a metered path: an install in `mobileOK` may still go on over it.
     private(set) var network = InstallNetwork.ok
+    /// Installs that may use mobile data. Each leaves when its install ends; a new one is never in it.
+    private(set) var mobileOK: Set<UUID> = []
     private(set) var appActive = true
     private(set) var preparer: UUID?
     var maxDownloads = 1
@@ -175,6 +180,16 @@ struct InstallQueue {
     }
 
     func phase(_ id: UUID) -> InstallPhase? { entries[id]?.state.phase }
+
+    /// A metered path holds this image's download unless a machine that wants it may use mobile data.
+    func blocked(_ image: String) -> Bool {
+        network == .needsWiFi && !entries.values.contains { $0.state.image.key == image && wantsJob($0) && mobileOK.contains($0.id) }
+    }
+
+    /// Images whose next download part may use mobile data (the transfer asks for each part).
+    var mobileImages: Set<String> {
+        Set(entries.values.filter { wantsJob($0) && mobileOK.contains($0.id) }.map { $0.state.image.key })
+    }
 
     func wait(_ id: UUID) -> InstallWait? { entries[id]?.state.wait }
 
@@ -321,10 +336,11 @@ struct InstallQueue {
 
     /// Rebuilds from saved states; each stage starts again, a half-made folder goes first.
     static func restore(_ saved: [(id: UUID, state: InstallState)], downloadOnly: Set<UUID> = [], facts: RestoreFacts, network: InstallNetwork = .ok,
-                        appActive: Bool = true) -> (queue: InstallQueue, commands: [InstallCommand]) {
+                        appActive: Bool = true, mobileData: Set<UUID> = []) -> (queue: InstallQueue, commands: [InstallCommand]) {
         var q = InstallQueue()
         q.network = network
         q.appActive = appActive
+        q.mobileOK = mobileData
         var cmds: [InstallCommand] = []
         for (id, saved) in saved where saved.phase != .done {
             var state = saved
@@ -357,7 +373,7 @@ struct InstallQueue {
         }
         for image in q.jobs.keys.sorted() where facts.liveTransfers.contains(image) && q.jobs[image]!.phase == .idle {
             let wanted = q.entries.values.contains { $0.state.image.key == image && q.wantsJob($0) }
-            if wanted && network == .ok {
+            if wanted && network != .offline && !q.blocked(image) {
                 q.jobs[image]!.phase = .downloading
                 cmds.append(.reattachTransfer(image: image))
             } else {
@@ -446,6 +462,11 @@ struct InstallQueue {
 
         case .network(let n):
             network = n
+
+        case .mobileData(let id, let on):
+            let e = try entry(id)
+            guard e.state.phase != .done, e.state.phase != .cancelled else { throw wrong("mobileData", e) }
+            if on { mobileOK.insert(id) } else { mobileOK.remove(id) }
 
         case .appActive(let a):
             appActive = a
@@ -634,12 +655,15 @@ struct InstallQueue {
 
     /// The one pass: stops, starts, wait reasons, who prepares.
     private mutating func reschedule(_ cmds: inout [InstallCommand]) {
+        // 0. an install that ended takes its mobile data permission with it
+        mobileOK = mobileOK.filter { id in entries[id].map { $0.state.phase != .done && $0.state.phase != .cancelled } ?? false }
+
         // 1. stop what nobody wants or the network does not allow; drop jobs nobody holds
         for image in jobs.keys.sorted() {
             guard var job = jobs[image] else { continue }
             let wanted = entries.values.contains { $0.state.image.key == image && wantsJob($0) }
             if job.phase == .downloading || job.phase == .checking || job.phase == .needsApp,
-               !wanted || (job.phase == .downloading && network == .needsWiFi) {
+               !wanted || (job.phase == .downloading && blocked(image)) {
                 job.phase = .stopping
                 jobs[image] = job
                 cmds.append(.stopTransfer(image: image))
@@ -660,9 +684,9 @@ struct InstallQueue {
 
         // 2. start jobs, earliest machine first, up to the limit
         var running = jobs.values.filter { [.downloading, .checking, .needsApp, .stopping].contains($0.phase) }.count
-        if network != .needsWiFi { // offline still starts: the transfer waits for the network by itself
+        do { // offline still starts: the transfer waits for the network by itself
             let starts = jobs.keys.filter { image in
-                jobs[image]!.phase == .idle && entries.values.contains { $0.state.image.key == image && wantsJob($0) }
+                jobs[image]!.phase == .idle && !blocked(image) && entries.values.contains { $0.state.image.key == image && wantsJob($0) }
             }.sorted { firstOrder($0) < firstOrder($1) }
             for image in starts where running < maxDownloads {
                 jobs[image]!.phase = .downloading
@@ -688,7 +712,7 @@ struct InstallQueue {
             case .needsApp: set(e.id, .waiting, wait: .openApp)
             case .ready: break
             case .idle, .stopping:
-                if network == .needsWiFi {
+                if blocked(e.state.image.key) {
                     set(e.id, .waiting, wait: .wifi)
                 } else if let other = owner(otherThan: e.state.image.key) {
                     set(e.id, .waiting, wait: .otherMachine(other))

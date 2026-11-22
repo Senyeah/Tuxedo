@@ -166,7 +166,7 @@ struct SettingsResetTests {
         let kept: Set<SettingsGroup> = [.speed, .allowingLinux, .permissionState, .machineDefaults, .downloads, .hidden]
         for k in SettingsReset.keys where kept.contains(k.group) { check(k.reset == .neither, "\(k.key) is never reset") }
         for k in ["tux.jit.checked", "tux.jitPairingSource", "tux.jitMethod", "tux.jit.autoEnable", "tux.keepDebuggerAttached", "tux.jit.trollStoreAuto",
-                  "tux.cpus", "tux.perf.codeCacheMB", "tux.install.wifiOnly", "tux.linux.catalogueURL", "link.transport", "link.aware.stopListener"] {
+                  "tux.cpus", "tux.perf.codeCacheMB", "tux.install.mobileData", "tux.linux.catalogueURL", "link.transport", "link.aware.stopListener"] {
             check(!SettingsReset.settingKeys.contains(k) && !SettingsReset.warningKeys.contains(k), "\(k) survives both resets")
         }
         check(SettingsReset.keys.filter { $0.reset != .neither }.allSatisfy { [.look, .runningMachine, .mouse, .trackpad, .keyboard, .hints].contains($0.group) }, "only Look, Mouse, Trackpad, Keyboard and hints are reset")

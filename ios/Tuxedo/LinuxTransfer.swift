@@ -29,7 +29,7 @@ final class LinuxTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
     private let retryDelay: @Sendable (Int) -> Double
     private let appInFront: @Sendable () -> Bool
     private let isOffline: @Sendable () -> Bool
-    private let cellular: @Sendable () -> Bool
+    private let cellular: @Sendable (String) -> Bool
     /// The delegate queue; tests use it to order events.
     let queue = OperationQueue()
     private var session: URLSession!
@@ -73,7 +73,7 @@ final class LinuxTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
     init(folder: URL, configuration: URLSessionConfiguration, segment: Int64 = LinuxTransfer.partSize, maxRetries: Int = 6,
          retryDelay: @escaping @Sendable (Int) -> Double = { min(pow(2, Double($0)), 30) },
          appInFront: @escaping @Sendable () -> Bool = { true }, isOffline: @escaping @Sendable () -> Bool = { false },
-         cellular: @escaping @Sendable () -> Bool = { true },
+         cellular: @escaping @Sendable (String) -> Bool = { _ in true },
          events: @escaping @Sendable (String, Event) -> Void) {
         self.folder = folder
         self.segment = segment
@@ -91,12 +91,12 @@ final class LinuxTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
     }
 
     /// The same identifier at every launch is how the system finds its tasks.
-    static func backgroundConfiguration(wifiOnly: Bool) -> URLSessionConfiguration {
+    static func backgroundConfiguration() -> URLSessionConfiguration {
         let cfg = URLSessionConfiguration.background(withIdentifier: (Bundle.main.bundleIdentifier ?? "tuxedo") + ".linux-download")
         cfg.sessionSendsLaunchEvents = true
         cfg.isDiscretionary = false
         cfg.waitsForConnectivity = true
-        cfg.allowsCellularAccess = true // each request carries the Wi-Fi only rule (LinuxTransfer.cellular)
+        cfg.allowsCellularAccess = true // each request carries the rule (`cellular`)
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
         return cfg
@@ -292,7 +292,7 @@ final class LinuxTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
                 urlRequest.setValue(known, forHTTPHeaderField: "If-Range")
             }
             urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
-            urlRequest.allowsCellularAccess = cellular() // read for each part, so the Installing switch acts at once
+            urlRequest.allowsCellularAccess = cellular(job.image.key) // asked for each part
             let task = session.downloadTask(with: urlRequest)
             task.taskDescription = (try? JSONEncoder().encode(Tag(i: job.image.key, p: step.part.lastPathComponent, s: request.start, e: request.end, t: step.bytes)))
                 .flatMap { String(data: $0, encoding: .utf8) }

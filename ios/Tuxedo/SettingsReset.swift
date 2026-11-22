@@ -66,7 +66,7 @@ enum SettingsReset {
         .init("tux.jitPairingSource", .permissionState, .neither, "none (a record)"),
         .init("tux.jit.checked", .permissionState, .neither, "none (a record)"),
         .init("tux.cpus", .machineDefaults, .neither, "none (default for a machine with no saved count)"),
-        .init("tux.install.wifiOnly", .downloads, .neither, "New Machine, Download Over"),
+        .init("tux.install.mobileData", .downloads, .neither, "none (a record: the installs that may use mobile data, each cleared when its install ends)"),
         .init("tux.linux.catalogueURL", .hidden, .neither, "none (hidden override; the test launcher sets it)"),
         .init("link.transport", .hidden, .neither, "none (test key)"),
         .init("link.aware.stopListener", .hidden, .neither, "none (test key)"),

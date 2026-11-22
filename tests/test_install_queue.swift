@@ -57,7 +57,7 @@ struct InstallQueueTests {
 
     static func main() {
         happyPath(); sharedImage(); differentImages(); cancelStages(); cancelOneOfTwo(); relaunch()
-        pauseResume(); failures_(); wrongOrder(); network(); progress(); space(); limits(); codable(); reviewFixes(); fuzz()
+        pauseResume(); failures_(); wrongOrder(); network(); mobileData(); progress(); space(); limits(); codable(); reviewFixes(); fuzz()
         print("install queue: \(checks) checks, \(failures) failed")
         if failures > 0 { exit(1) }
     }
@@ -597,6 +597,54 @@ struct InstallQueueTests {
     // MARK: numbers
 
     static func close(_ x: Double, _ y: Double) -> Bool { abs(x - y) < 1e-9 }
+
+    // MARK: mobile data for one install
+
+    static func mobileData() {
+        var s = Sim()
+        _ = s.add(a, x)
+        check(s.q.mobileOK.isEmpty && s.q.mobileImages.isEmpty, "a new install is Wi-Fi only")
+        s.go(.network(.needsWiFi))
+        s.go(.transferStopped(image: "x@1"))
+        check(s.wait(a) == .wifi && s.q.blocked("x@1"), "a metered path holds it")
+        check(s.go(.mobileData(a, true)) == [.startTransfer(image: "x@1")] && s.phase(a) == .downloading && !s.q.blocked("x@1"), "allowed: it starts over the metered path")
+        check(s.q.mobileOK == [a] && s.q.mobileImages == ["x@1"], "the rule the transfer asks")
+        s.go(.transferProgress(image: "x@1", received: 10))
+        check(s.go(.mobileData(a, false)) == [.stopTransfer(image: "x@1")] && s.wait(a) == .wifi, "taken back mid-download: it stops at once")
+        s.go(.transferStopped(image: "x@1"))
+        check(s.go(.mobileData(a, true)) == [.startTransfer(image: "x@1")] && s.q.job(for: a)?.received == 10, "allowed again: it goes on from the saved byte")
+
+        var t = Sim()
+        _ = t.add(a, x)
+        _ = t.add(b, x)
+        t.go(.network(.needsWiFi))
+        t.go(.mobileData(b, true))
+        check(!t.q.blocked("x@1"), "one machine's permission lets the shared download run")
+        _ = t.add(c, y)
+        check(t.q.blocked("y@1") && !t.q.mobileImages.contains("y@1"), "the permission is for that install, not for every download")
+
+        var u = Sim()
+        _ = u.add(a, x)
+        u.go(.network(.needsWiFi)); u.go(.mobileData(a, true))
+        u.go(.cancel(a, deleteFile: false))
+        check(!u.q.mobileOK.contains(a), "cancelled: the permission goes")
+        var v = Sim()
+        _ = v.add(a, x)
+        v.go(.mobileData(a, true))
+        _ = v.ready("x@1")
+        v.go(.prepareDone(a))
+        v.go(.finishDone(a))
+        check(v.phase(a) == .done && v.q.mobileOK.isEmpty, "ready: the permission goes")
+        check(Sim().refuses(.mobileData(UUID(), true)) != nil, "an unknown install is refused")
+        check(v.refuses(.mobileData(a, true)) != nil, "an ended install cannot be given it")
+
+        var facts = InstallQueue.RestoreFacts()
+        facts.received["x@1"] = 5
+        let r = InstallQueue.restore([(id: a, state: saved(.downloading, image: x)), (id: b, state: saved(.downloading, image: y))], facts: facts,
+                                     network: .needsWiFi, mobileData: [a, c])
+        check(r.queue.mobileOK == [a], "restore: a saved id with no install is dropped")
+        check(r.queue.row(a) != .waitingWiFi && r.queue.row(b) == .waitingWiFi, "restore: the allowed install goes on, the other waits")
+    }
 
     static func progress() {
         var s = Sim()
