@@ -411,6 +411,11 @@ test-linux-sound: $(B)/tuxvm
 	uv run tools/linux/sound-check.py $(SOUND_ARGS)
 .PHONY: test-linux-sound
 
+# The guest's separate sound outputs: names, plug and unplug, a tone to each reaches its own device, the default sink both ways. Needs the desktop image (PipeWire).
+test-linux-sound-devices: $(B)/tuxvm
+	uv run tools/linux/sound-devices-check.py $(SOUND_DEVICES_ARGS)
+.PHONY: test-linux-sound-devices
+
 # E15: hv_vm_pause hides a frozen tuxvm from the guest (30 s and 120 s at 4 CPUs): no RCU stall, no clock jump, near zero host CPU while paused.
 test-linux-suspend: $(B)/tuxvm
 	uv run tools/linux/suspend-check.py $(SUSPEND_ARGS)
