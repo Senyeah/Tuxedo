@@ -145,7 +145,7 @@ private struct FakeSheetAnchor: View {
     }
 }
 
-private struct FixtureSheet: View {
+struct FixtureSheet: View {
     let key: String
 
     var body: some View {
@@ -329,4 +329,19 @@ final class FakeRun: ObservableObject {
         guest.boot()
     }
 }
+#Preview("Starting Linux") { FixtureSheet(key: "starting") }
+#Preview("Linux has not answered") { FixtureSheet(key: "starting-stuck") }
+#Preview("Account step") { FixtureSheet(key: "account") }
+#Preview("Waiting for the internet") { FixtureSheet(key: "network") }
+#Preview("Installing with a percent") { FixtureSheet(key: "install-pct") }
+#Preview("Slow step") { FixtureSheet(key: "slow-step") }
+#Preview("Ready") { FixtureSheet(key: "ready") }
+#Preview("Failed: program") { FixtureSheet(key: "fail-apt") }
+#Preview("Failed: account refused") { FixtureSheet(key: "fail-account") }
+#Preview("Password gone") { FixtureSheet(key: "fail-pw") }
+#Preview("Tools did not start") { FixtureSheet(key: "fail-tools") }
+#Preview("Linux did not answer") { FixtureSheet(key: "fail-noanswer") }
+#Preview("From the list") { FixtureSheet(key: "saved-fail") }
+#Preview("Restart offer") { FixtureSheet(key: "restart") }
+#Preview("Change account details") { FixtureSheet(key: "change") }
 #endif
