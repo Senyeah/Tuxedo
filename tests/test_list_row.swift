@@ -43,8 +43,46 @@ struct ListRowTests {
         idleStates()
         precedence()
         controls()
+        firstStart()
         if failures > 0 { exit(1) }
         print("list row: ok")
+    }
+
+    // The first-start ledger shows on the list when the saved issue is not there.
+    static func firstStart() {
+        func plan(_ failed: Bool, accountDone: Bool = true) -> FirstStartPlan {
+            var p = FirstStartPlan(userName: "tux", hostName: "h")
+            if accountDone { p.steps[0].status = .done }
+            if failed { p.steps[1].status = .failed; p.steps[1].code = "apt" }
+            return p
+        }
+        var m = machine
+        m.firstStart = plan(true)
+        check("a failed step with no issue: Setup needs attention", row(m) == .setupNeedsAttention)
+        check("a failed step: the control is Show", row(m).control == .show)
+        m.issue = MachineIssue(.setupStopped)
+        check("a saved issue wins over the ledger", row(m) == .setupStopped)
+        var dismissed = MachineIssue(.setupStopped)
+        dismissed.dismissed = true
+        m.issue = dismissed
+        check("a dismissed issue keeps the ledger quiet", row(m) == .off(lastUsed: machine.lastUsed))
+        m.issue = nil
+        m.firstStart = plan(false)
+        check("an open plan with nothing failed is off", row(m) == .off(lastUsed: machine.lastUsed))
+        var gone = RowFiles(diskPresent: true)
+        gone.setupPasswordMissing = true
+        m.firstStart = plan(false, accountDone: false)
+        check("an open account with its password gone: needs a password", row(m, files: gone) == .setupNeedsPassword)
+        check("that row's control changes the account", row(m, files: gone).control == .fix(.changeAccountDetails))
+        check("the password flag alone does nothing without a plan", row(files: gone) == .off(lastUsed: machine.lastUsed))
+        var closed = plan(true)
+        for i in closed.steps.indices { closed.steps[i].status = .done }
+        m.firstStart = closed
+        check("a closed plan shows nothing", row(m, files: gone) == .off(lastUsed: machine.lastUsed))
+        m.firstStart = plan(true)
+        check("a running session wins over the ledger", row(m, core: running) == .running)
+        m.install = InstallState(image: image)
+        check("an install wins over the ledger", row(m, install: .openApp) == .openApp)
     }
 
     static func sessionStates() {

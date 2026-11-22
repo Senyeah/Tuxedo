@@ -328,11 +328,12 @@ struct SessionView: View {
             if $0 == 2 { zoomFollowing?.cancel() }
             if $0 == 0 { map = nil; showRevealHint = false } // a restart through the card
         }
+        .modifier(FirstStartHost(owner: owner))
         .modifier(ExternalDisplayModifier(presentation: MachinePresentation(display: display, aspect: layoutAspect)))
     }
 
     /// When there is something of the app's to point at, iPadOS gets its own pointer back.
-    private var pointerNeeded: Bool { state == 2 || showDetails || wizard != nil || confirmStop || error != nil || shutdownAsked }
+    private var pointerNeeded: Bool { state == 2 || showDetails || wizard != nil || owner.firstStart.runner != nil || confirmStop || error != nil || shutdownAsked }
 
     // MARK: Layout
 

@@ -56,9 +56,9 @@ final class FirstStartSession: ObservableObject {
 
     private let secrets: FirstStartSecrets
     private let now: () -> TimeInterval
-    private let ledger: (UUID, FirstStartPlan?) -> Void
-    private let issues: (UUID, MachineIssue.Reason?) -> Void
-    private let dismissPrompt: (UUID) -> Void
+    private let ledger: @MainActor (UUID, FirstStartPlan?) -> Void
+    private let issues: @MainActor (UUID, MachineIssue.Reason?) -> Void
+    private let dismissPrompt: @MainActor (UUID) -> Void
     private var guest: FirstStartGuest?
     private var machine: UUID?
     private var context: LAContext?
@@ -73,9 +73,9 @@ final class FirstStartSession: ObservableObject {
     var awakeEnded: (() -> Void)?
 
     init(secrets: FirstStartSecrets = KeychainSecrets(), now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         ledger: @escaping (UUID, FirstStartPlan?) -> Void = { Machines.shared.updateFirstStart(of: $0, $1) },
-         issues: @escaping (UUID, MachineIssue.Reason?) -> Void = FirstStartSession.setIssue,
-         dismissPrompt: @escaping (UUID) -> Void = { id in Machines.shared.updateAdditions(of: id) { $0.additionsPromptDismissed = true } }) {
+         ledger: @escaping @MainActor (UUID, FirstStartPlan?) -> Void = { Machines.shared.updateFirstStart(of: $0, $1) },
+         issues: @escaping @MainActor (UUID, MachineIssue.Reason?) -> Void = FirstStartSession.setIssue,
+         dismissPrompt: @escaping @MainActor (UUID) -> Void = { id in Machines.shared.updateAdditions(of: id) { $0.additionsPromptDismissed = true } }) {
         self.secrets = secrets
         self.now = now
         self.ledger = ledger
@@ -313,5 +313,14 @@ final class FirstStartSession: ObservableObject {
         Machines.shared.updateFirstStart(of: id, plan)
         setIssue(id, nil)
         return true
+    }
+}
+
+/// Face ID before a sheet that writes a password.
+enum FirstStartAuth {
+    static func unlock(_ machine: String) async -> Bool {
+        if SessionGate.Check.for(environment: ProcessInfo.processInfo.environment) == .skippedForTest { return true }
+        if case .passed = await SessionAuth.check(machine, reason: FirstStartText.unlockReason(machine)) { return true }
+        return false
     }
 }

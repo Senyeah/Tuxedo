@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import SwiftUI
+
+/// One row of a setup checklist: a state symbol, the title, and a second line.
+struct FirstStartRowView: View {
+    let row: FirstStartRunner.Row
+
+    private var stateWord: String {
+        switch row.state {
+        case .pending: return "Waiting"
+        case .running: return "Running"
+        case .done: return "Done"
+        case .failed: return "Failed"
+        case .attention: return "Needs attention"
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            marker.frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title).font(.body)
+                if let line = row.line { Text(line).font(.footnote).foregroundStyle(.secondary) }
+                if let reason = row.reason { Text(reason).font(.footnote).foregroundStyle(.primary) }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(stateWord)
+    }
+
+    @ViewBuilder private var marker: some View {
+        switch row.state {
+        case .pending: Image(systemName: "circle").foregroundStyle(.tertiary)
+        case .running: ProgressView().controlSize(.small)
+        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed, .attention: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+    }
+}
+
+/// The checklist of first-start setup (design 3.9): rows, one counter, the time line, Stop Setup.
+struct FirstStartChecklist: View {
+    let runner: FirstStartRunner
+    var stop: () -> Void = {}
+    var showConsole: () -> Void = {}
+    var forceStop: () -> Void = {}
+    @State private var confirmStop = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(runner.rows) { FirstStartRowView(row: $0) }
+                } header: {
+                    Text(runner.finishing?.title ?? runner.counter).font(.headline).foregroundStyle(.primary).textCase(nil)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let time = runner.timeLine { Text(time) }
+                        if runner.isActive { Text(FirstStartText.keepOpen) }
+                    }
+                }
+                if runner.stall == .linuxSlow || runner.stall == .linuxNoAnswer {
+                    Section {
+                        if runner.stall == .linuxNoAnswer { Text(FirstStartText.linuxNoTools).foregroundStyle(.secondary) }
+                        Button(FirstStartText.showConsole, action: showConsole)
+                        if runner.stall == .linuxNoAnswer { Button(FirstStartText.forceStop, role: .destructive, action: forceStop) }
+                    }
+                }
+                if runner.isActive {
+                    Section {
+                        Button(FirstStartText.stopConfirm, role: .destructive) { confirmStop = true }
+                    }
+                }
+            }
+            .navigationTitle(runner.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .alert(FirstStartText.stopTitle, isPresented: $confirmStop) {
+                Button(FirstStartText.stopConfirm, role: .destructive, action: stop)
+                Button(FirstStartText.keepGoing, role: .cancel) {}
+            } message: { Text(FirstStartText.stopMessage) }
+        }
+    }
+}
+
+/// "Restart “name” to use KDE Plasma?" (3.9c).
+struct FirstStartRestartSheet: View {
+    let finishing: FirstStartRunner.Finishing
+    var restart: () -> Void = {}
+    var later: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(finishing.title).font(.title3.bold())
+            if let body = finishing.body { Text(body).foregroundStyle(.secondary) }
+            Spacer(minLength: 0)
+            VStack(spacing: 8) {
+                Button(action: restart) { Text(finishing.primary ?? "").frame(maxWidth: .infinity) }
+                    .tuxProminent().controlSize(.large)
+                Button(action: later) { Text(finishing.secondary ?? "").frame(maxWidth: .infinity) }
+                    .controlSize(.large)
+            }
+        }
+        .padding(24)
+    }
+}
+
+struct AccountEdit: Identifiable, Equatable {
+    let id = UUID()
+    var name: String
+    var refused: Set<String>
+}
+
+/// The sheet of first-start setup over the session screen. One sheet; its content follows the runner.
+struct FirstStartHost: ViewModifier {
+    @ObservedObject var owner: SessionOwner
+    @ObservedObject var session: FirstStartSession
+    @State private var askAccount: AccountEdit?
+
+    init(owner: SessionOwner) {
+        self.owner = owner
+        session = owner.firstStart
+    }
+
+    private enum Panel: Equatable { case checklist, failure, restart }
+
+    private var panel: Panel? {
+        guard let phase = session.runner?.phase else { return nil }
+        switch phase {
+        case .attention: return .failure
+        case .finished(.restart): return .restart
+        case .stopped, .closed: return nil
+        default: return .checklist
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding(get: { panel != nil }, set: { _ in })) { sheet }
+    }
+
+    @ViewBuilder private var sheet: some View {
+        if let runner = session.runner {
+            Group {
+                switch panel {
+                case .failure:
+                    if let data = runner.sheet {
+                        SetupNotFinishedSheet(sheet: data, details: runner.detailLines, tryAgain: { session.tryAgain() },
+                                              changeAccount: { Task { if await FirstStartAuth.unlock(runner.machineName) { askAccount = AccountEdit(name: runner.plan.userName, refused: refused(runner)) } } },
+                                              skip: { session.skipSteps() })
+                            .sheet(item: $askAccount) { edit in
+                                ChangeAccountDetailsSheet(machineName: runner.machineName, userName: edit.name, blocked: edit.refused) { name, password in
+                                    session.saveAccount(userName: name, password: password)
+                                }
+                            }
+                    }
+                case .restart:
+                    if let f = runner.finishing { FirstStartRestartSheet(finishing: f, restart: { session.restartNow() }, later: { session.later() }) }
+                default:
+                    FirstStartChecklist(runner: runner, stop: { session.stopSetup() }, showConsole: { owner.consoleChoice = .console },
+                                        forceStop: { owner.forceStop() })
+                }
+            }
+            .presentationDetents(panel == .restart ? [.height(300)] : [.medium, .large])
+            .presentationBackgroundInteraction(.disabled)
+            .interactiveDismissDisabled()
+        }
+    }
+
+    /// The name the guest refused is blocked for this edit.
+    private func refused(_ runner: FirstStartRunner) -> Set<String> {
+        runner.plan.steps.contains { $0.id == FirstStartPlan.accountStep && $0.code == "account_refused" } ? [runner.plan.userName] : []
+    }
+}

@@ -58,6 +58,8 @@ enum ListRowState: Equatable {
 /// What is on disk for a row.
 struct RowFiles: Equatable {
     var diskPresent = true
+    /// The plan still needs the account, and its saved password is gone.
+    var setupPasswordMissing = false
 }
 
 enum ListRow {
@@ -69,7 +71,7 @@ enum ListRow {
     ///  3. a job (export, duplicate) holds the disk
     ///  4. the disk is missing
     ///  5. a start waits for the running machine to shut down
-    ///  6. a saved issue that is not dismissed
+    ///  6. a saved issue that is not dismissed, else a failed first-start step, else a lost first-start password
     ///  7. the install is finished and not yet forgotten (`ready`)
     ///  8. off
     static func state(machine: VirtualMachine, core: SessionMachine, gateCovered: Bool, now: TimeInterval,
@@ -85,6 +87,10 @@ enum ListRow {
         if !files.diskPresent { return .diskMissing }
         if startQueued { return .waitingToStart }
         if let issue = machine.issue, issue.showing { return issueState(issue.reason) }
+        if machine.issue == nil, let plan = machine.firstStart, plan.isOpen { // the ledger shows what the saved issue lost
+            if plan.steps.contains(where: { $0.status == .failed }) { return .setupNeedsAttention }
+            if files.setupPasswordMissing { return .setupNeedsPassword }
+        }
         if install == .ready { return .readyToStart }
         return .off(lastUsed: machine.lastUsed)
     }
