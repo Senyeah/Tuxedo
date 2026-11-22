@@ -25,6 +25,15 @@
 #define HV_VSND_RATE_44100 6
 #define HV_VSND_RATE_48000 7
 
+/* The guest's output devices: one virtio-snd card each, so Linux and PipeWire list them as separate sinks. The first
+   is always there; the others are hidden until the host plugs them (hv_virtio_snd_set_present). */
+enum { HV_SND_IPHONE, HV_SND_IPAD, HV_SND_IPHONE_DISPLAY, HV_SND_IPAD_DISPLAY, HV_SND_DEVICES };
+/* PCI slots of the plug-in cards, fixed so the guest can name them (the iPhone card keeps the slot it always had). */
+#define HV_SND_SLOT_FIRST 24
+const char *hv_snd_dev_id(int dev);    /* "iphone", "ipad", "iphone-display", "ipad-display"; NULL out of range */
+const char *hv_snd_dev_title(int dev); /* what the guest's sound settings show */
+int hv_snd_dev_by_id(const char *id);  /* -1 if unknown */
+
 typedef struct HvVirtioSndBackend {
     /* Called on the CPU thread. Return 0 if the host can play this. */
     int (*start)(void *opaque, unsigned channels, unsigned format, unsigned rate_hz);
@@ -35,6 +44,9 @@ typedef struct HvVirtioSndBackend {
 typedef struct HvVirtioSnd {
     HvVirtio vio;
     HvVirtioSndBackend backend;
+    int dev;                      /* HV_SND_* */
+    _Atomic int present_want;     /* what hv_virtio_snd_set_present asked; the CPU thread applies it in poll */
+    int present;
     /* the output stream's parameters (set by PCM_SET_PARAMS) */
     unsigned channels, format, rate, frame_bytes, rate_hz;
     uint32_t buffer_bytes, period_bytes;
@@ -60,6 +72,14 @@ typedef struct HvVirtioSnd {
 #define HV_VSND_CONTROLS 1 /* the control elements (VIRTIO_SND_F_CTLS); Linux only: the Mac's device stays as it was */
 
 HvVirtioSnd *hv_virtio_snd_create(HvMachine *m, HvPcie *bus, int flags);
+/* Device dev (HV_SND_*) at a fixed PCI slot (HV_SND_SLOT_FIRST + dev - 1 for the plug-in cards), shown or hidden. */
+HvVirtioSnd *hv_virtio_snd_create_dev(HvMachine *m, HvPcie *bus, int flags, int dev, int present);
+/* Any thread: plug or unplug the card. The guest sees it a moment later, from the CPU thread's next tick, and finds a
+   plugged one with a PCI rescan (tux-sound does that). An unplug of a card that plays stops its stream first. */
+void hv_virtio_snd_set_present(HvVirtioSnd *d, int on);
+int hv_virtio_snd_present(const HvVirtioSnd *d); /* what the guest sees now */
+/* Make the wish real now: the CPU thread's tick does it; call this only before the guest runs. */
+void hv_virtio_snd_apply_present(HvVirtioSnd *d);
 /* Under the device lock: the host's volume, 0-100. The guest is told with a CTL_NOTIFY event. */
 void hv_virtio_snd_set_volume(HvVirtioSnd *d, int percent);
 /* CPU thread, each tick: return played buffers to the guest. */

@@ -29,7 +29,7 @@ DEV = $(B)/vgpu_metal.o $(B)/gicv3.o $(B)/timer.o $(B)/pl011.o $(B)/pl031.o $(B)
       $(B)/virtio.o $(B)/virtio_blk.o $(B)/virtio_net.o $(B)/virtio_rng.o $(B)/virtio_input.o $(B)/virtio_gpu.o $(B)/virtio_snd.o $(B)/virtio_balloon.o $(B)/virtio_hvcodec.o $(B)/xhci.o $(B)/pl061.o $(B)/fdt.o $(B)/guest_ram.o $(B)/virt.o $(B)/virt_fdt.o $(B)/ocores_i2c.o $(B)/devstatus.o \
       $(B)/virtio_fs.o $(B)/fs_server.o $(B)/safe_path.o $(GFX_OBJ)
 ENGINE = $(CORE) $(HOST)
-VM = $(B)/vm.o $(B)/linux_boot.o $(B)/status.o $(B)/additions.o
+VM = $(B)/vm.o $(B)/linux_boot.o $(B)/status.o $(B)/sound.o $(B)/additions.o
 # hvcodec, the guest's video codecs (host/vcodec.m, tuxvm --vcodec), on VideoToolbox.
 VT_FRAMEWORKS = -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation -framework IOSurface
 VT_OBJ = $(B)/vt_decode.o $(B)/vt_caps.o
@@ -115,7 +115,7 @@ $(B)/test_machine_rebuild: tests/test_machine_rebuild.c $(ENGINE)
 $(B)/test_fdt: tests/test_fdt.c $(B)/fdt.o
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(B)/test_status: tests/test_status.c $(B)/status.o $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o
+$(B)/test_status: tests/test_status.c $(B)/status.o $(B)/sound.o $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o
 	$(CC) $(CFLAGS) $^ -o $@
 
 # The app's temperature probe: its choices on made-up reports, and one live run on this Mac.
@@ -153,11 +153,11 @@ $(B)/test_virt: tests/test_virt.c $(ENGINE) $(DEV) $(VM) $(B)/audio_mac.o $(NET_
 	$(CC) $(CFLAGS) $^ $(SLIRP_LIBS) $(METAL_LIBS) -framework AudioToolbox -o $@
 
 # PUT /.tux/keyboard: what tux-keyboard in a Linux desktop asks of the device.
-$(B)/test_share_keyboard: tests/test_share_keyboard.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o
+$(B)/test_share_keyboard: tests/test_share_keyboard.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
 	$(CC) $(CFLAGS) $^ -o $@
 
 # The folder's paths: no link or ".." leaves it (host/safe_path.c), through the server and directly.
-$(B)/test_share_paths: tests/test_share_paths.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o
+$(B)/test_share_paths: tests/test_share_paths.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
 	$(CC) $(CFLAGS) $^ -o $@
 
 # The Files folder server through FUSE requests: confinement, modes, case and Unicode, folders that move or go.
@@ -168,14 +168,14 @@ $(B)/test_fs_server: tests/test_fs_server.c $(B)/fs_server.o $(B)/safe_path.o
 $(B)/test_virtio_fs: tests/test_virtio_fs.c $(B)/virtio_fs.o $(B)/virtio.o $(B)/pcie.o $(B)/gicv3.o $(B)/timer.o $(B)/fs_server.o $(B)/safe_path.o $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(B)/test_secrets: tests/test_secrets.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o
+$(B)/test_secrets: tests/test_secrets.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
 	$(CC) $(CFLAGS) $^ -o $@
 
 # Tuxedo Additions, engine side: the JSON check, the event ring, the job wipe, the reserved folder entry and its Read-only
 # media through FUSE; the agent's link (GET and POST /.tux/additions); the virtio-fs device with no folders (fs_always).
 $(B)/test_additions: tests/test_additions.c $(B)/additions.o $(B)/fs_server.o $(B)/safe_path.o
 	$(CC) $(CFLAGS) $^ -o $@
-$(B)/test_additions_share: tests/test_additions_share.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o
+$(B)/test_additions_share: tests/test_additions_share.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
 	$(CC) $(CFLAGS) $^ -o $@
 $(B)/test_additions_vm: tests/test_additions_vm.c $(ENGINE) $(DEV) $(VM) $(B)/audio_mac.o $(NET_OBJ) $(B)/dns_proxy.o
 	$(CC) $(CFLAGS) $^ $(SLIRP_LIBS) $(METAL_LIBS) -framework AudioToolbox -o $@
@@ -482,7 +482,7 @@ IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/dep
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp $(if $(GFX),-DHV_GFX=1)
 IB = build/ios
 IOS_GFX_DIR ?= $(GFX_ROOT)/ios
-IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
+IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c host/sound.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
           $(wildcard devices/*.c)
 # hvcodec, for a machine's Video encode setting. The app links VideoToolbox for it (ios/project.yml).
 IOS_VCODEC_OBJ = $(IB)/host/vcodec.o $(IB)/host/vt_decode.o $(IB)/host/vt_caps.o $(IB)/host/screen_encoder.o # the last: the screen link's HEVC encoder

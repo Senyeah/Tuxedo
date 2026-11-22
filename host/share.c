@@ -10,6 +10,8 @@
    It also serves the Linux display follower: GET /.tux/display is "W H SCALE"; tux-status:
    GET /.tux/status is the device's time, time zone and brightness; and tux-files: GET /.tux/folders is the
    Files folders' table (fs_server.h), and POST /.tux/folders/done answers the app's export or discard.
+   The sound helper (sound.h): GET /.tux/sound[?since=S] is the sound cards and the wished default sink, and POST
+   /.tux/sound takes what the helper sees.
    The Tuxedo Additions agent (additions.h): GET /.tux/additions[?since=S] is a long poll for the media, the job, the
    taken id and a cancel, and POST /.tux/additions takes one event (a JSON object with a string "t", 64 KB at most).
 
@@ -19,6 +21,7 @@
 #include "fs_server.h"
 #include "safe_path.h"
 #include "secrets.h"
+#include "sound.h"
 #include "status.h"
 #include "vm.h"
 
@@ -802,6 +805,34 @@ static int additions_post(Conn *c, Request *r) {
     return respond(c, r, 200, "OK", "Content-Type: application/json\r\nCache-Control: no-store\r\n", body, (size_t)n);
 }
 
+/* The guest's sound cards (sound.h). ?since=N waits up to 120 s for news after N; with no since the answer comes at once. */
+static int sound_get(Conn *c, Request *r) {
+    if (body_discard(c, r) != 0) return -1;
+    const char *q = strstr(r->query, "since=");
+    if (q) hv_sound_wait(strtoul(q + 6, NULL, 10), 120 * 1000);
+    unsigned long seq = 0;
+    char *body = hv_sound_guest_text(&seq), headers[128];
+    if (!body) return respond_empty(c, r, 500, "Internal Server Error");
+    snprintf(headers, sizeof headers, "Content-Type: text/plain\r\nCache-Control: no-store\r\nX-Tux-Seq: %lu\r\n", seq);
+    int rc = respond(c, r, 200, "OK", headers, body, strlen(body));
+    free(body);
+    return rc;
+}
+
+/* What the helper in the guest sees: "sink ID" lines and "default ID". 400 for a body with neither, 413 for too long. */
+static int sound_post(Conn *c, Request *r) {
+    if (r->length > 2048) {
+        if (body_discard(c, r) != 0) return -1;
+        return respond_empty(c, r, 413, "Payload Too Large");
+    }
+    size_t len = 0;
+    char *text = body_small(c, r, &len);
+    if (!text) return -1;
+    int rc = hv_sound_guest_post(text, len);
+    free(text);
+    return rc == 0 ? respond_empty(c, r, 204, "No Content") : respond_empty(c, r, 400, "Bad Request");
+}
+
 /* A Linux guest's wallet (secrets.c). */
 static int secrets_route(Conn *c, Request *r, const char *path) {
     char *body = NULL;
@@ -835,6 +866,8 @@ static int serve_tux(Conn *c, Request *r) {
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\nCache-Control: no-store\r\n", line, (size_t)n);
     }
     if (!strcmp(what, "status") && !strcmp(r->method, "GET")) return status_get(c, r);
+    if (!strcmp(what, "sound") && !strcmp(r->method, "GET")) return sound_get(c, r);
+    if (!strcmp(what, "sound") && !strcmp(r->method, "POST")) return sound_post(c, r);
     if (!strcmp(what, "folders") && !strcmp(r->method, "GET")) return folders_get(c, r);
     if (!strcmp(what, "folders/done") && !strcmp(r->method, "POST")) return folders_done(c, r);
     if (!strcmp(what, "additions") && !strcmp(r->method, "GET")) return additions_get(c, r);

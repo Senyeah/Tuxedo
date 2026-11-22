@@ -193,6 +193,9 @@ void hv_vm_status_touch(void);           /* the wall clock changed */
 /* What the guest asked for with its own sliders: 1 once per new request. */
 int hv_vm_take_brightness_request(double *level);
 int hv_vm_take_volume_request(double *level, int *muted);
+/* The guest's sound cards (HV_SND_*): plug or unplug one (the iPhone card is always there). Any thread; kept for later
+   machines. The guest finds a plugged card with a PCI rescan (tux-sound), so it shows a moment later. */
+void hv_vm_sound_set_present(int dev, int on);
 
 /* The serial console (the PL011). Set the output before hv_vm_start; hv_vm_destroy clears it.
    NULL gives the UART's own output (stdout). */

@@ -33,7 +33,7 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_virtio_input_poll(b->mouse);
     hv_virtio_input_poll(b->touch);
     hv_virtio_gpu_poll(b->gpu);
-    hv_virtio_snd_poll(b->snd);
+    for (int i = 0; i < HV_SND_DEVICES; i++) hv_virtio_snd_poll(b->sound[i]);
     hv_virtio_balloon_poll(b->balloon);
     hv_virtio_hvcodec_poll(b->codec);
     return deadline;
@@ -81,7 +81,10 @@ int hv_virt_create(HvVirt *b, HvMachine *m, HvCpu *cpus, int ncpus, uint64_t ram
     b->keyboard = hv_virtio_input_create(m, b->pcie, HV_VINPUT_KEYBOARD);
     b->mouse = hv_virtio_input_create(m, b->pcie, HV_VINPUT_MOUSE);
     b->gpu = hv_virtio_gpu_create(m, b->pcie, 1920, 1080);
-    if (!getenv("HV_NO_SOUND")) b->snd = hv_virtio_snd_create(m, b->pcie, HV_VSND_CONTROLS);
+    if (!getenv("HV_NO_SOUND")) {
+        b->snd = b->sound[0] = hv_virtio_snd_create(m, b->pcie, HV_VSND_CONTROLS);
+        for (int i = 1; i < HV_SND_DEVICES; i++) b->sound[i] = hv_virtio_snd_create_dev(m, b->pcie, HV_VSND_CONTROLS, i, 0);
+    }
     b->touch = hv_virtio_input_create(m, b->pcie, HV_VINPUT_TOUCH);
     if (root && !b->blk) return -1;
     if (getenv("HV_BALLOON")) {
@@ -192,7 +195,8 @@ void hv_virt_destroy(HvVirt *b) {
     hv_virtio_blk_destroy(b->blk);
     hv_virtio_hvcodec_destroy(b->codec);
     if (!hv_virtio_fs_destroy(b->fs)) hv_guest_ram_leak(&b->mem); /* a stuck worker's host read can still land */
-    if (b->snd) { free(b->snd->ring); free(b->snd); }
+    for (int i = 0; i < HV_SND_DEVICES; i++)
+        if (b->sound[i]) { free(b->sound[i]->ring); free(b->sound[i]); }
     free(b->balloon);
     if (b->keyboard) { pthread_mutex_destroy(&b->keyboard->mu); free(b->keyboard); }
     if (b->mouse) { pthread_mutex_destroy(&b->mouse->mu); free(b->mouse); }

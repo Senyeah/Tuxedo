@@ -29,6 +29,16 @@
 #define CHMAP_FL 3
 #define CHMAP_FR 4
 
+static const struct { const char *id, *title; } DEVS[HV_SND_DEVICES] = {
+    {"iphone", "iPhone"}, {"ipad", "iPad"}, {"iphone-display", "iPhone display"}, {"ipad-display", "iPad display"}};
+const char *hv_snd_dev_id(int dev) { return dev >= 0 && dev < HV_SND_DEVICES ? DEVS[dev].id : NULL; }
+const char *hv_snd_dev_title(int dev) { return dev >= 0 && dev < HV_SND_DEVICES ? DEVS[dev].title : NULL; }
+int hv_snd_dev_by_id(const char *id) {
+    for (int i = 0; id && i < HV_SND_DEVICES; i++)
+        if (!strcmp(id, DEVS[i].id)) return i;
+    return -1;
+}
+
 static int logging(void) {
     static int on = -1;
     if (on < 0) on = getenv("HV_SND_LOG") != NULL;
@@ -324,9 +334,21 @@ static void take_tx(HvVirtioSnd *d) {
     fill_ring(d);
 }
 
+static void device_reset(HvVirtio *v);
+
+void hv_virtio_snd_apply_present(HvVirtioSnd *d) {
+    int want = atomic_load(&d->present_want);
+    if (want == d->present && atomic_load(&d->vio.pci.hidden) == !want) return;
+    d->present = want;
+    if (!want && d->running) device_reset(&d->vio); /* the card goes: its stream ends like a driver reset */
+    hv_pcie_set_hidden(&d->vio.pci, !want);
+    if (logging()) fprintf(stderr, "virtio-snd: %s %s\n", hv_snd_dev_id(d->dev), want ? "plugged" : "unplugged");
+}
+
 void hv_virtio_snd_poll(HvVirtioSnd *d) {
     if (!d) return;
     HvVirtio *v = &d->vio;
+    if (atomic_load(&d->present_want) != d->present) hv_virtio_snd_apply_present(d);
     /* No backend: the stream plays at its rate by the wall clock. */
     if (d->running && !d->backend.start && d->frame_bytes) {
         uint64_t now = now_ns();
@@ -429,7 +451,20 @@ static void device_reset(HvVirtio *v) {
 }
 
 HvVirtioSnd *hv_virtio_snd_create(HvMachine *m, HvPcie *bus, int flags) {
+    return hv_virtio_snd_create_dev(m, bus, flags, HV_SND_IPHONE, 1);
+}
+
+void hv_virtio_snd_set_present(HvVirtioSnd *d, int on) {
+    if (d && d->dev != HV_SND_IPHONE) atomic_store(&d->present_want, on != 0);
+}
+
+int hv_virtio_snd_present(const HvVirtioSnd *d) { return d && d->present; }
+
+HvVirtioSnd *hv_virtio_snd_create_dev(HvMachine *m, HvPcie *bus, int flags, int dev, int present) {
+    if (dev < 0 || dev >= HV_SND_DEVICES) return NULL;
     HvVirtioSnd *d = calloc(1, sizeof *d);
+    d->dev = dev;
+    d->present = d->present_want = dev == HV_SND_IPHONE || present;
     HvVirtio *v = &d->vio;
     d->controls = (flags & HV_VSND_CONTROLS) != 0;
     hv_virtio_init(v, m, 25, 0x040100, 4, d->controls ? 1 : 0); /* sound device, multimedia audio; feature 0: controls */
@@ -449,6 +484,12 @@ HvVirtioSnd *hv_virtio_snd_create(HvMachine *m, HvPcie *bus, int flags) {
         d->on[0] = d->on[1] = 1;
     }
     d->ring = calloc(1, HV_VSND_RING);
-    hv_pcie_attach(bus, &v->pci);
+    if (dev == HV_SND_IPHONE) hv_pcie_attach(bus, &v->pci);
+    else if (hv_pcie_attach_at(bus, &v->pci, HV_SND_SLOT_FIRST + dev - 1) < 0) {
+        free(d->ring);
+        free(d);
+        return NULL;
+    }
+    if (!d->present) hv_pcie_set_hidden(&v->pci, 1);
     return d;
 }

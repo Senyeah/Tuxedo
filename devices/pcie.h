@@ -2,6 +2,7 @@
 #ifndef TUXVM_PCIE_H
 #define TUXVM_PCIE_H
 
+#include <stdatomic.h>
 #include <stdint.h>
 
 #include "gicv3.h"
@@ -21,6 +22,7 @@ typedef struct HvPciDev {
     uint64_t bar_size[6];     /* 0: no BAR; a 64-bit BAR's size sits in its low half */
     uint8_t bar64[6];
     int intx;                 /* current INTA level */
+    _Atomic int hidden;       /* config space reads as no device (hv_pcie_set_hidden); the BARs still answer */
     void *opaque;
     uint64_t (*bar_read)(struct HvPciDev *d, int bar, uint64_t off, unsigned size);
     void (*bar_write)(struct HvPciDev *d, int bar, uint64_t off, uint64_t v, unsigned size);
@@ -43,6 +45,10 @@ void hv_pci_init(HvPciDev *d, uint16_t vendor, uint16_t device, uint32_t class_r
                  uint16_t sub_id);
 void hv_pci_add_bar(HvPciDev *d, int bar, uint64_t size, int is64);
 int hv_pcie_attach(HvPcie *p, HvPciDev *d); /* returns the slot, or -1 */
+int hv_pcie_attach_at(HvPcie *p, HvPciDev *d, int slot); /* a fixed slot: returns it, or -1 if it is taken */
+/* A hidden device is not found by a bus scan, as if unplugged; showing it again gives it clean config space, so the
+   guest sets it up as a new device. A mapped BAR still answers, so a driver can tear a hidden device down. CPU thread. */
+void hv_pcie_set_hidden(HvPciDev *d, int hidden);
 uint64_t hv_pci_bar_addr(HvPciDev *d, int bar);
 void hv_pci_set_intx(HvPciDev *d, int level);
 

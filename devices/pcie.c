@@ -70,6 +70,7 @@ static uint64_t ecam_read(void *opaque, uint64_t off, unsigned size) {
     HvPcie *p = opaque;
     uint32_t bus = (uint32_t)(off >> 20), slot = (off >> 15) & 31, fn = (off >> 12) & 7, reg = off & 0xfff;
     HvPciDev *d = bus == 0 && fn == 0 ? p->dev[slot] : NULL;
+    if (d && atomic_load(&d->hidden)) d = NULL;
     if (!d) return size == 8 ? ~0ull : (1ull << (size * 8)) - 1;
     uint64_t v = 0;
     memcpy(&v, d->config + reg, size > 4096 - reg ? 4096 - reg : size);
@@ -82,6 +83,7 @@ static void ecam_write(void *opaque, uint64_t off, uint64_t v, unsigned size) {
     HvPcie *p = opaque;
     uint32_t bus = (uint32_t)(off >> 20), slot = (off >> 15) & 31, fn = (off >> 12) & 7, reg = off & 0xfff;
     HvPciDev *d = bus == 0 && fn == 0 ? p->dev[slot] : NULL;
+    if (d && atomic_load(&d->hidden)) d = NULL;
     if (!d) return;
     uint16_t old_cmd = get16(d->config + PCI_COMMAND);
     for (unsigned i = 0; i < size && reg + i < 256; i++) {
@@ -138,6 +140,35 @@ int hv_pcie_attach(HvPcie *p, HvPciDev *d) {
         return s;
     }
     return -1;
+}
+
+int hv_pcie_attach_at(HvPcie *p, HvPciDev *d, int slot) {
+    if (slot < 1 || slot >= HV_PCI_SLOTS || p->dev[slot]) return -1;
+    p->dev[slot] = d;
+    d->bus = p;
+    d->slot = slot;
+    return slot;
+}
+
+void hv_pcie_set_hidden(HvPciDev *d, int hidden) {
+    hidden = hidden != 0;
+    if (atomic_load(&d->hidden) == hidden) return;
+    if (!hidden) {
+        put16(d->config + PCI_COMMAND, 0);
+        put16(d->config + PCI_STATUS, get16(d->config + PCI_STATUS) & ~STATUS_INTX);
+        for (int b = 0; b < 6; b++) {
+            if (!d->bar_size[b]) continue;
+            put32(d->config + 0x10 + b * 4, d->bar64[b] ? 0x4 : 0x0);
+            if (d->bar64[b]) put32(d->config + 0x14 + b * 4, 0);
+        }
+        if (d->intx) {
+            d->intx = 0;
+            HvPcie *p = d->bus;
+            p->line_count[d->slot % 4]--;
+            update_line(p, d->slot % 4);
+        }
+    }
+    atomic_store(&d->hidden, hidden);
 }
 
 HvPcie *hv_pcie_create(HvMachine *m, HvGic *gic, uint64_t ecam_pa, uint64_t ecam_size, uint64_t mmio_pa,

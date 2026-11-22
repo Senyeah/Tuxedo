@@ -2,6 +2,7 @@
 #include "share.h"
 #include "additions.h"
 #include "secrets.h"
+#include "sound.h"
 #include "net_slirp.h"
 #include "vcodec.h"
 #include <time.h>
@@ -420,6 +421,31 @@ static void additions_job_file(const char *path) {
     hv_additions_wipe(buf, sizeof buf);
 }
 
+/* sound: the cards, the routes and what the guest's helper reports.
+   sound plug ID 0|1, sound default ID|none, sound route ID local|silent, sound status. */
+static void sound_line(const char *line) {
+    char verb[16] = "", id[32] = "", arg[16] = "";
+    sscanf(line, "sound %15s %31s %15s", verb, id, arg);
+    int dev = hv_snd_dev_by_id(id);
+    if (!strcmp(verb, "plug") && dev > 0) {
+        hv_vm_sound_set_present(dev, atoi(arg));
+    } else if (!strcmp(verb, "default")) {
+        hv_sound_want_default(dev);
+    } else if (!strcmp(verb, "route") && dev >= 0) {
+        hv_audio_set_route(dev, !strcmp(arg, "local") ? HV_AUDIO_LOCAL : HV_AUDIO_SILENT);
+    } else if (!strcmp(verb, "status")) {
+        HvSoundView v;
+        hv_sound_get(&v);
+        for (int i = 0; i < HV_SND_DEVICES; i++)
+            fprintf(stderr, "tuxvm: sound: card %s slot %d present %d guest-has %d mode %d frames %llu\n", hv_snd_dev_id(i), v.slot[i],
+                    v.present[i], v.guest_has[i], hv_audio_dev_mode(i), (unsigned long long)hv_audio_dev_frames(i));
+        fprintf(stderr, "tuxvm: sound: helper %d guest-default %s wanted-default %s\n", v.helper,
+                v.guest_default >= 0 ? hv_snd_dev_id(v.guest_default) : "none", v.want_default >= 0 ? hv_snd_dev_id(v.want_default) : "none");
+    } else {
+        fprintf(stderr, "tuxvm: input: %s: want sound plug ID 0|1, default ID|none, route ID local|silent, or status\n", line);
+    }
+}
+
 /* additions DIR, additions - (eject), additions-nudge, additions-job FILE, additions-cancel. */
 static void additions_line(const char *line) {
     char verb[24] = "";
@@ -506,6 +532,8 @@ static int virt_input(const char *line) {
         if (hv_vm_set_timezone(line + 3) != 0) fprintf(stderr, "tuxvm: input: %s: not a time zone name\n", line);
     } else if (!strncmp(line, "folder ", 7) || !strcmp(line, "folders")) {
         folder_line(line);
+    } else if (!strncmp(line, "sound ", 6)) {
+        sound_line(line);
     } else if (!strncmp(line, "additions", 9)) {
         additions_line(line);
     } else if (!strcmp(line, "vgpustats")) {

@@ -77,7 +77,8 @@ typedef struct HvVirt {
     HvXhci *usb;
     HvVirtioInput *keyboard, *mouse;
     HvVirtioGpu *gpu;
-    HvVirtioSnd *snd;
+    HvVirtioSnd *snd;         /* the iPhone card: the one every guest has */
+    HvVirtioSnd *sound[HV_SND_DEVICES]; /* sound[0] is snd; the others are hidden until plugged, in the slots after the last device's */
     HvVirtioInput *touch;     /* before the balloon, so HV_BALLOON does not move it */
     HvVirtioBalloon *balloon; /* HV_BALLOON=MB */
     HvVirtioFs *fs;           /* the Files folders; last, so a machine with folders keeps every other slot */

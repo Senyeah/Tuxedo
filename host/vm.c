@@ -27,6 +27,7 @@
 
 #include "additions.h"
 #include "audio_mac.h"
+#include "sound.h"
 #include "dispatch.h"
 #include "net_slirp.h"
 #include "status.h"
@@ -412,6 +413,16 @@ static int create_virt(const HvVmConfig *c, uint64_t ram_size, char *err, size_t
     hv_virt_set_backlight(&virt, st.brightness >= 0 ? (uint8_t)lround(st.brightness * 255) : 255);
     virt.backlight.on_brightness = guest_backlight;
     if (virt.snd) virt.snd->on_control = guest_volume;
+    hv_sound_reset();
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        HvVirtioSnd *d = virt.sound[i];
+        if (!d) continue;
+        hv_sound_set_slot(i, d->vio.pci.slot);
+        HvSoundView sv;
+        hv_sound_get(&sv);
+        hv_virtio_snd_set_present(d, sv.present[i]);
+        hv_virtio_snd_apply_present(d); /* a card plugged before boot is there when the guest scans the bus */
+    }
     if (c->rom) {
         if (hv_virt_load_firmware(&virt, c->rom) != 0) return fail(err, errlen, "Cannot read the firmware (at most 64 MB).");
         uint32_t size = 0;
@@ -487,7 +498,9 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
         if (hv_net_attach(&m, devs.net) != 0) fprintf(stderr, "tuxvm: user-mode network unavailable\n");
         else net_on = 1;
     }
-    if (devs.snd && !c->no_sound) hv_audio_attach(devs.snd);
+    if (!c->no_sound)
+        for (int i = 0; i < HV_SND_DEVICES; i++)
+            if (virt.sound[i]) hv_audio_attach(virt.sound[i]);
     hv_audio_stopped = sound_stopped;
     console_attach();
     atomic_store(&input_stopping, 0);
@@ -988,5 +1001,10 @@ void hv_vm_set_volume(double level) {
 
 int hv_vm_set_timezone(const char *name) { return hv_status_set_timezone(name); }
 void hv_vm_status_touch(void) { hv_status_touch(); }
+
+void hv_vm_sound_set_present(int dev, int on) {
+    hv_sound_set_present(dev, on); /* what the guest's helper is told, with or without a machine */
+    if (machine_created && dev > 0 && dev < HV_SND_DEVICES) hv_virtio_snd_set_present(virt.sound[dev], on); /* the CPU thread plugs it */
+}
 int hv_vm_take_brightness_request(double *level) { return hv_status_take_brightness(level); }
 int hv_vm_take_volume_request(double *level, int *muted) { return hv_status_take_volume(level, muted); }

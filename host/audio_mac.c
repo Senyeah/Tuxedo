@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The guest's sound on the host (Mac or iOS): the default output device through an AudioUnit
    whose render callback pulls PCM straight from the virtio-snd ring. The unit
-   is set to the stream's own format, and CoreAudio converts to the device. */
+   is set to the stream's own format, and CoreAudio converts to the device.
+   There is one unit, for the device that sounds locally. Every other running stream is pulled by its own
+   pacing thread, which hands the PCM to a sink or drops it. */
 #include "audio_mac.h"
 
 #include <AudioToolbox/AudioToolbox.h>
@@ -15,38 +17,72 @@
 #endif
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
+/* One per guest device. mode_mu orders start, stop, hold, detach, set_route and set_sink; cb_mu is held across each
+   sink call. */
+typedef struct Out {
+    HvVirtioSnd *d;
+    HvAudioRoute route;
+    HvAudioSink sink;
+    void *sink_op;
+    pthread_mutex_t cb_mu;
+    unsigned ch, fmt, rate; /* the stream, if stream_on */
+    int stream_on;
+    uint64_t started;       /* order of the stream starts: the latest local one sounds */
+    pthread_t pace;
+    int pace_on;
+    _Atomic int pace_stop;
+    int capture_fd;         /* HV_SND_CAPTURE=path: what the host takes, silence included, for tests; path.N for device N */
+    _Atomic uint64_t frames;
+} Out;
+
+#define OUT_INIT(r) {.route = (r), .cb_mu = PTHREAD_MUTEX_INITIALIZER, .capture_fd = -1}
+static Out outs[HV_SND_DEVICES] = {OUT_INIT(HV_AUDIO_LOCAL), OUT_INIT(HV_AUDIO_SILENT), OUT_INIT(HV_AUDIO_SILENT),
+                                   OUT_INIT(HV_AUDIO_SILENT)};
 static AudioComponentInstance unit;
-static int capture_fd = -1; /* HV_SND_CAPTURE=path: what the host plays, silence included, for tests */
+static Out *unit_out; /* the device the unit plays */
 static _Atomic int unit_running;
 static int held; /* hv_audio_hold stopped a running unit */
-void (*hv_audio_stopped)(void);
+static int hold_on;
+static _Atomic int pace_hold;
+static uint64_t start_seq;
 static unsigned cur_channels, cur_format, cur_rate;
+static pthread_mutex_t mode_mu = PTHREAD_MUTEX_INITIALIZER;
+void (*hv_audio_stopped)(void);
 
-/* The sound tap. With a sink the AudioUnit is off and a pacing thread pulls the ring at the unit's rate instead.
-   mode_mu orders start, stop, hold, detach and set_sink; cb_mu is held across each sink call. */
-static pthread_mutex_t mode_mu = PTHREAD_MUTEX_INITIALIZER, cb_mu = PTHREAD_MUTEX_INITIALIZER;
-static HvAudioSink sink_fn;
-static void *sink_op;
-static HvVirtioSnd *cur_d;
-static unsigned s_channels, s_format, s_rate; /* the stream that plays, if stream_on */
-static int stream_on, hold_on;
-static pthread_t pace;
-static int pace_on;
-static _Atomic int pace_stop, pace_hold;
+static void default_log(const char *line) { fprintf(stderr, "tuxvm: sound: %s\n", line); }
+void (*hv_audio_log)(const char *line) = default_log;
+
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...) {
+    char line[240];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (hv_audio_log) hv_audio_log(line);
+}
+
+static void capture(Out *o, const void *p, size_t n) {
+    if (o->capture_fd >= 0) (void)!write(o->capture_fd, p, n);
+}
 
 static OSStatus render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus,
                        UInt32 frames, AudioBufferList *io) {
     (void)flags, (void)ts, (void)bus, (void)frames;
-    HvVirtioSnd *d = ref;
+    Out *o = ref;
     for (UInt32 i = 0; i < io->mNumberBuffers; i++) {
-        hv_virtio_snd_pull(d, io->mBuffers[i].mData, io->mBuffers[i].mDataByteSize);
-        if (capture_fd >= 0) (void)!write(capture_fd, io->mBuffers[i].mData, io->mBuffers[i].mDataByteSize);
+        hv_virtio_snd_pull(o->d, io->mBuffers[i].mData, io->mBuffers[i].mDataByteSize);
+        capture(o, io->mBuffers[i].mData, io->mBuffers[i].mDataByteSize);
+        unsigned fb = o->ch * (o->fmt == HV_VSND_FMT_S16 ? 2 : 4);
+        if (fb) atomic_fetch_add(&o->frames, io->mBuffers[i].mDataByteSize / fb);
     }
     return noErr;
 }
@@ -58,15 +94,17 @@ static void pace_sleep_until(uint64_t at) {
     if (at > now) nanosleep(&(struct timespec){(time_t)((at - now) / 1000000000ull), (long)((at - now) % 1000000000ull)}, NULL);
 }
 
-/* 10 ms of the guest's stream a time, on the clock: the ring drains at the real-time rate, as the unit's callback would. */
+/* 10 ms of the guest's stream a time, on the clock: the ring drains at the real-time rate, as the unit's callback would.
+   The PCM goes to the sink if the device has one, else nowhere. */
 static void *pace_main(void *arg) {
-    HvVirtioSnd *d = arg;
-    unsigned ch = s_channels, fmt = s_format, rate = s_rate, bytes = fmt == HV_VSND_FMT_S16 ? 2 : 4;
+    Out *o = arg;
+    HvVirtioSnd *d = o->d;
+    unsigned ch = o->ch, fmt = o->fmt, rate = o->rate, bytes = fmt == HV_VSND_FMT_S16 ? 2 : 4;
     unsigned chunk = rate / 100 ? rate / 100 : 1;
     uint8_t *raw = malloc((size_t)chunk * ch * bytes);
     int16_t *out = malloc((size_t)chunk * ch * sizeof *out);
     uint64_t t0 = 0, delivered = 0;
-    while (raw && out && !atomic_load(&pace_stop)) {
+    while (raw && out && !atomic_load(&o->pace_stop)) {
         if (atomic_load(&pace_hold)) { /* the CPUs are paused and the guest's clock skips this time */
             t0 = 0;
             nanosleep(&(struct timespec){0, 5000000}, NULL);
@@ -80,6 +118,8 @@ static void *pace_main(void *arg) {
             continue;
         }
         hv_virtio_snd_pull(d, raw, chunk * ch * bytes);
+        capture(o, raw, (size_t)chunk * ch * bytes);
+        atomic_fetch_add(&o->frames, chunk);
         size_t n = (size_t)chunk * ch;
         if (fmt == HV_VSND_FMT_S16) {
             memcpy(out, raw, n * 2);
@@ -94,9 +134,9 @@ static void *pace_main(void *arg) {
             }
         }
         delivered += chunk;
-        pthread_mutex_lock(&cb_mu);
-        if (sink_fn) sink_fn(sink_op, out, chunk, ch, rate);
-        pthread_mutex_unlock(&cb_mu);
+        pthread_mutex_lock(&o->cb_mu);
+        if (o->sink) o->sink(o->sink_op, out, chunk, ch, rate);
+        pthread_mutex_unlock(&o->cb_mu);
     }
     free(raw);
     free(out);
@@ -104,95 +144,160 @@ static void *pace_main(void *arg) {
 }
 
 /* Under mode_mu. */
-static int start_pace(HvVirtioSnd *d) {
-    atomic_store(&pace_stop, 0);
-    atomic_store(&pace_hold, hold_on);
-    if (pthread_create(&pace, NULL, pace_main, d)) return -1;
-    pace_on = 1;
+static int start_pace(Out *o) {
+    if (o->pace_on) return 0;
+    atomic_store(&o->pace_stop, 0);
+    if (pthread_create(&o->pace, NULL, pace_main, o)) return -1;
+    o->pace_on = 1;
     return 0;
 }
-static void stop_pace(void) {
-    if (!pace_on) return;
-    atomic_store(&pace_stop, 1);
-    pthread_join(pace, NULL);
-    pace_on = 0;
+static void stop_pace(Out *o) {
+    if (!o->pace_on) return;
+    atomic_store(&o->pace_stop, 1);
+    pthread_join(o->pace, NULL);
+    o->pace_on = 0;
 }
 
-static int start_unit(HvVirtioSnd *d, unsigned channels, unsigned format, unsigned rate_hz) {
-    if (unit && (channels != cur_channels || format != cur_format || rate_hz != cur_rate)) {
-        AudioOutputUnitStop(unit);
-        AudioUnitUninitialize(unit);
-        AudioComponentInstanceDispose(unit);
-        unit = NULL;
-        unit_running = 0;
-    }
+static void dispose_unit(void) {
+    if (!unit) return;
+    AudioOutputUnitStop(unit);
+    AudioUnitUninitialize(unit);
+    AudioComponentInstanceDispose(unit);
+    unit = NULL;
+    unit_out = NULL;
+    unit_running = 0;
+    held = 0;
+    cur_channels = cur_format = cur_rate = 0;
+}
+
+static int start_unit(Out *o) {
+    if (unit && (unit_out != o || o->ch != cur_channels || o->fmt != cur_format || o->rate != cur_rate)) dispose_unit();
     if (!unit) {
         AudioComponentDescription desc = {kAudioUnitType_Output, HV_OUTPUT_UNIT,
                                           kAudioUnitManufacturer_Apple, 0, 0};
         AudioComponent comp = AudioComponentFindNext(NULL, &desc);
         if (!comp || AudioComponentInstanceNew(comp, &unit) != noErr) return -1;
-        unsigned bytes = format == HV_VSND_FMT_S16 ? 2 : 4;
+        unsigned bytes = o->fmt == HV_VSND_FMT_S16 ? 2 : 4;
         AudioStreamBasicDescription f = {0};
-        f.mSampleRate = rate_hz;
+        f.mSampleRate = o->rate;
         f.mFormatID = kAudioFormatLinearPCM;
-        f.mFormatFlags = (format == HV_VSND_FMT_FLOAT ? kAudioFormatFlagIsFloat : kAudioFormatFlagIsSignedInteger) |
+        f.mFormatFlags = (o->fmt == HV_VSND_FMT_FLOAT ? kAudioFormatFlagIsFloat : kAudioFormatFlagIsSignedInteger) |
                          kAudioFormatFlagIsPacked;
-        f.mBytesPerPacket = f.mBytesPerFrame = bytes * channels;
+        f.mBytesPerPacket = f.mBytesPerFrame = bytes * o->ch;
         f.mFramesPerPacket = 1;
-        f.mChannelsPerFrame = channels;
+        f.mChannelsPerFrame = o->ch;
         f.mBitsPerChannel = bytes * 8;
-        AURenderCallbackStruct cb = {render, d};
+        AURenderCallbackStruct cb = {render, o};
         if (AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f) != noErr ||
             AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb) != noErr ||
             AudioUnitInitialize(unit) != noErr) {
-            fprintf(stderr, "tuxvm: sound: the output device refused %u ch, format %u, %u Hz\n", channels, format, rate_hz);
+            say("the output device refused %u ch, format %u, %u Hz", o->ch, o->fmt, o->rate);
             AudioComponentInstanceDispose(unit);
             unit = NULL;
             return -1;
         }
-        cur_channels = channels, cur_format = format, cur_rate = rate_hz;
+        unit_out = o, cur_channels = o->ch, cur_format = o->fmt, cur_rate = o->rate;
     }
     if (!unit_running && AudioOutputUnitStart(unit) == noErr) unit_running = 1;
     return unit_running ? 0 : -1;
 }
 
-static int start(void *opaque, unsigned channels, unsigned format, unsigned rate_hz) {
-    HvVirtioSnd *d = opaque;
+static int dev_of(const Out *o) { return (int)(o - outs); }
+
+/* Under mode_mu. The device whose stream sounds locally: the latest start among the playing LOCAL devices without a sink. */
+static Out *local_winner(void) {
+    Out *w = NULL;
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        Out *o = &outs[i];
+        if (o->d && o->stream_on && !o->sink && o->route == HV_AUDIO_LOCAL && (!w || o->started > w->started)) w = o;
+    }
+    return w;
+}
+
+/* Under mode_mu: make the threads and the unit match the streams, sinks and routes. Returns -1 if the unit refused the
+   stream of `who`, the device that changed. */
+static int reconcile(Out *who) {
+    Out *w = local_winner();
+    int rc = 0;
+    if (unit && unit_out != w) dispose_unit(); /* its device lost the output, or stopped */
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        Out *o = &outs[i];
+        if (!o->d) continue;
+        if (o->stream_on && o != w) {
+            if (start_pace(o) != 0) rc = -1; /* a sink, a silent route or a local loser: the clock pulls it */
+        } else {
+            stop_pace(o);
+        }
+    }
+    if (w) {
+        int same = unit && unit_out == w && w->ch == cur_channels && w->fmt == cur_format && w->rate == cur_rate;
+        if (!same || !unit_running) {
+            if (start_unit(w) != 0) {
+                if (w == who) rc = -1;
+            } else if (hold_on) {
+                held = AudioOutputUnitStop(unit) == noErr;
+            }
+        }
+    }
+    return rc;
+}
+
+static void log_state(const Out *who, const char *why) {
+    const Out *w = local_winner();
+    char list[160] = "";
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        const Out *o = &outs[i];
+        if (!o->d || !o->stream_on) continue;
+        size_t n = strlen(list);
+        snprintf(list + n, sizeof list - n, "%s%s %s", n ? ", " : "", hv_snd_dev_id(i),
+                 o->sink ? "to its sink" : o == w ? "on the phone" : o->route == HV_AUDIO_SILENT ? "silent" : "silent, the phone output is taken");
+    }
+    say("%s %s: %s", hv_snd_dev_id(dev_of(who)), why, list[0] ? list : "nothing plays");
+}
+
+static void open_capture(Out *o) {
     const char *cap = getenv("HV_SND_CAPTURE");
-    if (cap) {
-        char fmt[1100];
-        snprintf(fmt, sizeof fmt, "%s.fmt", cap);
-        FILE *f = fopen(fmt, "w");
-        if (f) fprintf(f, "%u %u %u\n", channels, format, rate_hz), fclose(f);
-        if (capture_fd < 0) capture_fd = open(cap, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    }
+    if (!cap) return;
+    int dev = dev_of(o);
+    char path[1100], fmt[1110];
+    if (dev == 0) snprintf(path, sizeof path, "%s", cap);
+    else snprintf(path, sizeof path, "%s.%d", cap, dev);
+    snprintf(fmt, sizeof fmt, "%s.fmt", path);
+    FILE *f = fopen(fmt, "w");
+    if (f) fprintf(f, "%u %u %u\n", o->ch, o->fmt, o->rate), fclose(f);
+    if (o->capture_fd < 0) o->capture_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+}
+
+static int start(void *opaque, unsigned channels, unsigned format, unsigned rate_hz) {
+    Out *o = opaque;
     pthread_mutex_lock(&mode_mu);
-    cur_d = d, s_channels = channels, s_format = format, s_rate = rate_hz, stream_on = 1;
-    int r;
-    if (sink_fn) {
-        stop_pace(); /* a restart with new parameters */
-        r = start_pace(d);
-    } else {
-        r = start_unit(d, channels, format, rate_hz);
-    }
+    if (o->stream_on) stop_pace(o); /* a restart with new parameters */
+    o->ch = channels, o->fmt = format, o->rate = rate_hz;
+    open_capture(o);
+    o->stream_on = 1, o->started = ++start_seq;
+    int r = reconcile(o);
+    log_state(o, "starts");
     pthread_mutex_unlock(&mode_mu);
     return r;
 }
 
 static void stop(void *opaque) {
-    (void)opaque;
+    Out *o = opaque;
     pthread_mutex_lock(&mode_mu);
-    stream_on = 0;
-    stop_pace();
-    if (unit && unit_running) AudioOutputUnitStop(unit); /* waits for the render callback to finish */
-    unit_running = 0;
-    held = 0;
+    int was_on = o->stream_on;
+    o->stream_on = 0;
+    stop_pace(o);
+    reconcile(o);
+    if (was_on) log_state(o, "stops");
     pthread_mutex_unlock(&mode_mu);
     if (hv_audio_stopped) hv_audio_stopped();
 }
 
 int hv_audio_playing(void) {
-    return unit_running || pace_on;
+    if (unit_running) return 1;
+    for (int i = 0; i < HV_SND_DEVICES; i++)
+        if (outs[i].pace_on) return 1;
+    return 0;
 }
 
 void hv_audio_hold(int on) {
@@ -207,42 +312,67 @@ void hv_audio_hold(int on) {
     pthread_mutex_unlock(&mode_mu);
 }
 
-void hv_audio_set_sink(HvAudioSink sink, void *opaque) {
+void hv_audio_set_route(int dev, HvAudioRoute route) {
+    if (dev < 0 || dev >= HV_SND_DEVICES) return;
     pthread_mutex_lock(&mode_mu);
-    int was = sink_fn != NULL;
-    pthread_mutex_lock(&cb_mu); /* waits for a call in flight */
-    sink_fn = sink, sink_op = opaque;
-    pthread_mutex_unlock(&cb_mu);
-    if (!was && sink && stream_on) { /* speaker to tap: the unit stops, the thread takes over */
-        if (unit && unit_running && !held) AudioOutputUnitStop(unit);
-        unit_running = 0, held = 0;
-        start_pace(cur_d);
-    } else if (was && !sink && stream_on) { /* tap to speaker */
-        stop_pace();
-        if (start_unit(cur_d, s_channels, s_format, s_rate) == 0 && hold_on) held = AudioOutputUnitStop(unit) == noErr;
-    } else if (was && !sink) {
-        stop_pace();
+    Out *o = &outs[dev];
+    if (o->route != route) {
+        o->route = route;
+        if (o->d && o->stream_on) {
+            reconcile(o);
+            log_state(o, route == HV_AUDIO_LOCAL ? "routed to the phone" : "routed to silence");
+        }
     }
     pthread_mutex_unlock(&mode_mu);
 }
 
+void hv_audio_set_dev_sink(int dev, HvAudioSink sink, void *opaque) {
+    if (dev < 0 || dev >= HV_SND_DEVICES) return;
+    pthread_mutex_lock(&mode_mu);
+    Out *o = &outs[dev];
+    pthread_mutex_lock(&o->cb_mu); /* waits for a call in flight */
+    o->sink = sink, o->sink_op = opaque;
+    pthread_mutex_unlock(&o->cb_mu);
+    if (o->d) reconcile(o);
+    pthread_mutex_unlock(&mode_mu);
+}
+
+void hv_audio_set_sink(HvAudioSink sink, void *opaque) { hv_audio_set_dev_sink(HV_SND_IPHONE, sink, opaque); }
+
+int hv_audio_dev_mode(int dev) {
+    if (dev < 0 || dev >= HV_SND_DEVICES) return 0;
+    pthread_mutex_lock(&mode_mu);
+    const Out *o = &outs[dev];
+    int r = !o->stream_on ? 0 : o->sink ? 2 : local_winner() == o ? 1 : 0;
+    pthread_mutex_unlock(&mode_mu);
+    return r;
+}
+
+uint64_t hv_audio_dev_frames(int dev) {
+    return dev >= 0 && dev < HV_SND_DEVICES ? atomic_load(&outs[dev].frames) : 0;
+}
+
 void hv_audio_attach(HvVirtioSnd *d) {
-    d->backend = (HvVirtioSndBackend){start, stop, d};
+    Out *o = &outs[d->dev];
+    pthread_mutex_lock(&mode_mu);
+    o->d = d, o->stream_on = 0;
+    atomic_store(&o->frames, 0);
+    pthread_mutex_unlock(&mode_mu);
+    d->backend = (HvVirtioSndBackend){start, stop, o};
 }
 
 void hv_audio_detach(void) {
     pthread_mutex_lock(&mode_mu);
-    stream_on = 0;
-    stop_pace();
-    pthread_mutex_unlock(&mode_mu);
-    if (unit) {
-        AudioOutputUnitStop(unit);
-        AudioUnitUninitialize(unit);
-        AudioComponentInstanceDispose(unit);
-        unit = NULL;
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        outs[i].stream_on = 0;
+        stop_pace(&outs[i]);
     }
-    unit_running = 0;
-    held = 0;
-    cur_channels = cur_format = cur_rate = 0;
-    if (capture_fd >= 0) close(capture_fd), capture_fd = -1;
+    dispose_unit();
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        if (outs[i].capture_fd >= 0) close(outs[i].capture_fd);
+        outs[i].capture_fd = -1;
+        outs[i].d = NULL;
+    }
+    start_seq = 0;
+    pthread_mutex_unlock(&mode_mu);
 }
