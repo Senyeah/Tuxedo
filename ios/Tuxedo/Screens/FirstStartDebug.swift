@@ -127,7 +127,6 @@ struct FirstStartDebugPresenter: ViewModifier {
         content
             .sheet(item: $item) { fixture in
                 FixtureSheet(key: fixture.key)
-                    .presentationDetents(fixture.key == "restart" ? [.height(300)] : fixture.key.hasPrefix("fail") || fixture.key.hasPrefix("saved") ? [.large] : [.medium, .large])
             }
             .overlay { FakeSheetAnchor(session: fake.session).allowsHitTesting(false) }
             .task { fake.startIfAsked() }
@@ -147,8 +146,19 @@ private struct FakeSheetAnchor: View {
 
 struct FixtureSheet: View {
     let key: String
+    @Environment(\.dynamicTypeSize) private var type
+
+    private var detents: Set<PresentationDetent> {
+        if key == "restart" { return [.height(type.isAccessibilitySize ? 560 : 300)] }
+        if key.hasPrefix("fail") || key.hasPrefix("saved") || type.isAccessibilitySize { return [.large] }
+        return [.medium, .large]
+    }
 
     var body: some View {
+        content.presentationDetents(detents)
+    }
+
+    @ViewBuilder private var content: some View {
         let desktop = FirstStartDebug.desktop
         if key == "change" {
             ChangeAccountDetailsSheet(machineName: "Debian Terminal", userName: "sam", blocked: ["sam"]) { _, _ in true }

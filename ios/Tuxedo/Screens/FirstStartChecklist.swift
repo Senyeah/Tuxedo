@@ -92,8 +92,8 @@ struct FirstStartRestartSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(finishing.title).font(.title3.bold())
-            if let body = finishing.body { Text(body).foregroundStyle(.secondary) }
+            Text(finishing.title).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
+            if let body = finishing.body { Text(body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             Spacer(minLength: 0)
             VStack(spacing: 8) {
                 Button(action: restart) { Text(finishing.primary ?? "").frame(maxWidth: .infinity) }
