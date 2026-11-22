@@ -5,23 +5,6 @@ import WiFiAware
 import DeviceDiscoveryUI
 #endif
 
-/// SessionView's one hook: starts the link when the session appears and follows the machine's state.
-struct ScreenLinkHooks: ViewModifier {
-    @ObservedObject var link: ScreenLink
-    let display: DisplayRouter
-    let state: Int32
-
-    func body(content: Content) -> some View {
-        content
-            .onAppear {
-                link.attach(display: display)
-                link.machineState(state)
-            }
-            .onChange(of: state) { _, new in link.machineState(new) }
-            .onDisappear { link.end() }
-    }
-}
-
 /// Details in a session: which iPad has the picture, and the way to send it back to the iPad after taking it.
 struct ScreenLinkDetails: View {
     @ObservedObject var link: ScreenLink

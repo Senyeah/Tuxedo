@@ -27,7 +27,12 @@ struct TuxApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
-                .onOpenURL { url in TuxLog.log("app", "opened with \(url.absoluteString)") } // tux:// back from LocalDevVPN
+                .onOpenURL { url in
+                    TuxLog.log("app", "opened with \(url.absoluteString)") // tux:// back from LocalDevVPN
+                    #if DEBUG
+                    if url.host == "session-leave" { SessionOwner.shared.debugLeaveAndReturn(away: 5) }
+                    #endif
+                }
         }
     }
 }
@@ -37,6 +42,7 @@ struct RootView: View {
 
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var jit = JITCoordinator.shared
+    private let session = SessionOwner.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var running: VirtualMachine?
     @State private var tab = Tab.machines
@@ -66,6 +72,13 @@ struct RootView: View {
         }
         .background(WindowStyle(style: running != nil ? .dark : appearance.style))
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        .onChange(of: scenePhase, initial: true) { _, phase in session.scenePhaseChanged(phase) } // the owner needs it while no screen shows the session
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: SessionOwner.debugLeave)) { _ in running = nil } // the owner keeps the machine
+        .onReceive(NotificationCenter.default.publisher(for: SessionOwner.debugReturn)) { note in
+            if let machine = note.object as? VirtualMachine { running = machine }
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: Autopilot.additionsDemo)) { note in
             let arg = note.object as? String
             let switching = arg == "switch"

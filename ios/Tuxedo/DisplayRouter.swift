@@ -11,7 +11,7 @@ protocol RemoteSinkOwner: AnyObject {
     func remotePictureBack()
 }
 
-/// Owned by SessionView, and shared with its display accessory. Only one layer
+/// Owned by SessionOwner, and shared with its display accessory. Only one layer
 /// receives frames; the phone's input views stay alive when the monitor takes over.
 @MainActor
 final class DisplayRouter: ObservableObject {

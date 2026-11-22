@@ -41,17 +41,15 @@ struct ExternalDisplayModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        let session = content
-            .onAppear { LegacyExternalDisplay.shared.begin(presentation) }
-            .onDisappear { LegacyExternalDisplay.shared.end(presentation) }
+        // The legacy path is SessionOwner's (begin and end follow the session, not the screen).
         if #available(iOS 27.0, *) { // the compiler requires this to call the iOS 27 sceneAccessory API
-            session.sceneAccessory {
+            content.sceneAccessory {
                 ExternalNonInteractiveAccessory {
                     ExternalDisplay(presentation: presentation)
                 }
             }
         } else {
-            session
+            content
         }
     }
 }

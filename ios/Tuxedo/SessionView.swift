@@ -10,49 +10,51 @@ struct SessionView: View {
     let machine: VirtualMachine
     let close: () -> Void
 
-    init(machine: VirtualMachine, close: @escaping () -> Void) {
-        self.machine = machine
-        self.close = close
-        let check = SessionGate.Check.for(environment: ProcessInfo.processInfo.environment)
-        var gate = SessionGate(check: check, once: SessionGate.oncePerLaunch)
-        if SessionGate.testUnlock(environment: ProcessInfo.processInfo.environment) { gate.unlockForTest() }
-        _gate = State(initialValue: gate)
-    }
-
+    // The machine lives in SessionOwner; this view is a window onto it and can come back.
+    @ObservedObject private var owner = SessionOwner.shared
+    @ObservedObject private var display = SessionOwner.shared.display
+    @ObservedObject private var additions = SessionOwner.shared.additions
+    @ObservedObject private var screenLink = SessionOwner.shared.screenLink
+    @ObservedObject private var console = SessionOwner.shared.console
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var folders = FolderSession.shared
     @State private var folderNotice: String?
-    @StateObject private var additions = TuxAdditions()
-    @State private var wizard: AdditionsWizardRequest?
-    @State private var pendingWizard: AdditionsWizardRequest? // waits for Details to close: one sheet at a time
-    @StateObject private var display = DisplayRouter()
-    @StateObject private var screenLink = ScreenLink(peers: .shared, engine: TuxScreenEngine())
-    @State private var error: String?
-    @State private var gate: SessionGate // Face ID before a Linux machine runs or comes back
-    @State private var gateMessage: String?
-    @State private var inactive = false // the app switcher's picture is taken while inactive
-    private var hidesGuest: Bool { gate.hidesGuest(inactive: inactive) }
-    @State private var state: Int32 = 0
-    @State private var bootAttempt = 0
-    @State private var cpusOn: Int32 = 0
-    @State private var userCode = false
-    @State private var blocksPerSecond: Double = 0
-    @State private var framesOut: UInt64 = 0
-    @State private var framesIn: UInt64 = 0
-    @State private var log: [String] = []
-    @State private var started = Date()
-    @State private var thermalState = ProcessInfo.processInfo.thermalState
+
+    private var gate: SessionGate { owner.gate }
+    private var hidesGuest: Bool { owner.hidesGuest }
+    private var error: String? { owner.error ?? owner.blocked }
+    private var state: Int32 { owner.state }
+    private var userCode: Bool { owner.userCode }
+    private var cpusOn: Int32 { owner.cpusOn }
+    private var blocksPerSecond: Double { owner.blocksPerSecond }
+    private var framesOut: UInt64 { owner.framesOut }
+    private var framesIn: UInt64 { owner.framesIn }
+    private var log: [String] { owner.log }
+    private var started: Date { owner.started }
+    private var thermalState: ProcessInfo.ThermalState { owner.thermalState }
+    private var helperRunning: Bool { owner.helperRunning }
+    private var shutdownAsked: Bool { owner.shuttingDown }
+    private var shutdownOverdue: Bool { owner.shutdownOverdue }
+    private var windowMode: GuestMode? { owner.windowMode }
+    private var liveMode: GuestMode? { owner.liveMode }
+    private var externalMode: GuestMode? { owner.externalMode }
+    private var typing: Bool { get { owner.typing } nonmutating set { owner.typing = newValue } }
+    private var zoomed: Bool { get { owner.zoomed } nonmutating set { owner.zoomed = newValue } }
+    private var zoomCentre: CGPoint { get { owner.zoomCentre } nonmutating set { owner.zoomCentre = newValue } }
+    private var controlsHidden: Bool { get { owner.controlsHidden } nonmutating set { owner.controlsHidden = newValue } }
+    private var showDetails: Bool { get { owner.showDetails } nonmutating set { owner.showDetails = newValue } }
+    private var detailsPath: [String] { get { owner.detailsPath } nonmutating set { owner.detailsPath = newValue } }
+    private var confirmStop: Bool { get { owner.confirmStop } nonmutating set { owner.confirmStop = newValue } }
+    private var wizard: AdditionsWizardRequest? { get { owner.wizard } nonmutating set { owner.wizard = newValue } }
+    private var pendingWizard: AdditionsWizardRequest? { get { owner.pendingWizard } nonmutating set { owner.pendingWizard = newValue } }
+    private var consoleChoice: ConsoleChoice { get { owner.consoleChoice } nonmutating set { owner.consoleChoice = newValue } }
+
     @AppStorage("tux.cpus") private var globalCpus = 4
     private var cpus: Int { machine.cpuCount(fallback: globalCpus) }
     @AppStorage("tux.matchScreenColors") private var matchScreenColors = true
     @AppStorage("tux.display.brightness") private var screenBrightness = 1.0
     @AppStorage(HardwareMouse.scrollSpeedKey) private var scrollSpeed = 0.3
 
-    @State private var typing = false
-    @State private var zoomed = false
-    @State private var showDetails = false
-    @State private var detailsPath: [String] = []
-    @State private var controlsHidden = false
     @State private var showRevealHint = false
     @State private var pointerRefused = false
     @AppStorage("tux.controls.hintsShown") private var revealHintsShown = 0
@@ -63,64 +65,23 @@ struct SessionView: View {
     // Not observed here: only the pill follows the pad's layout.
     @State private var externalPad = PadSession(ghostKey: "tux.trackpad.ghostShown")
     @State private var panelPad = PadSession()
-    @State private var confirmStop = false
-    @State private var shutdownAsked: Date? // Linux: when the power button was pressed
-    @State private var shutdownOverdue = false
-    @State private var zoomCentre = CGPoint(x: 0.5, y: 0.5) // where the zoomed view is, 0...1 of the guest's screen
     @State private var map: UIImage?
     @State private var zoomFollowing: Task<Void, Never>?
-    @State private var helperRunning = false
     @AppStorage(Sharing.PasteKeys.storageKey) private var pasteKeys = Sharing.PasteKeys.control.rawValue
-    @AppStorage(KeyboardFollow.storageKey) private var keyboardFollows = true
-    @State private var keyboardFollow = KeyboardFollow()
     @State private var shown = CGSize(width: 0.5, height: 0.5) // how much of the guest's screen the zoomed view shows
-    // Phone Linux follows the screen (R8): windowMode is what this orientation wants, liveMode what the guest was sent.
-    @State private var windowMode: GuestMode?
-    @State private var liveMode: GuestMode?
-    @State private var follower: ModeFollower?
-    @State private var modeTask: Task<Void, Never>?
-    // An external screen sets the guest's mode (R7).
-    @State private var externalMode: GuestMode?
-    @State private var lastWindow: WindowKey?
-    @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var console = ConsoleModel()
-    // Linux starts on the console: U-Boot draws on the GPU at once, so "until the GPU draws" would never show it.
-    @State private var consoleChoice = ConsoleChoice.screen
 
-    /// What in the saved machine decides a Linux guest's size.
-    private struct ScreenChoiceKey: Equatable {
-        var width: Int?, height: Int?, external: Bool?, whole: Bool?
-        init(_ m: VirtualMachine) { (width, height, external, whole) = (m.screenWidth, m.screenHeight, m.screenFollowsExternal, m.wholeScreen) }
-    }
-
-    private enum ConsoleChoice { case screen, console }
-
-    /// What the guest's size depends on: the window and its safe area, in points.
-    private struct WindowKey: Equatable {
-        var size: CGSize
-        var insets: DisplayInsets
-    }
+    private typealias ConsoleChoice = SessionOwner.ConsoleChoice
+    private typealias WindowKey = SessionOwner.WindowKey
 
     /// The machine as saved now: the screen choice in settings can change while it runs (R9).
     private var current: VirtualMachine { machines.all.first { $0.id == machine.id } ?? machine }
 
-    /// A fixed Linux size (R9 choices, or an older saved size); nil follows the phone or an external screen.
-    private func fixedMode(_ m: VirtualMachine) -> GuestMode? {
-        guard !Device.isPad, m.screenWidth != nil else { return nil } // an iPad's saved size has always yielded to a screen
-        return GuestMode(w: m.screen.width, h: m.screen.height)
-    }
-
     /// On a monitor the phone is the pad: a console there would be invisible and still hold the keys. The saved choice stays.
-    private var consoleShown: Bool { consoleChoice == .console && !display.isExternal }
+    private var consoleShown: Bool { owner.consoleShown }
     /// LINUX-PLAN-12: the picture takes direct touches. Only while the phone shows the picture; the saved choice stays.
     /// Upright on the phone: the picture under the status bar and the home bar, into the corners.
-    /// The window's own bottom inset: the home bar, never the keyboard.
-    private var windowBottom: CGFloat? {
-        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.safeAreaInsets.bottom
-    }
-    private func wholeScreen(landscape: Bool) -> Bool {
-        current.wholeScreen == true && current.followsPhoneScreen && !landscape && !display.isExternal
-    }
+    private var windowBottom: CGFloat? { SessionOwner.windowBottom }
+    private func wholeScreen(landscape: Bool) -> Bool { owner.wholeScreen(landscape: landscape) }
     private var touchActive: Bool { current.usesTouch && !consoleShown && !display.isExternal }
     /// Zoom is off in touch mode, and comes back with the pointer.
     private var zoomShown: Bool { zoomed && !touchActive }
@@ -128,10 +89,7 @@ struct SessionView: View {
     private var padShown: Bool { display.isExternal && !consoleShown && state != 2 }
 
     /// The guest's shape now: the phone's own screen for phone Linux, else the machine's fixed size.
-    private var layoutAspect: CGFloat {
-        if let m = externalMode ?? (current.followsPhoneScreen ? windowMode : nil) { return CGFloat(m.w) / CGFloat(m.h) }
-        return current.aspect
-    }
+    private var layoutAspect: CGFloat { owner.machine == nil ? current.aspect : owner.layoutAspect }
     /// The size the guest really has, for the pointer's pixels.
     private var guestScreen: (width: Int, height: Int) {
         if let m = liveMode { return (m.w, m.h) }
@@ -156,7 +114,7 @@ struct SessionView: View {
                 (landscape || zoomShown || layout.native != nil ? Color.black : Desk.page)
                 // One view in every layout: it holds the layer the engine draws into.
                 BootDisplay(display: display, role: .device, console: console,
-                            showConsole: consoleShown, typing: $typing)
+                            showConsole: consoleShown, typing: $owner.typing)
                     .opacity(display.isExternal ? 0 : 1)
                     .frame(width: layout.screen.width, height: layout.screen.height)
                     .clipShape(RoundedRectangle(cornerRadius: layout.fillsPhone ? 0 : 15, style: .continuous))
@@ -234,14 +192,14 @@ struct SessionView: View {
                 }
                 if state == 2 {
                     StoppedMachineView(outcome: tux_vm_exit_outcome(), reason: String(cString: tux_vm_exit_reason()),
-                                   start: { bootAttempt += 1 }, close: close)
+                                   start: { owner.restart() }, close: close)
                         .frame(width: min(layout.touch.width - 32, 360))
                         .position(x: layout.touch.midX, y: layout.fillsPhone ? layout.touch.midY : layout.pad.midY)
                 }
                 if let error { errorCard(error, layout) }
-                if shutdownAsked != nil && state != 2 { shutdownCard(layout) }
+                if shutdownAsked && state != 2 { shutdownCard(layout) }
                 if hidesGuest { lockCover(layout, full) }
-                KeyboardCatcher(active: $typing, suspended: consoleShown).frame(width: 0, height: 0)
+                KeyboardCatcher(active: $owner.typing, suspended: consoleShown).frame(width: 0, height: 0)
                 if state == 1 && !consoleShown && !display.isExternal {
                     // Plasma keeps the active window above the keyboard (KeyboardPanel)
                     KeyboardPanelProbe(guest: CGSize(width: guestScreen.width, height: guestScreen.height), frame: layout.screen)
@@ -276,15 +234,12 @@ struct SessionView: View {
             }
             .onAppear {
                 shown = layout.shown
-                windowChanged(window)
+                owner.windowChanged(window)
                 externalPad.visible = padShown && !hidesGuest
             }
             .onChange(of: padShown && !hidesGuest) { externalPad.visible = $0 }
             .onChange(of: layout.shown) { shown = $0 }
-            .onChange(of: window) { windowChanged($0) } // the new value: the closure's captures are from the old body
-            .onChange(of: display.externalPixels) { externalChanged($0) }
-            .onChange(of: display.externalScale) { _, _ in applyLinuxScreen(rescale: true) }
-            .onChange(of: ScreenChoiceKey(current)) { _ in screenChoiceChanged() }
+            .onChange(of: window) { owner.windowChanged($0) } // the new value: the closure's captures are from the old body
             .onChange(of: display.isExternal) {
                 liftEverything() // the pad's views change: no finger or button stays down
             }
@@ -293,24 +248,20 @@ struct SessionView: View {
         .persistentSystemOverlays(.hidden)
         // With the guest on a monitor the phone is a pad: a pointer at its top must not open the system's panels
         .defersSystemGestures(on: display.isExternal || touchActive ? .all : [])
-        .sheet(isPresented: $showDetails, onDismiss: {
+        .sheet(isPresented: $owner.showDetails, onDismiss: {
             if let request = pendingWizard { wizard = request; pendingWizard = nil }
         }) { details }
-        .fullScreenCover(item: $wizard) { request in
+        .fullScreenCover(item: $owner.wizard) { request in
             AdditionsWizardView(additions: additions, request: request,
                                 typeCommand: { text in Sharing.paste(text + "\r", console: true) }, // the serial console is always there
                                 close: { wizard = nil })
-        }
-        .onChange(of: additions.promptRequest) { _, request in
-            guard let request else { return }
-            openWizard(request)
         }
         .onReceive(NotificationCenter.default.publisher(for: Autopilot.details)) { note in
             detailsPath = (note.object as? String) == "forwards" ? ["forwards"] : []
             showDetails = true
         }
-        .confirmationDialog("Shut down \(machine.name)?", isPresented: $confirmStop, titleVisibility: .visible) {
-            Button("Shut Down", role: .destructive) { finish() }
+        .confirmationDialog("Shut down \(machine.name)?", isPresented: $owner.confirmStop, titleVisibility: .visible) {
+            Button("Shut Down", role: .destructive) { owner.requestShutdown() }
         } message: {
             Text("\(machine.name) is asked to shut down, as if you pressed its power button. It can take a few seconds.")
         }
@@ -320,47 +271,6 @@ struct SessionView: View {
         }
         .onChange(of: pointerNeeded) { PointerLock.set(!$0) }
         .onChange(of: touchActive) { touchModeChanged($0) }
-        .onChange(of: liveMode) { mode in
-            ExternalScreenReport.shared.guest = mode.flatMap { m in externalMode != nil ? (m, guestScale(for: m)) : nil }
-        }
-        .onChange(of: externalMode) { _ in
-            ExternalScreenReport.shared.guest = liveMode.flatMap { m in externalMode != nil ? (m, guestScale(for: m)) : nil }
-        }
-        .onChange(of: gate.blanksExternal(inactive: inactive)) { display.guestHidden = $0 }
-        .onAppear { display.guestHidden = gate.blanksExternal(inactive: inactive) }
-        .onChange(of: scenePhase) { phase in
-            inactive = phase != .active
-            guard phase != .active else {
-                display.refresh()
-                setBackground(false)
-                return
-            }
-            tux_vm_screen_touch_cancel()
-            HardwareKeys.releaseAll()
-            HardwareMouse.shared.releaseButtons()
-            VolumeClicks.shared.releaseButtons()
-            PointerButtons.guest.releaseAll()
-            DeviceStatus.shared.leaveForeground()
-            // An external screen's scene may still be up; then the app is not in the background: the machine runs on,
-            // but the wallet locks and the return asks again.
-            let away = SessionGate.away(scene: phase == .background ? .background : .inactive,
-                                        appInBackground: UIApplication.shared.applicationState == .background, deviceLocking: false)
-            if away.pause { setBackground(true) }
-            else if away.lock { leaveGate() }
-            else if phase == .inactive { setBackground(false) }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
-            if SessionGate.away(scene: .active, appInBackground: false, deviceLocking: true).lock { leaveGate(deviceLocking: true) } // the device locks
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
-            if scenePhase == .active { setBackground(false) } // asks again if the lock left the session away
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            setBackground(true)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            setBackground(false)
-        }
         .onChange(of: showDetails) { showing in
             if showing { HardwareKeys.releaseAll(); StickyKeys.shared.releaseAll() }
         }
@@ -371,41 +281,23 @@ struct SessionView: View {
             if showing { HardwareKeys.releaseAll(); StickyKeys.shared.releaseAll() }
         }
         .onAppear {
+            owner.screenAppeared(machine, close: close)
             UIApplication.shared.isIdleTimerDisabled = true
             HardwareMouse.shared.start()
             VolumeClicks.shared.start()
             tux_vm_set_touch_mode(touchActive ? 1 : 0)
+            if zoomShown { zoomFollowing = Task { await followPointer() } } // back from a leave with the zoom on
         }
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
             zoomFollowing?.cancel()
-            modeTask?.cancel()
-            console.stop()
-            tux_vm_screen_touch_cancel()
-            tux_vm_set_touch_mode(0)
-            StickyKeys.shared.releaseAll()
-            HardwareKeys.releaseAll()
-            HardwareMouse.shared.stop()
-            VolumeClicks.shared.stop()
-            PointerButtons.guest.releaseAll()
-            DeviceStatus.shared.stop()
-            ExternalScreenReport.shared.guest = nil
-            gate.end()
-            KeychainStore.shared.setUnlocked(false)
-            FolderSession.shared.end()
-            ForwardSession.shared.end()
-            additions.stop()
+            owner.screenDisappeared(machine.id)
         }
+        .onChange(of: state) { if $0 == 2 { zoomFollowing?.cancel() } }
         .modifier(ExternalDisplayModifier(presentation: MachinePresentation(display: display, aspect: layoutAspect)))
-        .modifier(ScreenLinkHooks(link: screenLink, display: display, state: state))
-        .task(id: bootAttempt) { await run() }
-        .task { await Sharing.followGuestClipboard() }
-        .task(id: bootAttempt) { await followGuestKeyboard() }
-        .onChange(of: typing) { if !$0 { keyboardFollow.closed() } }
     }
 
     /// When there is something of the app's to point at, iPadOS gets its own pointer back.
-    private var pointerNeeded: Bool { state == 2 || showDetails || wizard != nil || confirmStop || error != nil || shutdownAsked != nil }
+    private var pointerNeeded: Bool { state == 2 || showDetails || wizard != nil || confirmStop || error != nil || shutdownAsked }
 
     // MARK: Layout
 
@@ -655,40 +547,6 @@ struct SessionView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { showRevealHint = false }
     }
 
-    /// A Linux desktop says when the focused program wants text (tux-keyboard): the keyboard comes and goes with it.
-    private func followGuestKeyboard() async {
-        KeyboardFrame.start() // before the console can hide the probe
-        var seq: UInt = 0
-        _ = tux_share_keyboard_wanted(&seq)
-        keyboardFollow = KeyboardFollow(seq: seq)
-        var lastDecision = ""
-        while !Task.isCancelled {
-            let wanted = tux_share_keyboard_wanted(&seq) != 0
-            screenLink.setTextWanted(wanted)
-            // With an iPad linked its wish and its hardware keyboard count too (KeyboardPlacement).
-            let pad = screenLink.padKeyboard
-            let inputs = KeyboardPlacement.Inputs(linked: pad.linked, wish: pad.wish, hideWithHardware: pad.hideWithHardware,
-                                                  phoneHardware: GCKeyboard.coalesced != nil, padHardware: pad.padHardware, wanted: wanted || typing)
-            let venue = KeyboardPlacement.venue(inputs)
-            let text = KeyboardPlacement.text(inputs, venue)
-            if text != lastDecision {
-                lastDecision = text
-                TuxLog.log("keyboard", "decision \(text)")
-            }
-            var could = inputs
-            could.wanted = true
-            let phoneMay = KeyboardPlacement.venue(could) == .phone
-            // A linked iPad that gets the keyboard, or hides it for a hardware keyboard, leaves none on this phone.
-            if pad.linked, !phoneMay, typing { typing = false }
-            // The console has the keys while it shows. A hardware keyboard needs no keyboard on the screen.
-            let allowed = keyboardFollows && state == 1 && !consoleShown && phoneMay
-            // Nor during a drag: the keyboard would cover the pad's keys under the finger. It moves when the drag ends.
-            let held = PointerButtons.guest.anyDown
-            if let show = keyboardFollow.poll(wanted: wanted, seq: seq, typing: typing, allowed: allowed, held: held) { typing = show }
-            try? await Task.sleep(nanoseconds: 200_000_000)
-        }
-    }
-
     /// Linux: the screen and the serial console are both always there; this shows the other one.
     private func viewSwitch(tint: Color = Desk.text) -> some View {
         tool(consoleShown ? "display" : "terminal", consoleShown ? "Show the screen" : "Show the console", tint: tint) { switchView() }
@@ -820,114 +678,6 @@ struct SessionView: View {
         }
     }
 
-    /// The window changed (rotation): the frame moves at once, the guest's mode follows after the debounce.
-    private func windowChanged(_ window: WindowKey) {
-        let full = window.size, insets = window.insets
-        lastWindow = window
-        guard current.followsPhoneScreen, full.width > 0 else { return }
-        // The keyboard raises SwiftUI's bottom inset; the window's own inset does not hold it.
-        let bottom = windowBottom ?? insets.bottom
-        let room = DisplayModePolicy.phoneRoom(safe: insets, windowBottom: bottom, landscape: full.width > full.height,
-                                               whole: wholeScreen(landscape: full.width > full.height))
-        let mode = DisplayModePolicy.phoneMode(window: full, insets: room, nativeScale: Device.nativeScale)
-        guard mode != windowMode else { return }
-        TuxLog.log("display", "window \(Int(full.width))x\(Int(full.height)) pt, safe insets t\(insets.top) l\(insets.left) b\(insets.bottom) (used \(bottom)) r\(insets.right), typing \(typing), "
-                   + "scale \(Device.nativeScale) -> \(mode.w)x\(mode.h)")
-        windowMode = mode
-        guard var f = follower else { return }
-        let pending = f.orientation(mode, now: ProcessInfo.processInfo.systemUptime)
-        follower = f
-        schedule(pending)
-    }
-
-    /// An external screen came or went: the guest follows its size, and the machine remembers it.
-    private func externalChanged(_ pixels: CGSize?) {
-        saveExternalScreen(pixels)
-        TuxLog.log("display", "external screen \(pixels.map { "\(Int($0.width))x\(Int($0.height))" } ?? "gone")")
-        applyLinuxScreen()
-    }
-
-    /// The screen choice changed in settings: the guest takes it at once.
-    private func screenChoiceChanged() {
-        if let lastWindow { windowChanged(lastWindow) } // the phone mode may be stale after a fixed size
-        applyLinuxScreen()
-    }
-
-    /// The target for the saved choice and the screens there now, sent through the follower.
-    private func applyLinuxScreen(rescale: Bool = false) {
-        let m = current
-        let mode = DisplayModePolicy.linuxTarget(fixed: fixedMode(m), live: display.externalPixels,
-                                                 remembered: m.lastExternalScreen.map { CGSize(width: $0.width, height: $0.height) },
-                                                 wantsExternal: m.screenFollowsExternal == true)
-        externalMode = mode
-        TuxLog.log("display", "linux screen choice -> guest \(mode.map { "\($0.w)x\($0.h)" } ?? "phone mode")\(display.isRemote ? " (iPad, scale \(display.externalScale.map { "\($0)" } ?? "auto"))" : "")")
-        guard var f = follower else { return } // before boot, run() reads it
-        let delay = display.isRemote ? ModeFollower.remoteDelay : ModeFollower.externalDelay
-        let pending = f.externalDisplay(mode, now: ProcessInfo.processInfo.systemUptime, delay: delay, rescale: rescale && display.isRemote)
-        follower = f
-        schedule(pending)
-    }
-
-    /// The scale the guest is told with `mode`: 2 on the phone, by height on an external screen.
-    private func guestScale(for mode: GuestMode) -> Double {
-        if externalMode != nil {
-            return DisplayModePolicy.guestScale(shortSide: min(mode.w, mode.h), isPhone: false, requested: display.isRemote ? display.externalScale : nil)
-        }
-        return current.followsPhoneScreen ? 2 : 1
-    }
-
-    private func schedule(_ pending: ModeFollower.Pending?) {
-        modeTask?.cancel()
-        guard let pending else { return }
-        modeTask = Task {
-            while !Task.isCancelled {
-                let wait = pending.at - ProcessInfo.processInfo.systemUptime
-                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9) + 1_000_000) }
-                guard !Task.isCancelled else { return }
-                var f = follower
-                if let m = f?.take(now: ProcessInfo.processInfo.systemUptime) {
-                    let nudge = f?.sameSize == true
-                    follower = f
-                    liveMode = m
-                    let scale = guestScale(for: m)
-                    tux_vm_set_display_scale(scale) // before the mode: the guest reads both when the mode event comes
-                    if nudge {
-                        // The guest reads the scale at a display event, and a same-size mode makes none: shrink for a moment.
-                        tux_vm_set_display(UInt32(max(m.w - 8, 8)), UInt32(m.h))
-                        TuxLog.log("session", "linux screen scale \(scale) only: size nudged \(max(m.w - 8, 8))x\(m.h), then \(m.w)x\(m.h)")
-                        try? await Task.sleep(nanoseconds: 400_000_000)
-                        guard !Task.isCancelled else { return }
-                    }
-                    tux_vm_set_display(UInt32(m.w), UInt32(m.h))
-                    TuxLog.log("session", "linux screen \(m.w)x\(m.h) scale \(scale) (\(externalMode != nil ? "external" : "phone"))")
-                    return
-                }
-                if f?.pending == nil { return }
-            }
-        }
-    }
-
-    private func saveExternalScreen(_ pixels: CGSize?) {
-        guard let pixels else { return }
-        let size = PixelSize(width: Int(pixels.width), height: Int(pixels.height))
-        guard var current = Machines.shared.all.first(where: { $0.id == machine.id }), current.lastExternalScreen != size else { return }
-        current.lastExternalScreen = size
-        Machines.shared.update(current)
-    }
-
-    /// The external screen's guest mode, if a screen is there or shows up within about a second of boot.
-    private func bootExternalMode() async -> GuestMode? {
-        func mode() -> GuestMode? { display.externalPixels.map { DisplayModePolicy.externalMode(pixels: $0) } }
-        if let m = mode() { return m }
-        let present = UIApplication.shared.connectedScenes.contains { $0.session.role == .windowExternalDisplayNonInteractive }
-        guard present else { return nil }
-        for _ in 0..<20 where !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            if let m = mode() { return m }
-        }
-        return nil
-    }
-
     private func moveZoom(toward p: CGPoint) {
         // How much of the screen the view shows, and a margin inside that.
         let shownX = shown.width, shownY = shown.height
@@ -966,7 +716,7 @@ struct SessionView: View {
                 Text("\(machine.name) is taking a while. You can turn it off now; anything not saved on it is lost.")
                     .font(.system(size: 14)).foregroundStyle(Desk.dim)
                 Button("Turn off now") {
-                    tux_vm_stop()
+                    owner.forceStop()
                     close()
                 }
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.bad)
@@ -988,7 +738,7 @@ struct SessionView: View {
     }
 
     private var details: some View {
-        NavigationStack(path: $detailsPath) {
+        NavigationStack(path: $owner.detailsPath) {
             List {
                 Section(phase) {
                     LabeledContent("CPUs on", value: "\(cpusOn) of \(cpus)")
@@ -1071,7 +821,7 @@ struct SessionView: View {
                     Text(problem).font(.footnote).foregroundStyle(Desk.bad)
                 }
                 Button {
-                    if additions.insert() { openWizard(AdditionsWizardRequest()) } // insert does nothing when the CD is in
+                    if additions.insert() { owner.openWizard(AdditionsWizardRequest()) } // insert does nothing when the CD is in
                 } label: {
                     Text(additions.inserted ? AdditionsText.open : AdditionsText.insert)
                 }
@@ -1083,16 +833,6 @@ struct SessionView: View {
                 }
                 Text(AdditionsText.detailsNote).font(.footnote).foregroundStyle(.secondary)
             }
-        }
-    }
-
-    /// Opens the wizard now, or when Details has closed.
-    private func openWizard(_ request: AdditionsWizardRequest) {
-        if showDetails {
-            pendingWizard = request
-            showDetails = false
-        } else {
-            wizard = request
         }
     }
 
@@ -1108,225 +848,8 @@ struct SessionView: View {
         }
     }
 
-    private func run() async {
-        error = nil
-        state = 0
-        userCode = false
-        cpusOn = 0
-        blocksPerSecond = 0
-        framesOut = 0
-        framesIn = 0
-        zoomed = false
-        tux_vm_screen_touch_cancel()
-        controlsHidden = false
-        showRevealHint = false
-        zoomCentre = CGPoint(x: 0.5, y: 0.5)
-        map = nil
-        shutdownAsked = nil
-        shutdownOverdue = false
-        consoleChoice = current.showsConsole == true ? .console : .screen
-        console.reset()
-        console.start()
-        while tux_vm_state() == 3 && !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        guard !Task.isCancelled else { return }
-        gate.end() // a restart asks again
-        KeychainStore.shared.setUnlocked(false)
-        askToOpen()
-        while gate.phase != .open { // a refusal waits here for Try Again or Close
-            guard !Task.isCancelled else { return }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        UIApplication.shared.isIdleTimerDisabled = true
-        HardwareMouse.shared.start()
-        let ram = GuestMemory.prepare(machine)
-        TuxLog.log("session", "available memory \(tux_available_memory() >> 20) MB")
-        guard ram >= 1024 else {
-            error = "There is not room for this machine's memory: it needs a few GB of free storage."
-            return
-        }
-        var buffer = [CChar](repeating: 0, count: 256)
-        JITBootstrap.releaseLingeringDebugger()
-        Sharing.prepare()
-        // After the Face ID check: the folders are private. They stay open while the wallet is locked (decision 6).
-        FolderSession.shared.start(current)
-        ForwardSession.shared.start(current)
-        KeychainStore.shared.attach(machine)
-        KeychainStore.shared.setUnlocked(gate.secretsUnlocked)
-        DeviceStatus.shared.start { [display] in !display.isExternal }
-        EngineTuning.apply()
-        let saved = current
-        var phone = GuestMode(w: saved.screen.width, h: saved.screen.height)
-        if saved.followsPhoneScreen {
-            while windowMode == nil && !Task.isCancelled { try? await Task.sleep(nanoseconds: 50_000_000) }
-            guard !Task.isCancelled, let mode = windowMode else { return }
-            phone = mode
-        }
-        let fixed = fixedMode(saved)
-        let live = fixed == nil ? await bootExternalMode() : nil // a fixed size ignores screens
-        guard !Task.isCancelled else { return }
-        if current.followsPhoneScreen, let latest = windowMode { phone = latest } // rotation during the wait
-        let remembered = saved.lastExternalScreen.map { CGSize(width: $0.width, height: $0.height) }
-        let external = DisplayModePolicy.linuxTarget(fixed: fixed, live: live.map { CGSize(width: $0.w, height: $0.h) },
-                                                 remembered: remembered, wantsExternal: saved.screenFollowsExternal == true)
-        let boot = external ?? phone
-        externalMode = external
-        liveMode = boot
-        follower = ModeFollower(initial: boot, phone: phone, external: external)
-        tux_vm_set_display_scale(guestScale(for: boot))
-        tux_vm_set_display(UInt32(boot.w), UInt32(boot.h))
-        let rc: Int32
-        TuxLog.log("session", "linux screen \(guestScreen.width)x\(guestScreen.height)\(current.followsPhoneScreen ? " (phone native, scale 2)" : "")\(machine.accel == true ? ", graphics acceleration" : "")\(machine.decodesVideo ? ", video decode" : "")\(machine.encodesVideo ? ", video encode" : "")")
-        rc = tux_vm_boot_linux(machine.firmware.path, machine.disk.path, ram, Int32(cpus), machine.accel == true ? 1 : 0,
-                                machine.decodesVideo ? 1 : 0, machine.encodesVideo ? 1 : 0, &buffer, buffer.count)
-        if rc != 0 {
-            error = String(cString: buffer)
-            FolderSession.shared.end()
-            ForwardSession.shared.end()
-            return
-        }
-        started = Date()
-        additions.begin(current) // after the boot: the engine made a new, empty log of events
-        // The prompt on the Installed screen asked for the wizard: it waits at Connect until the guest answers
-        if SetupHint.take(machine.id), additions.insert() { openWizard(AdditionsWizardRequest()) }
-        var used = Machines.shared.all.first { $0.id == machine.id } ?? machine // keeps lastExternalScreen
-        used.lastUsed = started
-        Machines.shared.update(used)
-        var lastBlocks = tux_vm_blocks()
-        var lastTime = Date()
-        var lastGPUFrames = tux_vm_gpu_frames()
-        var lastPerf = [UInt64](repeating: 0, count: Int(TUX_VM_PERF_N))
-        var tick = 0
-        while !Task.isCancelled {
-            state = tux_vm_state()
-            if state == 3 {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                continue
-            }
-            if let asked = shutdownAsked, Date().timeIntervalSince(asked) >= 30 { shutdownOverdue = true }
-            cpusOn = tux_vm_cpus_on()
-            userCode = userCode || tux_vm_guest_el0() != 0
-            let now = Date(), blocks = tux_vm_blocks()
-            blocksPerSecond = Double(blocks &- lastBlocks) / max(now.timeIntervalSince(lastTime), 0.001)
-            lastBlocks = blocks
-            lastTime = now
-            framesOut = tux_vm_net_frames(1)
-            framesIn = tux_vm_net_frames(0)
-            helperRunning = Sharing.helperRunning
-            log = Array(TuxLog.recentLines(200))
-            let heat = ProcessInfo.processInfo.thermalState
-            if heat.rawValue != thermalState.rawValue {
-                thermalState = heat
-                TuxLog.log("session", "thermal state: \(Self.thermalLabel(heat))")
-            }
-            if state == 2 {
-                typing = false
-                showDetails = false
-                wizard = nil
-                additions.stop()
-                confirmStop = false
-                zoomFollowing?.cancel()
-                StickyKeys.shared.releaseAll()
-                HardwareKeys.releaseAll()
-                HardwareMouse.shared.stop()
-                UIApplication.shared.isIdleTimerDisabled = false
-                gate.end() // no machine runs: the wallet locks
-                KeychainStore.shared.setUnlocked(false)
-                FolderSession.shared.end()
-                ForwardSession.shared.end()
-                let outcome = tux_vm_exit_outcome()
-                if shutdownAsked != nil && outcome == Int32(TUX_VM_OUTCOME_SHUTDOWN.rawValue) {
-                    close() // the person asked for it: no stopped card
-                    break
-                }
-                TuxLog.log("session", "showing stopped machine: \(String(cString: tux_vm_exit_reason()))")
-                if outcome == Int32(TUX_VM_OUTCOME_RESTART.rawValue) && tux_vm_can_start() != 0 {
-                    bootAttempt += 1
-                }
-                break
-            }
-            tick += 1
-            if tick % 10 == 0 {
-                let gpuFrames = tux_vm_gpu_frames()
-                TuxLog.log("perf", "blocks/s \(String(format: "%.0f", blocksPerSecond)), GPU frames/10s \(gpuFrames &- lastGPUFrames), "
-                             + "network tx \(framesOut), rx \(framesIn), dns \(tux_vm_dns(0)) answered \(tux_vm_dns(2)) unanswered, "
-                             + "thermal \(Self.thermalLabel(heat))")
-                lastGPUFrames = gpuFrames
-                ThermalProbe.shared.sampleLater()
-                var perf = [UInt64](repeating: 0, count: Int(TUX_VM_PERF_N))
-                tux_vm_perf(&perf)
-                let d = zip(perf, lastPerf).map { $0 &- $1 }
-                lastPerf = perf
-                let pcs = (0..<8).map { tux_vm_cpu_pc(Int32($0)) }.filter { $0 != 0 }.map { String($0, radix: 16) }
-                TuxLog.log("perf", "engine/10s exc \(d[0]) irq \(d[1]) tlbflush \(d[2]) translated \(d[3]) "
-                             + "drops smc \(d[4]) ic \(d[5]) full \(d[6]) ijcreset \(d[7]) wfi \(d[8]) | "
-                             + "entries fill \(d[9]) kick \(d[10]) exc \(d[11]) irq \(d[12]) cached \(d[13]) miss \(d[14]) | "
-                             + "pc \(pcs.joined(separator: " "))")
-                JITBootstrap.releaseLingeringDebugger()
-            }
-            if tick % 30 == 0 { TuxLog.logFootprint("session") } // how close to the limit, for a memory kill leaves no crash report
-            if tick % 60 == 0 { MachinePreview.save(for: machine) }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-        }
-    }
-
     private func stopTapped() {
         if state == 1 { confirmStop = true } else { close() }
-    }
-
-    /// The machine pauses while the app is away, so iOS freezing it does not jump the guest's clock (RCU stalls).
-    /// A machine with graphics acceleration always pauses, even while it plays sound: iOS allows no Metal work in the background.
-    /// Every machine locks in the background and asks for Face ID when the app comes back (SessionGate).
-    private func setBackground(_ away: Bool) {
-        if away {
-            leaveGate()
-        } else if gate.phase == .away {
-            askToOpen() // resumes when it passes
-            return
-        } else if gate.covered {
-            return
-        }
-        let was = tux_vm_paused() != 0
-        tux_vm_set_background(away ? 1 : 0) // sound keeps only a machine without acceleration running; it pauses when the sound stops
-        let now = tux_vm_paused() != 0
-        if now != was { TuxLog.log("session", now ? "paused in the background" : "resumed") }
-    }
-
-    /// The wallet locks and the next return asks again (SessionGate.away).
-    private func leaveGate(deviceLocking: Bool = false) {
-        gate.leave(deviceLocking: deviceLocking)
-        guard gate.phase == .away else { return } // still open: Face ID passed in this launch
-        typing = false
-        KeychainStore.shared.setUnlocked(false)
-    }
-
-    private func askToOpen() {
-        switch gate.ask() {
-        case .nothing:
-            return
-        case .opened: // TUX_AUTOPILOT
-            if gate.check == .skippedForTest {
-                TuxLog.log("session", "face id: skipped (TUX_AUTOPILOT); wallet \(gate.secretsUnlocked ? "unlocked by the test" : "locked")")
-            }
-            KeychainStore.shared.setUnlocked(gate.secretsUnlocked)
-            setBackground(false)
-        case .check(let ticket):
-            gateMessage = nil
-            Task { @MainActor in
-                let outcome = await SessionAuth.check(machine.name)
-                switch outcome {
-                case .passed:
-                    gate.checked(ticket, passed: true)
-                    guard gate.secretsUnlocked else { return } // the app left during the check
-                    KeychainStore.shared.setUnlocked(true)
-                    setBackground(false)
-                case .failed(let message):
-                    gate.checked(ticket, passed: false)
-                    gateMessage = message
-                }
-            }
-        }
     }
 
     /// Hides the guest until the check passes. A refusal offers the check again, or leaves.
@@ -1336,14 +859,14 @@ struct SessionView: View {
             if gate.phase == .refused {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("\(machine.name) is locked").font(.system(size: 17, weight: .semibold))
-                    Text(gateMessage ?? "Face ID did not pass.").font(.system(size: 14)).foregroundStyle(Desk.dim)
+                    Text(owner.gateMessage ?? "Face ID did not pass.").font(.system(size: 14)).foregroundStyle(Desk.dim)
                     if state == 1 {
                         Text("Turn Off stops it at once: anything not saved on it is lost.").font(.system(size: 14)).foregroundStyle(Desk.dim)
                     }
                     HStack(spacing: 24) {
-                        Button("Try Again") { askToOpen() }.foregroundStyle(Desk.accentLight)
+                        Button("Try Again") { owner.askToOpen() }.foregroundStyle(Desk.accentLight)
                         Button(state == 1 ? "Turn Off" : "Close") {
-                            if state == 1 { tux_vm_stop() }
+                            if state == 1 { owner.forceStop() }
                             close()
                         }
                         .foregroundStyle(state == 1 ? Desk.bad : Desk.accentLight)
@@ -1358,16 +881,5 @@ struct SessionView: View {
             }
         }
         .frame(width: full.width, height: full.height)
-    }
-
-    private func finish() {
-        if state == 1 {
-            MachinePreview.saveNow(for: machine)
-            tux_vm_power_button()
-            shutdownAsked = Date()
-            shutdownOverdue = false
-            return // the run loop closes the view when the guest is off
-        }
-        close()
     }
 }
