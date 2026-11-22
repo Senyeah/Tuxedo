@@ -18,6 +18,8 @@ final class NewMachineDebug: ObservableObject {
 
     /// The installing fixture to show, by key.
     @Published var installing: String?
+    /// Machines the drive script made, by name, so a check can name one that was cancelled.
+    static var created: [String: UUID] = [:]
 
     static var forcedFree: Int64? { env["TUX_UI_NM_FREE"].flatMap { Int64($0) } }
 
@@ -51,6 +53,7 @@ final class NewMachineDebug: ObservableObject {
         if values["memory"] != nil { store.model.memoryText = values["memory"] ?? "4" }
         if let page = values["page"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                TuxLog.log("ui-drive", "assistant page \(page)")
                 switch page {
                 case "setup": store.path = [.setUp]
                 case "customize": store.path = [.setUp, .customize]
@@ -134,11 +137,13 @@ final class NewMachineDebug: ObservableObject {
             }
         case "nm-create":
             guard let store else { TuxLog.log("ui-drive", "nm-create: no assistant is open"); break }
-            if let id = await store.create() { c.newMachineCreated(id) } else { TuxLog.log("ui-drive", "nm-create: refused") }
+            if let id = await store.create() { created[store.model.machineName] = id; c.newMachineCreated(id) } else { TuxLog.log("ui-drive", "nm-create: refused") }
         case "nm-close": c.showInstall = false
         case "installing": if let m = named(arg) { c.installing = m.id }
         case "keychain":
-            if let m = named(arg) { FirstBootSecret.logPresence(m.id, label: arg) } else { TuxLog.log("firstboot", "item for \(arg): no machine of that name") }
+            if let id = named(arg)?.id ?? created[arg] {
+                FirstBootSecret.logPresence(id, label: "\(arg) (machine \(named(arg) == nil ? "gone" : "listed"))")
+            } else { TuxLog.log("firstboot", "item for \(arg): never made") }
         case "plan":
             if let m = named(arg) {
                 let text = m.firstStart.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? "none"

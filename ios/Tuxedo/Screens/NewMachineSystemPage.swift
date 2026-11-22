@@ -29,7 +29,9 @@ struct NewMachineSystemPage: View {
                     .controlSize(.large)
                     .disabled(store.list != .list || !store.model.canContinue)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar, ignoresSafeAreaEdges: .bottom)
             }
             .task { await installer.refresh() }
     }
@@ -92,6 +94,7 @@ struct NewMachineSystemList: View {
             }
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .disabled(!option.isAvailable)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(option.system.title), \(option.detail)")

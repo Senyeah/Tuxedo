@@ -120,7 +120,9 @@ struct NewMachineInstallingBody: View {
                     .tuxProminent()
                     .controlSize(.large)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar, ignoresSafeAreaEdges: .bottom)
             }
         }
     }

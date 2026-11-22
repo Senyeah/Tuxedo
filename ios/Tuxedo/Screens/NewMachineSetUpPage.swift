@@ -89,9 +89,11 @@ struct NewMachineSetUpPage: View {
             .controlSize(.large)
             .disabled(!store.canCreate || store.creating)
             .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(.bar, ignoresSafeAreaEdges: .bottom)
         }
-        .onAppear { store.refreshStorage() }
+        .onAppear { store.refreshStorage(); TuxLog.log("newmachine", "Set Up appeared") }
         .onChange(of: m.system) { _, _ in store.refreshStorage() }
         .onChange(of: focus) { old, _ in if let old { store.touch(old) } }
         .scrollDismissesKeyboard(.interactively)
