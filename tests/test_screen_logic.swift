@@ -113,7 +113,11 @@ struct ScreenLogicTests {
     static func scroll() {
         var s = ScrollConverter()
         let (h, v) = s.hiRes(0, 1)
-        check(h == 0 && v == 4 * ScrollConverter.units(1, scale: 0.3), "up is positive")
+        check(h == 0 && v == 120, "up is positive, one wheel notch is 120")
+        let second = s.hiRes(0, 1)
+        check(second.vertical == 120, "the same notch value again still counts")
+        let pad = s.hiRes(0, 2.5)
+        check(pad.vertical == 4 * ScrollConverter.units(2.5, scale: 0.3), "a trackpad value gets the curve")
         var r = ScrollConverter()
         let back = r.hiRes(0, 1, reverse: true)
         check(back.vertical == -v, "reverse flips")

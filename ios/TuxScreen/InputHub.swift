@@ -30,6 +30,7 @@ final class InputHub {
     private var rawButtons: UInt8 = 0
     private var mice: [GCMouse] = []
     private var moves = 0
+    private var scrolls = 0
     private var lastLock: Bool?
     private var keyboards: [GCKeyboard] = []
     private var observers: [NSObjectProtocol] = []
@@ -198,6 +199,8 @@ final class InputHub {
     private func scrolled(_ first: Float, _ second: Float) {
         guard attached else { return }
         let (h, v) = scroll.hiRes(first, second)
+        scrolls += 1
+        if scrolls <= 5 { ScreenLog.log("mouse", "scroll raw=(\(first),\(second)) sent wheel=\(v) pan=\(h)") }
         guard h != 0 || v != 0 else { return }
         mouse.scroll(wheel: Int(v), pan: Int(h))
         wake()

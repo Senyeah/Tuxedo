@@ -90,12 +90,20 @@ struct ScrollConverter {
         lastX = x
         lastY = y
         // A Magic Keyboard calls twice for one move, each time with a stale axis: only a changed one counts.
+        // A wheel repeats the same value for each notch, so with one axis at rest each call counts.
+        let both = x != 0 && y != 0
         let mostlyX = abs(x) > 2 * abs(y), mostlyY = abs(y) > 2 * abs(x)
-        let horizontalRaw = xChanged && !mostlyY ? x : 0
-        let verticalRaw = yChanged && !mostlyX ? y : 0
+        let horizontalRaw = (xChanged || !both) && !mostlyY ? x : 0
+        let verticalRaw = (yChanged || !both) && !mostlyX ? y : 0
         let way: Int32 = reverse ? -1 : 1
-        return (way * Self.units(horizontalRaw, scale: scale) * Self.hiResPerStep,
-                way * Self.units(verticalRaw, scale: scale) * Self.hiResPerStep)
+        return (way * Self.amount(horizontalRaw, scale: scale), way * Self.amount(verticalRaw, scale: scale))
+    }
+
+    /// In 1/120 notch. A wheel gives whole numbers, one for each notch; a trackpad gives fractions and gets the curve.
+    static func amount(_ value: Float, scale: Float) -> Int32 {
+        guard value.isFinite, value != 0 else { return 0 }
+        if value == value.rounded(), abs(value) <= 10 { return Int32(value) * 120 }
+        return units(value, scale: scale) * hiResPerStep
     }
 
     /// A square root, so a hard flick does not jump a page, capped at 32 steps.
