@@ -71,12 +71,34 @@ struct FreeUpPlan: Equatable {
         }
         let title = "Delete \(list.count) \(noun)?"
         let message: String
-        if list.count == 1 {
-            message = "“\(list[0].name)” is the only copy of its disk. You cannot undo this."
-        } else {
+        if kept.count == 1 && list.count == 1 {
+            message = "“\(kept[0].name)” is the only copy of its disk. You cannot undo this."
+        } else if kept.isEmpty {
+            message = list.count == 1 ? "This deletes the exported folder “\(list[0].name)”. You cannot undo this."
+                                      : "This deletes the exported folders. You cannot undo this."
+        } else if exports.isEmpty {
             message = "These are the only copies of their disks. You cannot undo this."
+        } else {
+            message = "Some of these may be the only copy of a disk. You cannot undo this."
         }
         return Confirmation(title: title, message: message)
+    }
+
+    /// Whether an item may still be deleted, against the facts at the moment of the delete.
+    /// A download file a queued install or an installing machine needs is never deleted; neither is an export that is being written.
+    static func stillSafe(_ item: Item, facts: StorageFacts) -> Bool {
+        switch item.group {
+        case .unfinishedDownloads, .savedSystemFiles:
+            return !item.urls.contains { DownloadNames.belongs($0.lastPathComponent, to: facts.held) }
+        case .exports:
+            return !item.urls.contains {
+                let name = $0.lastPathComponent
+                let plain = name.hasSuffix(StorageLayout.partialSuffix) ? String(name.dropLast(StorageLayout.partialSuffix.count)) : name
+                return facts.exporting.contains(name) || facts.exporting.contains(plain)
+            }
+        case .keptMachines:
+            return true
+        }
     }
 
     /// The plan for a report: saved files that no queued install uses, unfinished downloads that no row owns,

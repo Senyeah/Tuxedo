@@ -21,7 +21,6 @@ struct SettingsView: View {
     @AppStorage(EngineTuning.superblocksKey) private var superblocks = false
     @AppStorage(JITBootstrap.codeCacheKey) private var codeCacheMB = JITBootstrap.defaultCodeCacheMB
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
-    @AppStorage(LinuxCatalogue.urlKey) private var linuxCatalogueURL = ""
     @AppStorage(KeyboardFollow.storageKey) private var keyboardFollows = true
     @ObservedObject private var screen = ExternalScreenReport.shared
 
@@ -185,15 +184,6 @@ struct SettingsView: View {
                 Section("Linux keyboard") {
                     Toggle("Show the keyboard when Linux wants text", isOn: $keyboardFollows)
                     Text("The keyboard comes up when a text field or a terminal on the Linux desktop has the focus, and goes away after. Programs that run through XWayland do not ask for it: use the keyboard button for them.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                .listRowBackground(Desk.card)
-                Section("Linux images") {
-                    TextField(CatalogueSource.builtIn.absoluteString, text: $linuxCatalogueURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    Text("Where Tuxedo reads the list of Linux images it can download (linux-images.json). Leave it empty to use the built-in address.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Desk.card)

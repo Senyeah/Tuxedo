@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// Where Tuxedo's user-visible folders sit. `Removed Machines` is made by the machine list (Keep Files); this is the one place that names it.
+/// Folder names under Documents and Application Support; `Removed Machines` is the folder name planned for kept machines (not written by this code).
 enum StorageLayout {
     static let removedMachinesFolder = "Removed Machines"
     static let exportsFolder = "Exports"
@@ -34,6 +34,50 @@ struct StorageNode: Equatable {
     func child(_ name: String) -> StorageNode? { children.first { $0.name == name } }
 }
 
+/// What decides, at the moment of a delete, whether a file is still in use.
+struct StorageFacts: Equatable {
+    /// Images an install still wants (queue entries not done or cancelled, and installing machine records).
+    var held: [LinuxImage] = []
+    /// Folder names in Exports that an export writes now.
+    var exporting: Set<String> = []
+}
+
+/// The file names the installer and the transfer use for an image. One list, matched exactly.
+enum DownloadNames {
+    static let diskSuffix = ".hvsparse.lzfse"
+
+    static func names(_ image: LinuxImage) -> (disk: String, firmware: String) {
+        let f = LinuxDownload.files(image, in: URL(fileURLWithPath: "/"))
+        return (f.disk.lastPathComponent, f.firmware.lastPathComponent)
+    }
+
+    /// The final names, then each with ".part" and ".part.validator" (LinuxTransfer.Step).
+    static func exact(_ image: LinuxImage) -> [String] {
+        let n = names(image)
+        return [n.disk, n.firmware].flatMap { [$0, $0 + ".part", $0 + ".part.validator"] }
+    }
+
+    /// The final name a part-like name is for, by suffix only: "<final>.part", "<final>.part.validator" or "<final>.part.next.<digits>".
+    /// The caller checks the result against names it knows.
+    static func base(ofPartLike name: String) -> String? {
+        for suffix in [".part.validator", ".part"] where name.hasSuffix(suffix) { return String(name.dropLast(suffix.count)) }
+        guard let range = name.range(of: ".part.next.", options: .backwards) else { return nil }
+        let tail = name[range.upperBound...]
+        guard !tail.isEmpty, tail.allSatisfy(\.isASCII), tail.allSatisfy(\.isNumber) else { return nil }
+        return String(name[..<range.lowerBound])
+    }
+
+    /// The file is one of these images' (final, part, validator or parked part).
+    static func belongs(_ name: String, to images: [LinuxImage]) -> Bool {
+        for image in images {
+            if exact(image).contains(name) { return true }
+            let n = names(image)
+            if let base = base(ofPartLike: name), base == n.disk || base == n.firmware { return true }
+        }
+        return false
+    }
+}
+
 /// What the app knows besides the disk: the machine records, the queue, the catalogue, the free space.
 struct StorageInput {
     struct MachineFact: Equatable {
@@ -50,7 +94,7 @@ struct StorageInput {
     var documentsURL: URL
     var documents: StorageNode?
     var records: [MachineFact] = []
-    /// Images the install queue still wants: its files are in use. Any phase but done and cancelled.
+    /// Images the install queue still wants: its files are in use. Any phase but done and cancelled, and installing machine records.
     var held: [LinuxImage] = []
     /// The catalogue (fresh or saved), for names. May be empty.
     var known: [LinuxImage] = []
@@ -61,6 +105,8 @@ struct StorageInput {
     var installNeeded: Int64 = 0
     /// Some folder could not be read.
     var unreadable = false
+
+    var facts: StorageFacts { StorageFacts(held: held, exporting: exporting) }
 }
 
 /// What Tuxedo keeps on the device. Pure: a file listing in, a report out.
@@ -154,11 +200,6 @@ struct StorageReport: Equatable {
     /// How short the queue is of space now, by the install rule; nil when it fits or no figure is known.
     var installShortBy: Int64? { InstallSpace.shortBy(needed: installNeeded, free: freeBytes) }
 
-    /// Whether one more install of this image fits: what is left to download, the decoded file and the disk together, and the margin.
-    func installVerdict(_ image: LinuxImage, alreadyDownloaded: Int64 = 0) -> InstallSpace.Verdict {
-        InstallSpace.verdict(needed: InstallSpace.peak(unpacked: image.unpackedBytes, downloadLeft: image.downloadBytes - alreadyDownloaded), free: freeBytes)
-    }
-
     /// Something a person may free: what a plan can list.
     var hasFreeable: Bool { !saved.filter { !$0.inUse }.isEmpty || !unfinished.isEmpty || !kept.isEmpty || !exports.isEmpty }
 }
@@ -201,64 +242,53 @@ enum StorageReports {
         }
     }
 
-    /// File names of one entry, as the installer writes them.
-    private static func names(_ image: LinuxImage) -> (disk: String, firmware: String) {
-        let f = LinuxDownload.files(image, in: URL(fileURLWithPath: "/"))
-        return (f.disk.lastPathComponent, f.firmware.lastPathComponent)
-    }
-
-    private static let diskSuffix = ".hvsparse.lzfse"
-
-    /// The name a part file is for: everything before ".part".
-    private static func partBase(_ name: String) -> String? {
-        guard let range = name.range(of: ".part") else { return nil }
-        let rest = name[range.upperBound...]
-        guard rest.isEmpty || rest.hasPrefix(".") else { return nil } // .part, .part.validator, .part.next.N
-        return String(name[..<range.lowerBound])
-    }
-
     private static func downloadsPart(_ folder: StorageNode, _ input: StorageInput, _ r: inout StorageReport) {
         let dir = input.machinesURL.appendingPathComponent(StorageLayout.linuxImagesFolder, isDirectory: true)
-        let heldNames = input.held.map(names)
+        var images: [String: LinuxImage] = [:]
+        for image in input.known + input.held { images[image.key] = images[image.key] ?? image }
+        let heldNames = input.held.map(DownloadNames.names)
         let heldDisks = Set(heldNames.map(\.disk)), heldFirmware = Set(heldNames.map(\.firmware))
-        let knownByDisk = Dictionary(input.known.map { (names($0).disk, $0) }, uniquingKeysWith: { a, _ in a })
+        let knownByDisk = Dictionary(images.values.map { (DownloadNames.names($0).disk, $0) }, uniquingKeysWith: { a, _ in a })
+        let firmwareNames = Set(images.values.map { DownloadNames.names($0).firmware })
+        let finalNames = Set(knownByDisk.keys).union(firmwareNames)
 
         var finalDisks: [StorageNode] = []
         var firmware: [String: StorageNode] = [:]
         var parts: [String: [StorageNode]] = [:]
         for file in folder.children where !file.isDirectory {
-            if let base = partBase(file.name) {
-                parts[base, default: []].append(file)
-            } else if file.name.hasSuffix(diskSuffix) {
+            if knownByDisk[file.name] != nil {
                 finalDisks.append(file)
-            } else if file.name.hasPrefix("u-boot-"), file.name.hasSuffix(".bin") {
+            } else if firmwareNames.contains(file.name) {
                 firmware[file.name] = file
+            } else if let base = DownloadNames.base(ofPartLike: file.name), finalNames.contains(base) {
+                parts[base, default: []].append(file)
             } else {
-                r.otherBytes += file.total
+                r.otherBytes += file.total // no known image names it: never offered
             }
         }
         for sub in folder.children where sub.isDirectory { r.otherBytes += sub.total }
 
-        // Who needs each firmware file: a saved disk of a known entry, or a queued install.
+        // A disk file of any kind in the folder, known or not.
+        func diskLike(_ name: String) -> Bool { name.hasSuffix(DownloadNames.diskSuffix) || name.contains(DownloadNames.diskSuffix + ".part") }
+        let diskLikeFiles = folder.children.filter { !$0.isDirectory && diskLike($0.name) }.map(\.name)
+
         var claimed = Set<String>()
         for disk in finalDisks.sorted(by: { $0.name < $1.name }) {
-            let image = knownByDisk[disk.name]
+            guard let image = knownByDisk[disk.name] else { continue }
             let inUse = heldDisks.contains(disk.name)
             var bytes = disk.total
             var urls = [dir.appendingPathComponent(disk.name)]
-            if let image {
-                let fw = names(image).firmware
-                let sharers = finalDisks.filter { knownByDisk[$0.name].map { names($0).firmware } == fw }
-                if let file = firmware[fw], !heldFirmware.contains(fw), sharers.count == 1 {
-                    bytes += file.total
-                    urls.append(dir.appendingPathComponent(fw))
-                    claimed.insert(fw)
-                }
+            // firmware goes with the disk only when this is the one disk file in the folder
+            let fw = DownloadNames.names(image).firmware
+            let ownDisk = diskLikeFiles.filter { $0 == disk.name || DownloadNames.base(ofPartLike: $0) == disk.name }
+            if let file = firmware[fw], !heldFirmware.contains(fw), parts[fw] == nil, ownDisk.count == diskLikeFiles.count {
+                bytes += file.total
+                urls.append(dir.appendingPathComponent(fw))
+                claimed.insert(fw)
             }
-            r.saved.append(.init(id: disk.name, name: image?.name ?? stem(disk.name), bytes: bytes, date: disk.modified,
-                                 inUse: inUse, urls: urls, image: image))
+            r.saved.append(.init(id: disk.name, name: image.name, bytes: bytes, date: disk.modified, inUse: inUse, urls: urls, image: image))
         }
-        // firmware no saved row owns alone: shared, held, or of no known entry
+        // firmware no saved row owns alone: shared, held, or with other disk files around
         for (name, file) in firmware.sorted(by: { $0.key < $1.key }) where !claimed.contains(name) {
             if heldFirmware.contains(name) { r.inProgressBytes += file.total } else { r.otherBytes += file.total }
         }
@@ -270,14 +300,9 @@ enum StorageReports {
                 continue
             }
             let image = knownByDisk[base]
-            r.unfinished.append(.init(id: base, name: image?.name ?? stem(base), bytes: bytes, date: group.compactMap(\.modified).max(),
+            r.unfinished.append(.init(id: base, name: image?.name ?? base, bytes: bytes, date: group.compactMap(\.modified).max(),
                                       urls: group.map { dir.appendingPathComponent($0.name) }.sorted { $0.path < $1.path }, image: image))
         }
-    }
-
-    /// "debian-console-20261115.hvsparse.lzfse" shows as "debian-console-20261115".
-    private static func stem(_ name: String) -> String {
-        name.hasSuffix(diskSuffix) ? String(name.dropLast(diskSuffix.count)) : name
     }
 
     // MARK: Documents
@@ -317,8 +342,8 @@ enum StorageReports {
 
 enum StorageWalk {
     /// The tree under a folder, by allocated size (`totalFileAllocatedSize`, so a sparse disk counts what it holds).
-    /// A link is not followed. `unreadable` is set when a folder could not be listed. Call it off the main thread.
-    nonisolated static func tree(_ url: URL, unreadable: inout Bool, depth: Int = 8) -> StorageNode? {
+    /// A link is not followed and the depth has no cut, so a folder that is deleted whole is counted whole. `unreadable` is set when a folder could not be listed. Call it off the main thread.
+    nonisolated static func tree(_ url: URL, unreadable: inout Bool) -> StorageNode? {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey]
         guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
         let name = url.lastPathComponent
@@ -327,12 +352,11 @@ enum StorageWalk {
             let size = values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? 0
             return .file(name, Int64(size), modified: values.contentModificationDate)
         }
-        guard depth > 0 else { return .dir(name, modified: values.contentModificationDate) }
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else {
             unreadable = true
             return .dir(name, modified: values.contentModificationDate)
         }
-        let children = names.sorted().compactMap { tree(url.appendingPathComponent($0), unreadable: &unreadable, depth: depth - 1) }
+        let children = names.sorted().compactMap { tree(url.appendingPathComponent($0), unreadable: &unreadable) }
         return .dir(name, modified: values.contentModificationDate, children)
     }
 
@@ -346,17 +370,20 @@ enum StorageWalk {
         }.value
     }
 
-    /// Removes what plan items name. A path that is already gone is not a failure; returns the bytes that went.
+    /// Removes the items that are still safe against `facts`; a path already gone is not a failure.
+    /// Returns the bytes freed and the ids it left alone.
     @discardableResult
-    nonisolated static func remove(_ items: [FreeUpPlan.Item]) -> Int64 {
+    nonisolated static func remove(_ items: [FreeUpPlan.Item], facts: StorageFacts) -> (freed: Int64, skipped: [String]) {
         var freed: Int64 = 0
+        var skipped: [String] = []
         for item in items {
+            guard FreeUpPlan.stillSafe(item, facts: facts) else { skipped.append(item.id); continue }
             var gone = true
             for url in item.urls where FileManager.default.fileExists(atPath: url.path) {
                 do { try FileManager.default.removeItem(at: url) } catch { gone = false }
             }
             if gone { freed += item.bytes }
         }
-        return freed
+        return (freed, skipped)
     }
 }

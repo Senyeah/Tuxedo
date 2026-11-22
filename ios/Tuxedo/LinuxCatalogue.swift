@@ -52,35 +52,53 @@ enum LinuxCatalogue {
     /// A catalogue is a few KB; anything near this is not one.
     static let maxCatalogueBytes = 1 << 20
 
-    private struct File: Decodable { var images: [LinuxImage] }
+    /// A list and the entries left out of it, each with its reason.
+    struct Parsed: Equatable {
+        var images: [LinuxImage]
+        var dropped: [String]
+    }
 
     /// File names in the catalogue may be relative: the packages sit next to linux-images.json.
-    static func decode(_ data: Data, base: URL) throws -> [LinuxImage] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], var list = root["images"] as? [[String: Any]] else {
+    /// Entries are read one by one: a bad entry is dropped with a reason, and a repeated id keeps the first.
+    static func parseEntries(_ data: Data, base: URL) throws -> Parsed {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let list = root["images"] as? [[String: Any]] else {
             throw LinuxError.text("The catalogue has no list of images.")
         }
         if let format = root["format"] {
             guard let n = format as? Int, n >= 1 else { throw LinuxError.text("The catalogue has a format that is not a number.") }
             if n > supportedFormat { throw CatalogueFailure(.needsNewerApp, detail: "catalogue format \(n); this app reads \(supportedFormat)") }
         }
-        for i in list.indices {
+        var out = Parsed(images: [], dropped: [])
+        var seen = Set<String>()
+        for (index, raw) in list.enumerated() {
+            var entry = raw
             for key in ["diskURL", "firmwareURL"] {
-                if let s = list[i][key] as? String, let u = URL(string: s, relativeTo: base)?.absoluteURL { list[i][key] = u.absoluteString }
+                if let s = entry[key] as? String, let u = URL(string: s, relativeTo: base)?.absoluteURL { entry[key] = u.absoluteString }
             }
-            // optional fields are read when well formed and left out when not
-            if !(list[i]["reservedUsers"] is [String]) { list[i]["reservedUsers"] = nil }
-            if !(list[i]["touch"] is Bool) { list[i]["touch"] = nil }
+            // hints for the screen: read when well formed, left out when not
+            if !(entry["reservedUsers"] is [String]) { entry["reservedUsers"] = nil }
+            if !(entry["touch"] is Bool) { entry["touch"] = nil }
+            let label = "entry \(index + 1) (\(entry["id"] as? String ?? "no id"))"
+            do {
+                let json = try JSONSerialization.data(withJSONObject: entry)
+                let image = try JSONDecoder().decode(LinuxImage.self, from: json)
+                try validate(image)
+                guard seen.insert(image.id).inserted else { out.dropped.append("\(label): the id is used by an earlier entry"); continue }
+                out.images.append(image)
+            } catch let error as LinuxError {
+                out.dropped.append("\(label): \(error.message)")
+            } catch {
+                out.dropped.append("\(label): not in the format Tuxedo expects")
+            }
         }
-        do {
-            let fixed = try JSONSerialization.data(withJSONObject: ["images": list])
-            let images = try JSONDecoder().decode(File.self, from: fixed).images
-            try images.forEach(validate)
-            return images
-        } catch let error as LinuxError {
-            throw error
-        } catch {
-            throw LinuxError.text("The catalogue is not in the format Tuxedo expects (\(error.localizedDescription)).")
-        }
+        return out
+    }
+
+    /// The entries that read, or an error when none do.
+    static func decode(_ data: Data, base: URL) throws -> [LinuxImage] {
+        let parsed = try parseEntries(data, base: base)
+        if parsed.images.isEmpty, let first = parsed.dropped.first { throw LinuxError.text("The catalogue is not in the format Tuxedo expects (\(first)).") }
+        return parsed.images
     }
 
     /// 1 TiB keeps every size sum and shift far from overflow.
@@ -102,12 +120,21 @@ enum LinuxCatalogue {
         guard image.logicalBytes <= Int64(maxDiskGB) << 30 else { throw LinuxError.text("\(image.name) needs a bigger disk than Tuxedo can make.") }
     }
 
-    /// `decode` with one failure type. An empty list is a failure.
-    static func parse(_ data: Data, base: URL) -> Result<[LinuxImage], CatalogueFailure> {
-        guard data.count <= maxCatalogueBytes else { return .failure(CatalogueFailure(.badData, detail: "\(data.count) bytes")) }
+    /// One failure type, and only entries this app can install (see `offered`).
+    /// Nothing left is `empty`; every entry bad is `badData`; every entry needing a newer build is `needsNewerApp`.
+    static func parse(_ data: Data, base: URL, appBuild: Int) -> Result<Parsed, CatalogueFailure> {
+        guard !exceedsCap(Int64(data.count)) else { return .failure(CatalogueFailure(.badData, detail: "\(data.count) bytes")) }
         do {
-            let images = try decode(data, base: base)
-            return images.isEmpty ? .failure(CatalogueFailure(.empty)) : .success(images)
+            var parsed = try parseEntries(data, base: base)
+            if parsed.images.isEmpty {
+                return .failure(parsed.dropped.isEmpty ? CatalogueFailure(.empty) : CatalogueFailure(.badData, detail: parsed.dropped.joined(separator: "; ")))
+            }
+            let usable = offered(parsed.images)
+            parsed.dropped += parsed.images.filter { !usable.contains($0) }.map { "\($0.id): an image for Henge, not offered" }
+            if usable.isEmpty { return .failure(CatalogueFailure(.empty, detail: parsed.dropped.joined(separator: "; "))) }
+            if allNeedNewerApp(usable, appBuild: appBuild) { return .failure(CatalogueFailure(.needsNewerApp, detail: "every entry needs a build above \(appBuild)")) }
+            parsed.images = usable
+            return .success(parsed)
         } catch let failure as CatalogueFailure {
             return .failure(failure)
         } catch {
@@ -118,10 +145,9 @@ enum LinuxCatalogue {
     /// What a person can install: an entry with no guestUser is a Henge image (checkGuest refuses it).
     static func offered(_ images: [LinuxImage]) -> [LinuxImage] { images.filter { !($0.guestUser ?? "").isEmpty } }
 
-    /// Every offered entry needs a newer app.
+    /// Every entry needs a newer app.
     static func allNeedNewerApp(_ images: [LinuxImage], appBuild: Int) -> Bool {
-        let list = offered(images)
-        return !list.isEmpty && list.allSatisfy { ($0.minBuild ?? 0) > appBuild }
+        !images.isEmpty && images.allSatisfy { ($0.minBuild ?? 0) > appBuild }
     }
 
     /// Only a 200 answer has a list; any other status is a server error.
@@ -129,25 +155,45 @@ enum LinuxCatalogue {
         status == 200 ? .success(data) : .failure(CatalogueFailure.status(status))
     }
 
-    /// One request. A non-200 answer is a server error; no answer is offline.
+    static func exceedsCap(_ bytes: Int64) -> Bool { bytes > Int64(maxCatalogueBytes) }
+
+    /// The whole fetch, body included, ends after this.
+    static let fetchSeconds: TimeInterval = 30
+
+    /// The cap and the time limit apply while the body arrives.
     static func fetchData(_ url: URL) async -> Result<Data, CatalogueFailure> {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 20
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = fetchSeconds
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            return answer(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+            let (bytes, response) = try await session.bytes(for: request)
+            if case .failure(let f) = answer(Data(), status: (response as? HTTPURLResponse)?.statusCode ?? 0) { return .failure(f) }
+            if exceedsCap(response.expectedContentLength) { return .failure(.transport(URLError(.dataLengthExceedsMaximum))) }
+            let deadline = Date().addingTimeInterval(fetchSeconds)
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count % 4096 == 0 {
+                    if exceedsCap(Int64(data.count)) { return .failure(.transport(URLError(.dataLengthExceedsMaximum))) }
+                    if Date() > deadline { return .failure(.transport(URLError(.timedOut))) }
+                }
+            }
+            if exceedsCap(Int64(data.count)) { return .failure(.transport(URLError(.dataLengthExceedsMaximum))) }
+            return .success(data)
         } catch {
             return .failure(CatalogueFailure.transport(error))
         }
     }
 
-    /// Fetches from the chosen address, falls back to the saved list, saves a good one. A cancelled load returns nil.
-    static func load(now: Date = Date()) async -> Result<CatalogueOutcome, CatalogueFailure>? {
-        let source = sourceURL
+    /// Fetches `source`, falls back to the saved list, saves a good one. Nil when cancelled or `source` is no longer the address in use.
+    static func load(source: URL, now: Date = Date()) async -> Result<CatalogueOutcome, CatalogueFailure>? {
         let fetched = await fetchData(source)
-        if Task.isCancelled { return nil }
-        let resolved = CatalogueResolve.resolve(fetched, source: source, saved: CatalogueStore.read(), now: now)
+        if Task.isCancelled || !CatalogueSource.same(source, sourceURL) { return nil }
+        let resolved = CatalogueResolve.resolve(fetched, source: source, saved: CatalogueStore.read(), now: now, appBuild: appBuild)
         if let cache = resolved.newCache { CatalogueStore.write(cache) }
         return resolved.result
     }
@@ -223,6 +269,8 @@ enum CatalogueSource {
 struct CatalogueFailure: LocalizedError, Equatable {
     enum Kind: String, CaseIterable {
         case offline, empty, badData, needsNewerApp, serverError
+        /// The override address could not be read, whatever the reason.
+        case customAddress
 
         /// What happened.
         var title: String {
@@ -231,6 +279,7 @@ struct CatalogueFailure: LocalizedError, Equatable {
             case .empty: return "No system is available now."
             case .badData, .serverError: return "Tuxedo cannot read the list of systems."
             case .needsNewerApp: return "These systems need a newer Tuxedo."
+            case .customAddress: return "Tuxedo cannot load the list from its custom address."
             }
         }
 
@@ -241,10 +290,11 @@ struct CatalogueFailure: LocalizedError, Equatable {
             case .empty: return "Try again later."
             case .badData, .serverError: return "This is a problem on our side. Try again later."
             case .needsNewerApp: return "Update Tuxedo in the App Store."
+            case .customAddress: return ""
             }
         }
 
-        var message: String { "\(title) \(hint)" }
+        var message: String { hint.isEmpty ? title : "\(title) \(hint)" }
 
         /// The last good list stands in. An empty list and a newer format are answers to act on, not to hide.
         var usesSavedList: Bool { self == .offline || self == .serverError || self == .badData }
@@ -253,16 +303,19 @@ struct CatalogueFailure: LocalizedError, Equatable {
     var kind: Kind
     /// For the log only.
     var detail: String
+    /// The override address, for `customAddress`.
+    var address: String?
 
-    init(_ kind: Kind, detail: String = "") {
+    init(_ kind: Kind, detail: String = "", address: String? = nil) {
         self.kind = kind
         self.detail = detail
+        self.address = address
     }
 
-    var errorDescription: String? { kind.message }
+    /// The text: the kind's, or for `customAddress` one that names the address.
+    var message: String { kind == .customAddress ? "Tuxedo cannot load the list from \(address ?? "its custom address")." : kind.message }
 
-    /// Over a saved list that stands in because there is no internet.
-    static let offlineNote = "You are offline. The download starts when the internet returns."
+    var errorDescription: String? { message }
 
     static func status(_ code: Int) -> CatalogueFailure { CatalogueFailure(.serverError, detail: "HTTP \(code)") }
 
@@ -314,37 +367,47 @@ struct CatalogueOutcome: Equatable {
     var source: URL
     /// Nil: the list is fresh.
     var saved: Saved?
+    /// Entries left out, each with its reason; for the log.
+    var dropped: [String] = []
 
-    /// Text over a saved list; only offline has one.
-    var note: String? { saved?.because == .offline ? CatalogueFailure.offlineNote : nil }
+    /// Text over a saved list, with its date.
+    func note(locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        guard let saved else { return nil }
+        let date = saved.at.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: timeZone))
+        let lead = saved.because == .offline ? "You are offline." : "The list could not be refreshed."
+        return "\(lead) Showing the list saved on \(date)."
+    }
 }
 
 enum CatalogueResolve {
-    /// The list to show and the cache to write, from one fetch. A saved list stands in only for the same address,
-    /// only while it still reads, and only for a failure that `usesSavedList`. An old date is not a reason to drop it.
-    static func resolve(_ fetched: Result<Data, CatalogueFailure>, source: URL, saved: CatalogueCache?, now: Date)
+    /// The list to show and the cache to write, from one fetch.
+    static func resolve(_ fetched: Result<Data, CatalogueFailure>, source: URL, saved: CatalogueCache?, now: Date, appBuild: Int)
         -> (result: Result<CatalogueOutcome, CatalogueFailure>, newCache: CatalogueCache?) {
-        let failure: CatalogueFailure
+        var failure: CatalogueFailure
         switch fetched {
         case .success(let data):
-            switch LinuxCatalogue.parse(data, base: source) {
-            case .success(let images):
-                return (.success(CatalogueOutcome(images: images, source: source, saved: nil)),
+            switch LinuxCatalogue.parse(data, base: source, appBuild: appBuild) {
+            case .success(let parsed):
+                return (.success(CatalogueOutcome(images: parsed.images, source: source, saved: nil, dropped: parsed.dropped)),
                         CatalogueCache(source: source.absoluteString, savedAt: now, json: data))
             case .failure(let f): failure = f
             }
         case .failure(let f):
             failure = f
         }
-        if failure.kind.usesSavedList, let list = savedList(saved, source: source, because: failure.kind) { return (.success(list), nil) }
+        if failure.kind.usesSavedList, let list = savedList(saved, source: source, because: failure.kind, appBuild: appBuild) { return (.success(list), nil) }
+        // an unreadable override gets its own text; an answer (empty, newer app) keeps its kind
+        if failure.kind.usesSavedList, !CatalogueSource.same(source, CatalogueSource.builtIn) {
+            failure = CatalogueFailure(.customAddress, detail: "\(failure.kind.rawValue) \(failure.detail)", address: source.absoluteString)
+        }
         return (.failure(failure), nil)
     }
 
     /// The saved list, when it is for this address and still reads.
-    static func savedList(_ saved: CatalogueCache?, source: URL, because: CatalogueFailure.Kind) -> CatalogueOutcome? {
+    static func savedList(_ saved: CatalogueCache?, source: URL, because: CatalogueFailure.Kind, appBuild: Int) -> CatalogueOutcome? {
         guard let saved, let origin = URL(string: saved.source), CatalogueSource.same(origin, source),
-              case .success(let images) = LinuxCatalogue.parse(saved.json, base: source) else { return nil }
-        return CatalogueOutcome(images: images, source: source, saved: .init(at: saved.savedAt, because: because))
+              case .success(let parsed) = LinuxCatalogue.parse(saved.json, base: source, appBuild: appBuild) else { return nil }
+        return CatalogueOutcome(images: parsed.images, source: source, saved: .init(at: saved.savedAt, because: because), dropped: parsed.dropped)
     }
 }
 

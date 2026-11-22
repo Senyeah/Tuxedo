@@ -52,6 +52,11 @@ final class LinuxInstaller: ObservableObject {
     @Published private(set) var catalogue: Catalogue = .none
     /// Where the list came from, and its date when it is the saved one.
     @Published private(set) var catalogueOutcome: CatalogueOutcome?
+    /// A fetch is under way; Install waits for it.
+    @Published private(set) var refreshing = false
+    private var refreshTask: Task<Void, Never>?
+    private var refreshSource: URL?
+    private var refreshGeneration = 0
     @Published private(set) var phase: Phase = .idle {
         didSet { if let n = Self.stage(phase) { reached = max(reached, n) } }
     }
@@ -83,30 +88,63 @@ final class LinuxInstaller: ObservableObject {
 
     var busy: Bool { [.downloading, .checking, .decoding, .unpacking, .finishing].contains(phase) }
 
+    /// One refresh at a time: a call for the address already loading waits for that one; a call for another address replaces it.
     func refresh() async {
-        // a saved list shows at once and the fetch refreshes it
         let source = LinuxCatalogue.sourceURL
-        if let saved = CatalogueResolve.savedList(CatalogueStore.read(), source: source, because: .offline) {
+        if let task = refreshTask, let loading = refreshSource, CatalogueSource.same(loading, source) { return await task.value }
+        refreshTask?.cancel()
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        refreshSource = source
+        let task = Task { await self.runRefresh(source, generation) }
+        refreshTask = task
+        await task.value
+    }
+
+    private func runRefresh(_ source: URL, _ generation: Int) async {
+        refreshing = true
+        catalogueOutcome = nil
+        // a saved list shows at once; Install waits for the fetch
+        if let saved = CatalogueResolve.savedList(CatalogueStore.read(), source: source, because: .offline, appBuild: LinuxCatalogue.appBuild) {
             catalogue = .loaded(saved.images)
         } else {
             catalogue = .loading
         }
-        guard let result = await LinuxCatalogue.load() else {
+        let result = await LinuxCatalogue.load(source: source)
+        guard generation == refreshGeneration else { return } // a newer refresh owns the state
+        refreshing = false
+        refreshTask = nil
+        guard let result else {
             if case .loading = catalogue { catalogue = .none }
             return
         }
-        let origin = LinuxCatalogue.configuredURL == nil ? "built-in" : "override"
+        let origin = CatalogueSource.same(source, CatalogueSource.builtIn) ? "built-in" : "override"
         switch result {
         case .success(let outcome):
             catalogueOutcome = outcome
             catalogue = .loaded(outcome.images)
             let how = outcome.saved.map { "saved \($0.at.ISO8601Format()), \($0.because.rawValue)" } ?? "fresh"
             TuxLog.log("linux", "catalogue: \(outcome.images.count) images from \(source.absoluteString) (\(origin), \(how))")
+            for reason in outcome.dropped { TuxLog.log("linux", "catalogue: left out \(reason)") }
         case .failure(let failure):
             catalogueOutcome = nil
-            catalogue = .failed(failure.kind.message)
+            catalogue = .failed(failure.message)
             TuxLog.log("linux", "catalogue failed: \(failure.kind.rawValue) \(failure.detail) (\(origin) \(source.absoluteString))")
         }
+    }
+
+    /// Waits for the queue to be rebuilt at launch (at most 10 s), so a reader of the queue does not see it empty.
+    func waitUntilRestored() async {
+        start()
+        for _ in 0..<200 where !restored { try? await Task.sleep(nanoseconds: 50_000_000) }
+    }
+
+    /// Download files were deleted by Storage.
+    func downloadsRemoved() { objectWillChange.send() }
+
+    /// Free space an install of this image needs now, by the queue's rule (the install check uses the same).
+    func spaceNeeded(_ image: LinuxImage) -> Int64 {
+        queue.spaceIfAdding(InstallImage(image), received: LinuxDownload.present(image, in: Self.folder))
     }
 
     /// Download 0, Check 1, Unpack 2 (decode and unpack), Finish 3.
@@ -344,7 +382,7 @@ final class LinuxInstaller: ObservableObject {
     }
 
     private func checkSpace(_ image: LinuxImage, downloadOnly: Bool = false) throws {
-        let needed = queue.spaceIfAdding(InstallImage(image), received: LinuxDownload.present(image, in: Self.folder), downloadOnly: downloadOnly)
+        let needed = downloadOnly ? queue.spaceIfAdding(InstallImage(image), received: LinuxDownload.present(image, in: Self.folder), downloadOnly: true) : spaceNeeded(image)
         let free = freeBytes()
         switch InstallSpace.verdict(needed: needed, free: free) {
         case .fits: break

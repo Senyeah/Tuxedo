@@ -65,6 +65,7 @@ struct StorageReportTests {
             .file("downloads.json", 3 * 1024)])
         input.held.append(image("held", version: "9", firmware: "dddddddddddd"))
         input.known.append(image("beta", firmware: "eeeeeeeeeeee"))
+        input.known.append(image("junk", version: "1-1", firmware: "ffffffffffff"))
         input.machines = .dir("Machines", [
             .dir(idA.uuidString, [.file("disk.img", 700 * mb), .file("u-boot.bin", 2 * mb), .file("machine.json", 100)]),
             .dir(idB.uuidString, [.file("disk.img", 120 * mb)]),
@@ -87,13 +88,13 @@ struct StorageReportTests {
         check(r.machines.first { $0.name == "Lab" }?.installing == true, "an installing machine is flagged")
         check(r.saved.count == 2, "two finished downloads")
         let sd = r.saved.first { $0.id == diskName(desktop) }, sc = r.saved.first { $0.id == diskName(console) }
-        check(sd?.bytes == 354 * mb && sd?.inUse == false && sd?.name == "Debian desktop", "desktop row has its own firmware")
-        check(sd?.urls.map(\.lastPathComponent) == [diskName(desktop), fwName(desktop)], "its urls: disk and firmware")
+        check(sd?.bytes == 352 * mb && sd?.inUse == false && sd?.name == "Debian desktop", "other disk files are around: the row has no firmware")
+        check(sd?.urls.map(\.lastPathComponent) == [diskName(desktop)], "its urls: the disk only")
         check(sd?.urls.first?.deletingLastPathComponent() == machinesURL.appendingPathComponent("Linux images", isDirectory: true), "urls sit in the folder")
         check(sc?.inUse == true, "a download shared with a queued install is in use")
         check(r.unfinished.map(\.id) == ["beta-20261115.hvsparse.lzfse", "junk-1-1.hvsparse.lzfse"], "unfinished: no row owns them")
         let junk = r.unfinished.first { $0.id.hasPrefix("junk") }!
-        check(junk.bytes == 94 * mb + 1 && junk.date == d2 && junk.urls.count == 3 && junk.image == nil && junk.name == "junk-1-1", "part, validator and parked part count together")
+        check(junk.bytes == 94 * mb + 1 && junk.date == d2 && junk.urls.count == 3 && junk.image?.id == "junk" && junk.name == "Debian junk", "part, validator and parked part count together")
         check(r.unfinished.first { $0.id.hasPrefix("beta") }?.image?.id == "beta", "a known unfinished download can resume")
         check(r.unfinished.allSatisfy { !$0.id.hasPrefix("held") }, "a queued install's part is never listed")
         check(r.kept.map(\.name) == ["Work Debian"] && r.kept[0].bytes == 900 * mb + 90 && r.kept[0].date == d3, "kept machine, newest date")
@@ -102,7 +103,7 @@ struct StorageReportTests {
         check(r.exports.first { $0.name == "Cut" }?.isPartial == true && r.exports.first { $0.name == "Old" }?.isPartial == false, "stale partial flagged")
         check(r.exports.first { $0.name == "Cut" }?.url.lastPathComponent == "Cut.partial", "partial url keeps its suffix")
         check(r.inProgressBytes == 50 * mb + 60 * mb, "queued part and live export are in progress")
-        let other = 50 * mb + 2048 + 3 * 1024 + 10 + 4096 + 8192
+        let other = 2 * mb + 50 * mb + 2048 + 3 * 1024 + 10 + 4096 + 8192
         check(r.otherBytes == other, "unlisted folder, logs, Shared and stray files are other: \(r.otherBytes) vs \(other)")
 
         // Everything on disk is in exactly one place.
@@ -123,7 +124,7 @@ struct StorageReportTests {
         check(!plan.canFreeUp([]) && plan.total([]) == 0, "nothing checked: button off, no total")
         check(!plan.canFreeUp(["saved:nope"]) && plan.total(["saved:nope"]) == 0, "an id outside the plan does nothing")
         let saved = "saved:" + diskName(desktop)
-        check(plan.canFreeUp([saved]) && plan.total([saved]) == 354 * mb, "one saved file: its size")
+        check(plan.canFreeUp([saved]) && plan.total([saved]) == 352 * mb, "one saved file: its size")
         check(plan.confirmation([saved]) == nil && plan.confirmation(["unfinished:" + junk.id]) == nil, "a download needs no dialog")
         let kept = "kept:Work Debian"
         check(plan.confirmation([kept]) == .init(title: "Delete 1 kept machine?", message: "“Work Debian” is the only copy of its disk. You cannot undo this."), "kept machine dialog")
@@ -131,9 +132,9 @@ struct StorageReportTests {
         check(plan.confirmation(["export:Old"])?.title == "Delete 1 export?", "an export is confirmed")
         check(plan.confirmation(["export:Cut.partial"]) == nil, "a stale partial export needs no dialog")
         check(plan.confirmation([kept, "export:Old"])?.title == "Delete 2 items?", "two kinds")
-        check(plan.confirmation([kept, "export:Old"])?.message == "These are the only copies of their disks. You cannot undo this.", "two items message")
+        check(plan.confirmation([kept, "export:Old"])?.message == "Some of these may be the only copy of a disk. You cannot undo this.", "two items message")
         check(plan.items.first { $0.id == "export:Cut.partial" }?.isPartial == true, "partial item flagged")
-        check(plan.total([saved, kept, "export:Old"]) == 354 * mb + 900 * mb + 90 + 300 * mb, "total of a mix")
+        check(plan.total([saved, kept, "export:Old"]) == 352 * mb + 900 * mb + 90 + 300 * mb, "total of a mix")
 
         // The queue's space rule: free space against what the queue still needs.
         var tight = input
@@ -148,9 +149,18 @@ struct StorageReportTests {
         unknownFree.installNeeded = 3 * gb
         check(FreeUpPlan.make(StorageReports.make(unknownFree)).shortBy == nil, "no free figure is not a shortfall")
         check(StorageReports.make(tight).isLow && !r.isLow, "low under 3 GB")
-        let verdict = StorageReports.make(tight).installVerdict(desktop)
-        check(verdict == .short(by: InstallSpace.peak(unpacked: desktop.unpackedBytes, downloadLeft: desktop.downloadBytes) - 2 * gb), "install verdict uses the unpack peak")
-        check(r.installVerdict(desktop, alreadyDownloaded: desktop.downloadBytes) == .fits, "saved file: only the unpack peak is needed")
+        // Boundary of low storage.
+        for (free, low) in [(3 * gb - 1, true), (3 * gb, false), (3 * gb + 1, false), (1, true), (0, false)] as [(Int64, Bool)] {
+            check(StorageReport(freeBytes: free).isLow == low, "isLow at \(free)")
+        }
+        // The install rule is the queue's: with nothing queued it is the unpack peak, and a queued install adds to it.
+        func installImage(_ i: LinuxImage) -> InstallImage {
+            InstallImage(id: i.id, name: i.name, version: i.version, kind: i.kind, diskURL: i.diskURL, diskBytes: i.diskBytes, diskSHA256: i.diskSHA256,
+                         unpackedBytes: i.unpackedBytes, logicalBytes: i.logicalBytes, firmwareURL: i.firmwareURL, firmwareBytes: i.firmwareBytes, firmwareSHA256: i.firmwareSHA256)
+        }
+        let idle = InstallQueue()
+        check(idle.spaceIfAdding(installImage(desktop), received: 0) == InstallSpace.peak(unpacked: desktop.unpackedBytes, downloadLeft: desktop.downloadBytes), "queue rule is the peak when idle")
+        check(idle.spaceIfAdding(installImage(desktop), received: desktop.downloadBytes) == InstallSpace.peak(unpacked: desktop.unpackedBytes, downloadLeft: 0), "a saved file leaves only the unpack")
 
         // Firmware shared by two saved disks stays out of both rows; without a catalogue the firmware is other.
         var shared = base()
@@ -165,8 +175,8 @@ struct StorageReportTests {
         var blind = shared
         blind.known = []
         let rb = StorageReports.make(blind)
-        check(rb.saved.map(\.name).sorted() == ["console-20261115", "desktop-20261115"], "names from the file when the catalogue is not loaded")
-        check(rb.saved.allSatisfy { $0.image == nil && $0.urls.count == 1 }, "no entry, no firmware in a row")
+        check(rb.saved.isEmpty && rb.unfinished.isEmpty && !FreeUpPlan.make(rb).items.contains { _ in true }, "no entry knows the files: nothing is offered")
+        check(rb.otherBytes == 502 * mb, "they count as other")
 
         // A firmware file that a queued install needs is in progress, not offered.
         var heldFw = shared
@@ -190,6 +200,71 @@ struct StorageReportTests {
 
         // A ".partial" folder is the export's, but "x.partially" is not a part file name and a ".parted" file is other.
         check(StorageReports.make({ var i = base(); i.machines = .dir("Machines", [.dir("Linux images", [.file("a.part2", 7), .file("b.partial", 8)])]); return i }()).otherBytes == 15, "look-alike names are other")
+
+        // Names are matched exactly. A version with ".part" in it is not a part of another download.
+        let crafted = image("foo", version: "1.part.2"), plain = image("foo", version: "1", firmware: "cccccccccccc")
+        var cr = base()
+        cr.known = [crafted, plain]
+        cr.held = [plain]
+        cr.machines = .dir("Machines", [.dir("Linux images", [
+            .file(diskName(crafted), 100 * mb), .file(diskName(plain), 50 * mb),
+            .file(diskName(plain) + ".part", 7 * mb), .file(diskName(crafted) + ".part.next.12", 3 * mb),
+            .file("foo-1.part.x.hvsparse.lzfse", 9 * mb), .file("foo-1.part.hvsparse.lzfse.part", 2 * mb)])])
+        let rc = StorageReports.make(cr)
+        check(rc.saved.first { $0.id == diskName(crafted) }?.inUse == false, "the crafted final is a saved file, not a part of foo-1")
+        check(rc.saved.first { $0.id == diskName(plain) }?.inUse == true, "the held disk is in use")
+        check(rc.unfinished.map(\.id) == [diskName(crafted)], "a parked part of the crafted image is its own unfinished download")
+        check(rc.otherBytes == 11 * mb, "files no known image names are other: \(rc.otherBytes)")
+        check(rc.inProgressBytes == 7 * mb, "the held part is in progress")
+        let crPlan = FreeUpPlan.make(rc)
+        check(!crPlan.items.contains { $0.urls.contains { $0.lastPathComponent.hasPrefix("foo-1.part.x") || $0.lastPathComponent == diskName(plain) } }, "unknown and held files are never offered")
+        let held1 = StorageFacts(held: [plain], exporting: [])
+        check(DownloadNames.belongs(diskName(plain), to: [plain]) && DownloadNames.belongs(diskName(plain) + ".part.validator", to: [plain]) && DownloadNames.belongs(diskName(plain) + ".part.next.8", to: [plain]), "held names: final, validator, parked")
+        check(!DownloadNames.belongs(diskName(crafted), to: [plain]), "foo-1.part.2 is not foo-1's")
+        check(!DownloadNames.belongs(diskName(plain) + ".part.next.x", to: [plain]) && !DownloadNames.belongs(diskName(plain) + ".part.next.", to: [plain]), "a parked name needs digits")
+        check(FreeUpPlan.stillSafe(crPlan.items.first { $0.name == "Debian foo" }!, facts: held1), "the crafted download is safe while foo-1 is held")
+
+        // The plan is checked again at delete time against fresh facts.
+        let freshPlan = FreeUpPlan.make(r)
+        let savedItem = freshPlan.items.first { $0.id == saved }!
+        let unfinishedItem = freshPlan.items.first { $0.id == "unfinished:" + junk.id }!
+        let exportItem = freshPlan.items.first { $0.id == "export:Cut.partial" }!
+        let keptItem = freshPlan.items.first { $0.id == kept }!
+        check(FreeUpPlan.stillSafe(savedItem, facts: .init()) && FreeUpPlan.stillSafe(unfinishedItem, facts: .init()) && FreeUpPlan.stillSafe(exportItem, facts: .init()), "safe with nothing held")
+        check(!FreeUpPlan.stillSafe(savedItem, facts: .init(held: [desktop])), "the queue took the saved file after the scan")
+        let loneItem = FreeUpPlan.make(StorageReports.make(lone)).items.first!
+        check(loneItem.urls.count == 2 && !FreeUpPlan.stillSafe(loneItem, facts: .init(held: [image("other", firmware: "aaaaaaaaaaaa")])), "a queued install that needs the same firmware holds it")
+        check(!FreeUpPlan.stillSafe(unfinishedItem, facts: .init(held: [image("junk", version: "1-1", firmware: "ffffffffffff")])), "a restarted download is not deleted")
+        check(!FreeUpPlan.stillSafe(exportItem, facts: .init(exporting: ["Cut"])), "a new export writes into the stale .partial")
+        check(FreeUpPlan.stillSafe(exportItem, facts: .init(exporting: ["Other"])), "another export does not matter")
+        check(FreeUpPlan.stillSafe(keptItem, facts: .init(held: [desktop], exporting: ["Work Debian"])), "a kept machine is not a download")
+
+        // A firmware file that another disk file might name is never offered with a disk.
+        var unlisted = base()
+        unlisted.known = [desktop]
+        unlisted.machines = .dir("Machines", [.dir("Linux images", [.file(diskName(desktop), 300 * mb), .file(fwName(desktop), 2 * mb), .file("old-1.hvsparse.lzfse", 200 * mb)])])
+        let ru = StorageReports.make(unlisted)
+        check(ru.saved.first?.urls.count == 1 && ru.saved.first?.bytes == 300 * mb, "firmware stays when an unlisted disk is there")
+        check(ru.otherBytes == 202 * mb, "the unlisted disk and the firmware are other")
+        var unlistedPart = unlisted
+        unlistedPart.machines = .dir("Machines", [.dir("Linux images", [.file(diskName(desktop), 300 * mb), .file(fwName(desktop), 2 * mb), .file("old-1.hvsparse.lzfse.part", 20 * mb)])])
+        check(StorageReports.make(unlistedPart).saved.first?.urls.count == 1, "an unlisted part also keeps the firmware")
+        var firmwarePart = unlisted
+        firmwarePart.machines = .dir("Machines", [.dir("Linux images", [.file(diskName(desktop), 300 * mb), .file(fwName(desktop), 2 * mb), .file(fwName(desktop) + ".part", 1 * mb)])])
+        check(StorageReports.make(firmwarePart).saved.first?.urls.count == 1, "a firmware part in the folder keeps the firmware")
+
+        // A deep folder is counted whole.
+        var deep = StorageNode.file("disk.img", 5 * mb)
+        for i in 0..<20 { deep = .dir("d\(i)", [deep]) }
+        check(deep.total == 5 * mb, "fixture is deep")
+        let deepDir = FileManager.default.temporaryDirectory.appendingPathComponent("deep-\(UUID().uuidString)")
+        var deepURL = deepDir
+        for i in 0..<20 { deepURL.appendPathComponent("d\(i)") }
+        try! FileManager.default.createDirectory(at: deepURL, withIntermediateDirectories: true)
+        try! Data(count: 3_000_000).write(to: deepURL.appendingPathComponent("disk.img"))
+        var unread = false
+        check((StorageWalk.tree(deepDir, unreadable: &unread)?.total ?? 0) >= 3_000_000, "a 21 level folder is counted to the bottom")
+        try? FileManager.default.removeItem(at: deepDir)
 
         // The disk walk, with a sparse file: 1 GB long, almost nothing allocated.
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("storage-\(UUID().uuidString)")
@@ -225,7 +300,16 @@ struct StorageReportTests {
         // Removing what an item names: gone paths are not a failure.
         let victim = tmp.appendingPathComponent("Machines/M1")
         let item = FreeUpPlan.Item(id: "x", group: .exports, name: "x", bytes: 1234, date: nil, urls: [victim, tmp.appendingPathComponent("absent")], needsConfirmation: false)
-        check(StorageWalk.remove([item]) == 1234 && !fm.fileExists(atPath: victim.path), "remove frees the item and tolerates a missing path")
+        let gone = StorageWalk.remove([item], facts: .init())
+        check(gone.freed == 1234 && gone.skipped.isEmpty && !fm.fileExists(atPath: victim.path), "remove frees the item and tolerates a missing path")
+        // an item that is held now is left on disk
+        try! fm.createDirectory(at: tmp.appendingPathComponent("Linux images"), withIntermediateDirectories: true)
+        let heldFile = tmp.appendingPathComponent("Linux images").appendingPathComponent(diskName(desktop))
+        try! Data(count: 10).write(to: heldFile)
+        let heldItem = FreeUpPlan.Item(id: "saved:x", group: .savedSystemFiles, name: "x", bytes: 10, date: nil, urls: [heldFile], needsConfirmation: false)
+        let kept2 = StorageWalk.remove([heldItem], facts: .init(held: [desktop]))
+        check(kept2.freed == 0 && kept2.skipped == ["saved:x"] && fm.fileExists(atPath: heldFile.path), "a held file survives a stale plan")
+        check(StorageWalk.remove([heldItem], facts: .init()).freed == 10 && !fm.fileExists(atPath: heldFile.path), "and goes when nothing holds it")
         try? fm.removeItem(at: tmp)
 
         if failures > 0 { fputs("test_storage_report: \(failures) of \(checks) checks failed\n", stderr); exit(1) }

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// Every `UserDefaults` key the app uses, where the new Settings keeps it, and what each reset clears.
-/// tests/test_settings_reset.swift scans the sources and fails when a key is in the code and not here.
-/// This file only touches UserDefaults: no machines, files, Keychain or pairing.
+/// Every UserDefaults key of the Tuxedo app, grouped as the new Settings groups them; tests/test_settings_reset.swift keeps it whole.
+/// Only UserDefaults is touched here: no machines, files, Keychain or pairing.
 enum SettingsGroup: String, CaseIterable {
     case look, runningMachine, mouse, trackpad, keyboard
     /// Counters for hints; Reset Warnings clears them.
@@ -68,7 +67,7 @@ enum SettingsReset {
         .init("tux.jit.checked", .permissionState, .neither, "none (a record)"),
         .init("tux.cpus", .machineDefaults, .neither, "none (default for a machine with no saved count)"),
         .init("tux.install.wifiOnly", .downloads, .neither, "New Machine, Download Over"),
-        .init("tux.linux.catalogueURL", .hidden, .neither, "none (Advanced may show it)"),
+        .init("tux.linux.catalogueURL", .hidden, .neither, "none (hidden override; the test launcher sets it)"),
         .init("link.transport", .hidden, .neither, "none (test key)"),
         .init("link.aware.stopListener", .hidden, .neither, "none (test key)"),
     ]
@@ -85,7 +84,45 @@ enum SettingsReset {
         "tux.trackpad.revealTap": "notification name",
         "tux.session.debug-leave": "notification name (debug hook)",
         "tux.session.debug-return": "notification name (debug hook)",
+        "_displayCornerRadius": "private UIKit property name",
         "_UIPointerLockStateSceneComponentKey": "private UIKit scene component name",
+    ]
+
+    /// Keys of TuxScreen and TuxJITHelper: other apps with their own defaults. Tuxedo cannot reset them and no reset here touches them.
+    static let otherAppKeys: [String: String] = [
+        "screen.bitrateMbit": "TuxScreen",
+        "screen.chroma422": "TuxScreen",
+        "screen.cornerHintDismissed": "TuxScreen",
+        "screen.dimRestoreBrightness": "TuxScreen",
+        "screen.directDecode": "TuxScreen",
+        "screen.display.guestScale": "TuxScreen",
+        "screen.display.resolutionPercent": "TuxScreen",
+        "screen.edgeInset": "TuxScreen",
+        "screen.guestScale": "TuxScreen",
+        "screen.keyboardHideWithHardware": "TuxScreen",
+        "screen.keyboardOn": "TuxScreen",
+        "screen.lockOrientation": "TuxScreen",
+        "screen.pinWindow": "TuxScreen",
+        "screen.pointerSpeed": "TuxScreen",
+        "screen.previewRelay": "TuxScreen",
+        "screen.resolutionPercent": "TuxScreen",
+        "screen.scrollDirection": "TuxScreen",
+        "screen.scrollLearnedReverse": "TuxScreen",
+        "screen.scrollSwapAxes": "TuxScreen",
+        "screen.sendKeyboard": "TuxScreen",
+        "screen.sendMouse": "TuxScreen",
+        "screen.soundOn": "TuxScreen",
+        "screen.volume": "TuxScreen",
+        "tux.lastRSDPort": "TuxJITHelper",
+    ]
+
+    /// Names in those apps that look like keys and are not.
+    static let otherAppNotKeys: [String: String] = [
+        "screen.log": "file name",
+        "tux.screen.changed": "notification name",
+        "tux-jit-request": "pasteboard item name",
+        "tux-jit-response": "pasteboard item name",
+        "\\(name) \\(ok)": "a local dictionary key",
     ]
 
     /// The two counters for hints.

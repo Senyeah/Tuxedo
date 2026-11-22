@@ -4,7 +4,6 @@ import SwiftUI
 /// The Linux side of the Install view: choose an image, then download, check, unpack and start it.
 struct LinuxInstallView: View {
     @ObservedObject private var linux = LinuxInstaller.shared
-    @AppStorage(LinuxCatalogue.urlKey) private var catalogueURL = ""
     let jitReady: Bool
     let start: (VirtualMachine) -> Void
 
@@ -29,7 +28,7 @@ struct LinuxInstallView: View {
             case .failed(let text): failed(text)
             }
         }
-        .task(id: catalogueURL) { await linux.refresh() }
+        .task { await linux.refresh() }
     }
 
     private var images: [LinuxImage] {
@@ -51,8 +50,7 @@ struct LinuxInstallView: View {
                 note(text)
                 Button("Try again") { Task { await linux.refresh() } }.padding(.horizontal, 17).padding(.bottom, 14)
             case .loaded(let all):
-                if all.isEmpty { note("The catalogue has no images.") }
-                if let text = linux.catalogueOutcome?.note { note(text) }
+                if let text = linux.catalogueOutcome?.note() { note(text) }
                 ForEach(all) { r in
                     HStack(spacing: 0) {
                         Button { selected = r.id } label: { row(r) }.buttonStyle(.plain)
@@ -77,6 +75,10 @@ struct LinuxInstallView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .deskCard()
         .id(refresh)
+        Text("To bring in a machine made on a computer, tap + on the Machines tab, then Bring in a machine.")
+            .font(.system(size: 13))
+            .foregroundStyle(Desk.dim)
+            .padding(.horizontal, 17)
         .confirmationDialog("Delete this download?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
                             titleVisibility: .visible) {
             Button("Delete Download", role: .destructive) {
@@ -134,8 +136,9 @@ struct LinuxInstallView: View {
                                                     keepDownload: !deleteAfter))
             }
             .buttonStyle(DeskButtonStyle())
+            .disabled(linux.refreshing)
             .padding(.top, 20)
-            let need = image.spaceNeeded(alreadyDownloaded: LinuxDownload.present(image, in: LinuxInstaller.folder))
+            let need = linux.spaceNeeded(image)
             Text("Keep Tuxedo open and the \(Device.name) plugged in. Needs about \(ByteText.string(need)) free.")
                 .font(.system(size: 13))
                 .foregroundStyle(Desk.dim)
