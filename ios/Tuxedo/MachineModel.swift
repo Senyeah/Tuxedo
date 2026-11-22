@@ -58,6 +58,8 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var additionsReport: AdditionsReport?
     /// Linux: the person chose Not now on the account prompt (docs/guest-additions-design.md, section 8). Missing: no.
     var additionsPromptDismissed: Bool?
+    /// Linux: the install that is still running or stopped (InstallQueue). Missing: the machine is whole.
+    var install: InstallState?
 
     var directory: URL { MachinePaths.directory(for: id) }
     var disk: URL { directory.appendingPathComponent("disk.img") }
@@ -69,6 +71,84 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     /// disk.img's size as the guest sees it (the file is sparse, so this is not what it takes on flash).
     var logicalDiskBytes: Int64 {
         (try? FileManager.default.attributesOfItem(atPath: disk.path)[.size] as? Int64) ?? diskBytes
+    }
+}
+
+/// The catalogue entry an install works from, saved with the machine so a relaunch needs no catalogue (same fields as LinuxImage).
+struct InstallImage: Codable, Hashable {
+    var id: String
+    var name: String
+    var version: String
+    var kind: String
+    var diskURL: URL
+    var diskBytes: Int64
+    var diskSHA256: String
+    var unpackedBytes: Int64
+    var logicalBytes: Int64
+    var firmwareURL: URL
+    var firmwareBytes: Int64
+    var firmwareSHA256: String
+    var kernel: String?
+    var minBuild: Int?
+    var touch: Bool?
+    var guestUser: String?
+
+    var downloadBytes: Int64 { diskBytes + firmwareBytes }
+}
+
+enum InstallPhase: String, Codable {
+    case queued, downloading, paused, waiting, checking, preparing, finishing, failed, cancelled, done
+}
+
+/// Which half of "Preparing the disk" runs.
+enum PreparePart: String, Codable { case decode, unpack }
+
+/// Why an install waits. The reason is saved, so a relaunch can show it before the queue has run.
+enum InstallWait: Codable, Equatable, Hashable {
+    case wifi
+    case internet
+    case storage(shortBy: Int64)
+    case otherMachine(UUID)
+    case diskPreparation
+}
+
+struct InstallFailure: Codable, Equatable, Hashable {
+    enum Kind: String, Codable {
+        case serverStopped, notFound, damaged, lowStorage, needsNewerApp, prepareFailed, wrongSize, other
+    }
+    var kind: Kind
+    /// lowStorage: how many bytes are missing.
+    var bytes: Int64?
+    /// The system's own words, for a kind the texts do not cover.
+    var detail: String?
+
+    init(_ kind: Kind, bytes: Int64? = nil, detail: String? = nil) {
+        self.kind = kind
+        self.bytes = bytes
+        self.detail = detail
+    }
+
+    /// Needs a newer app: no retry helps.
+    var retryable: Bool { kind != .needsNewerApp }
+    /// The file on disk is bad or unusable: a retry fetches it again.
+    var redownloads: Bool { [.damaged, .prepareFailed, .wrongSize].contains(kind) }
+}
+
+/// What the installer keeps on a machine record while it installs (additive: a record without it is a whole machine).
+struct InstallState: Codable, Equatable, Hashable {
+    var image: InstallImage
+    var phase: InstallPhase = .queued
+    var wait: InstallWait?
+    var failure: InstallFailure?
+    var part: PreparePart?
+    /// The download stays after the install.
+    var keepDownload = true
+    /// Cancelled: the person chose to delete the download too.
+    var deleteFile: Bool?
+
+    init(image: InstallImage, keepDownload: Bool = true) {
+        self.image = image
+        self.keepDownload = keepDownload
     }
 }
 
@@ -294,10 +374,10 @@ enum PreviewShape {
 }
 
 enum MachineList {
-    /// nil when the list is damaged or from a newer Tuxedo. A machine whose disk is gone is dropped.
+    /// nil when the list is damaged or from a newer Tuxedo. A machine whose disk is gone is dropped (one still installing has none yet).
     static func decode(_ data: Data, diskExists: (VirtualMachine) -> Bool = { FileManager.default.fileExists(atPath: $0.disk.path) }) -> [VirtualMachine]? {
         guard let list = try? JSONDecoder().decode([VirtualMachine].self, from: data) else { return nil }
-        return list.filter(diskExists)
+        return list.filter { $0.install != nil || diskExists($0) } // an install has no disk yet
     }
 
     /// A folder whose install finished but was never listed. Needs the marker, a machine.json and a disk,

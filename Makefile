@@ -887,6 +887,14 @@ test-linux-unpack: $(B)/test_linux_unpack
 	$(B)/test_linux_unpack
 .PHONY: test-linux-unpack
 
+# The install queue and each machine's install state: pure, no UIKit and no network.
+$(B)/test_install_queue: ios/Tuxedo/InstallQueue.swift ios/Tuxedo/MachineModel.swift tests/test_install_queue.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-install-queue: $(B)/test_install_queue
+	$<
+.PHONY: test-install-queue
+
 # E13/T4: the engine gate.
 # Does not run ios/scripts/sim_build.sh (TuxSim): run it when ios/ changes.
 # Needs no Husk checkout: IOS_DEPS falls back to Homebrew's libslirp when the default sysroot is missing.
