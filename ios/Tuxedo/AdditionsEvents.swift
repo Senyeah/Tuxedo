@@ -18,8 +18,8 @@ struct AdditionsDoneInfo: Equatable {
 enum AdditionsEvent: Equatable {
     case report(AdditionsReport)
     case ack(job: String)
-    /// `code` and `pct` come from a guest that sends them (G5); an older guest sends neither.
-    case step(job: String, index: Int, status: AdditionsStepStatus, message: String, code: String? = nil, pct: Int? = nil)
+    /// `code`, `pct` and `needs` come from a guest that sends them; an older guest sends none.
+    case step(job: String, index: Int, status: AdditionsStepStatus, message: String, code: String? = nil, pct: Int? = nil, needs: String? = nil)
     case log(job: String, text: String)
     case done(job: String, ok: Bool, reboot: Bool, info: AdditionsDoneInfo)
     case badMedia(n: Int, why: String)
@@ -74,7 +74,7 @@ struct AdditionsFeed: Equatable {
         case "step":
             guard let job = e["job"] as? String, let i = e["i"] as? Int, i >= 0,
                   let status = (e["status"] as? String).flatMap(AdditionsStepStatus.init(rawValue:)) else { return nil }
-            return .step(job: job, index: i, status: status, message: e["msg"] as? String ?? "", code: e["code"] as? String, pct: e["pct"] as? Int)
+            return .step(job: job, index: i, status: status, message: e["msg"] as? String ?? "", code: e["code"] as? String, pct: e["pct"] as? Int, needs: e["needs"] as? String)
         case "log":
             guard let job = e["job"] as? String, let text = e["text"] as? String else { return nil }
             return .log(job: job, text: text)
@@ -183,7 +183,7 @@ struct AdditionsState: Equatable {
         case .ack(let id):
             guard track(id) else { return }
             job?.taken = true
-        case .step(let id, let i, let status, let message, let code, let pct):
+        case .step(let id, let i, let status, let message, let code, let pct, _):
             guard track(id) else { return }
             job?.taken = true
             job?.steps[i] = .init(status: status, message: message, code: code, pct: pct)

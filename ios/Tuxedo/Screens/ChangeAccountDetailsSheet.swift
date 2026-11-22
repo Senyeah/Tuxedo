@@ -30,43 +30,42 @@ struct ChangeAccountDetailsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("User Name") {
-                        TextField("User Name", text: $userName)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username).multilineTextAlignment(.trailing)
-                    }
-                    LabeledContent("Password") {
-                        HStack(spacing: 8) {
-                            field("Password", $password)
-                            Button(show ? "Hide" : "Show") { show.toggle() }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel(show ? "Hide password" : "Show password")
+            VStack(spacing: 0) {
+                Form {
+                    Section {
+                        LabeledContent("User Name") {
+                            TextField("User Name", text: $userName)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(.username).multilineTextAlignment(.trailing)
+                        }
+                        LabeledContent("Password") {
+                            HStack(spacing: 8) {
+                                field("Password", $password)
+                                Button(show ? "Hide" : "Show") { show.toggle() }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel(show ? "Hide password" : "Show password")
+                            }
+                        }
+                        LabeledContent("Confirm Password") { field("Confirm Password", $confirm) }
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if touched { ForEach([userProblem, passwordProblem, confirmProblem].compactMap { $0 }, id: \.self) { warning($0) } }
+                            if failed { warning("Tuxedo could not save the password.") }
                         }
                     }
-                    LabeledContent("Confirm Password") { field("Confirm Password", $confirm) }
-                } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if touched { ForEach([userProblem, passwordProblem, confirmProblem].compactMap { $0 }, id: \.self) { warning($0) } }
-                        if failed { warning("Tuxedo could not save the password.") }
-                    }
+                }
+                FirstStartBar {
+                    Button {
+                        touched = true
+                        guard valid else { return }
+                        if save(userName, password) { dismiss() } else { failed = true }
+                    } label: { Text(FirstStartText.saveAndTryAgain).frame(maxWidth: .infinity) }
+                        .tuxProminent()
                 }
             }
             .navigationTitle(FirstStartText.changeTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .safeAreaInset(edge: .bottom) {
-                Button {
-                    touched = true
-                    guard valid else { return }
-                    if save(userName, password) { dismiss() } else { failed = true }
-                } label: { Text(FirstStartText.saveAndTryAgain).frame(maxWidth: .infinity) }
-                    .tuxProminent()
-                    .controlSize(.large)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-            }
+            .onDisappear { password = ""; confirm = "" } // nothing typed stays in the view
         }
     }
 

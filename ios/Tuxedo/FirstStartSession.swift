@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import SwiftUI
-import LocalAuthentication
+import Foundation
+import Combine
 
 /// What first-start setup needs from the guest's Tuxedo Additions. TuxAdditions is the real one; the DEBUG hook and the
 /// tests use a fake, so the adapter below runs with no engine.
@@ -18,32 +18,23 @@ protocol FirstStartGuest: AnyObject {
     func cancelJob()
 }
 
-extension TuxAdditions: FirstStartGuest {
-    var agentReady: Bool { state.agentReady }
-    var guestReport: AdditionsReport? { state.report }
-    var guestVersions: AdditionsVersions? { versions }
-    func insertMedia() -> Bool { insert() }
-    func sendJob(_ job: AdditionsJob) -> Bool { start(job: job, armTimer: false) } // the runner has its own 90 s limit
-    func cancelJob() { cancel() }
-}
-
-/// The Keychain item of the first-boot password, behind a seam for tests.
+/// The Keychain item of the first-boot password, behind a seam for tests. `context` is an opaque authentication context.
 protocol FirstStartSecrets {
-    func read(_ machine: UUID, reason: String, context: LAContext?, silent: Bool) -> String?
+    func read(_ machine: UUID, reason: String, context: AnyObject?, silent: Bool) -> String?
     func exists(_ machine: UUID) -> Bool
     func delete(_ machine: UUID)
     func write(_ password: String, machine: UUID, protectedByFaceID: Bool) throws
 }
 
-struct KeychainSecrets: FirstStartSecrets {
-    func read(_ machine: UUID, reason: String, context: LAContext?, silent: Bool) -> String? {
-        FirstBootSecret.read(machine: machine, reason: reason, context: context, silent: silent)
-    }
-    func exists(_ machine: UUID) -> Bool { FirstBootSecret.exists(machine) }
-    func delete(_ machine: UUID) { FirstBootSecret.delete(machine) }
-    func write(_ password: String, machine: UUID, protectedByFaceID: Bool) throws {
-        try FirstBootSecret.write(password, machine: machine, protectedByFaceID: protectedByFaceID)
-    }
+/// What the session writes to: the machine record, the saved issue, the screen. The live ones are in FirstStartLive.
+struct FirstStartHooks {
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var saveLedger: @MainActor (UUID, FirstStartPlan?) -> Void = { _, _ in }
+    var setIssue: @MainActor (UUID, MachineIssue.Reason?, String?) -> Void = { _, _, _ in }
+    var dismissPrompt: @MainActor (UUID) -> Void = { _ in }
+    var keepAwake: @MainActor (Bool) -> Void = { _ in }
+    /// The context of a Face ID check that is still good, or nil. Asked at every read, never kept.
+    var context: () -> AnyObject? = { nil }
 }
 
 /// Runs first-start setup for the running machine: carries out what FirstStartRunner asks for. The owner of the
@@ -51,91 +42,87 @@ struct KeychainSecrets: FirstStartSecrets {
 @MainActor
 final class FirstStartSession: ObservableObject {
     @Published private(set) var runner: FirstStartRunner?
-    /// The sheet "Change Account Details" or "Setup Is Not Finished" over the checklist is on screen.
-    @Published var changingAccount = false
+    /// The person closed this kind of panel; the session screen offers to open it again.
+    @Published private(set) var hidden: FirstStartRunner.PanelKind?
+    @Published private(set) var changingAccount = false
+    @Published private(set) var restartRefused = false
 
     private let secrets: FirstStartSecrets
-    private let now: () -> TimeInterval
-    private let ledger: @MainActor (UUID, FirstStartPlan?) -> Void
-    private let issues: @MainActor (UUID, MachineIssue.Reason?) -> Void
-    private let dismissPrompt: @MainActor (UUID) -> Void
+    private let hooks: FirstStartHooks
+    private let device: String
+    private let autoTick: Bool
     private var guest: FirstStartGuest?
     private var machine: UUID?
-    private var context: LAContext?
+    /// A read or a send that finishes after another start must not touch this session.
+    private var generation = 0
     /// In memory from the read until the job is set; never saved, never logged.
     private var password: String?
     private var started = false
-    private var secretReady = false
     private var backlog: [AdditionsEvent] = []
     private var tickTask: Task<Void, Never>?
     private var finishTask: Task<Void, Never>?
-    /// The owner ends the screen-awake hold when setup is over.
-    var awakeEnded: (() -> Void)?
+    private var pending: [Task<Void, Never>] = []
+    var awake: @MainActor (Bool) -> Void
 
-    init(secrets: FirstStartSecrets = KeychainSecrets(), now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         ledger: @escaping @MainActor (UUID, FirstStartPlan?) -> Void = { Machines.shared.updateFirstStart(of: $0, $1) },
-         issues: @escaping @MainActor (UUID, MachineIssue.Reason?) -> Void = FirstStartSession.setIssue,
-         dismissPrompt: @escaping @MainActor (UUID) -> Void = { id in Machines.shared.updateAdditions(of: id) { $0.additionsPromptDismissed = true } }) {
+    init(secrets: FirstStartSecrets, hooks: FirstStartHooks = FirstStartHooks(), device: String = "iPhone", autoTick: Bool = true) {
         self.secrets = secrets
-        self.now = now
-        self.ledger = ledger
-        self.issues = issues
-        self.dismissPrompt = dismissPrompt
-    }
-
-    private static let setupReasons: Set<MachineIssue.Reason> = [.setupStopped, .setupNeedsAttention, .setupNeedsPassword, .restartForSetup]
-
-    private static func setIssue(_ id: UUID, _ reason: MachineIssue.Reason?) {
-        if let reason { Machines.shared.setIssue(reason, of: id); return }
-        if let issue = Machines.shared.all.first(where: { $0.id == id })?.issue, setupReasons.contains(issue.reason) {
-            Machines.shared.clearIssue(of: id)
-        }
+        self.hooks = hooks
+        self.device = device
+        self.autoTick = autoTick
+        awake = hooks.keepAwake
     }
 
     // MARK: What the screens read
 
     var isActive: Bool { runner?.isActive == true }
     var keepsAwake: Bool { isActive }
-    /// The checklist sheet is up: while setup runs, and for the finish line.
-    var showsChecklist: Bool {
-        guard let runner else { return false }
-        switch runner.phase {
-        case .attention, .closed, .stopped: return false
-        default: return true
-        }
-    }
-    var showsFailure: Bool { if case .attention? = runner?.phase { return true } else { return false } }
+    var holdsPassword: Bool { password != nil }
+    var panel: FirstStartRunner.PanelKind? { runner?.panel }
+    /// The sheet is up: there is a panel and the person has not closed it.
+    var panelShown: Bool { panel != nil && panel != hidden }
+    var canReopen: Bool { panel != nil && panel == hidden }
 
     // MARK: Session
 
-    /// A Start of a machine with an open plan. `context` is the Face ID check that just passed. False: no plan, nothing starts.
+    /// A Start of a machine. False: no open plan, nothing starts. A saved "restart needed" ends here: the machine started again.
     @discardableResult
-    func begin(machine record: VirtualMachine, guest: FirstStartGuest, context: LAContext?) -> Bool {
+    func begin(machine record: VirtualMachine, guest: FirstStartGuest) -> Bool {
         teardown()
-        guard let fresh = FirstStartRunner(plan: record.firstStart, machineName: record.name, device: Device.name) else { return false }
+        guard let fresh = FirstStartRunner(plan: record.firstStart, machineName: record.name, device: device) else {
+            if record.issue?.reason == .restartForSetup { hooks.setIssue(record.id, nil, nil) }
+            return false
+        }
+        generation += 1
+        let mine = generation
         machine = record.id
         self.guest = guest
-        self.context = context
         runner = fresh
         guest.eventSink = { [weak self] events in self?.receive(events) }
         let needsSecret = fresh.needsSecret
-        Task { [weak self] in
-            guard let self else { return }
-            if needsSecret { self.password = await self.readSecret(silent: false) }
-            guard self.machine == record.id else { return }
-            self.run { $0.start(now: self.now()) }
-            if needsSecret { self.run { $0.secret(found: self.password != nil); return [] } }
-            self.started = true
-            self.secretReady = true
-            let early = self.backlog
-            self.backlog = []
-            if !early.isEmpty { self.receive(early) }
-            self.tryAgentReady()
+        track { [self] in
+            var state = FirstStartRunner.SecretState.unknown
+            if needsSecret {
+                switch await readSecret(silent: false) {
+                case .found(let word): state = .found; if live(mine) { password = word }
+                case .absent: state = .absent
+                case .notRead: state = .notRead
+                }
+            }
+            guard live(mine) else { return }
+            run { $0.start(now: self.hooks.now()) }
+            if needsSecret { run { $0.secret(state); return [] } }
+            started = true
+            let early = backlog
+            backlog = []
+            if !early.isEmpty { receive(early) }
+            tryAgentReady()
         }
-        tickTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                self?.tick()
+        if autoTick {
+            tickTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    self?.tick()
+                }
             }
         }
         return true
@@ -144,11 +131,27 @@ final class FirstStartSession: ObservableObject {
     /// The engine stopped or the session ended: nothing runs any more.
     func end() {
         guard runner != nil else { return }
-        run { $0.machineStopped(now: self.now()) }
+        run { $0.machineStopped(now: self.hooks.now()) }
         teardown()
     }
 
+    private func live(_ token: Int) -> Bool { token == generation && machine != nil }
+
+    private func track(_ body: @escaping @MainActor () async -> Void) {
+        let task = Task { await body() }
+        pending.append(task)
+    }
+
+    /// Waits for the reads and sends in flight (tests).
+    func settle() async {
+        while let task = pending.first {
+            pending.removeFirst()
+            await task.value
+        }
+    }
+
     private func teardown() {
+        generation += 1
         tickTask?.cancel()
         tickTask = nil
         finishTask?.cancel()
@@ -156,17 +159,17 @@ final class FirstStartSession: ObservableObject {
         guest?.eventSink = nil
         guest = nil
         password = nil
-        context = nil
         runner = nil
+        hidden = nil
         machine = nil
         started = false
-        secretReady = false
         backlog = []
         changingAccount = false
+        restartRefused = false
     }
 
     func setBackground(_ away: Bool) {
-        run { $0.setBackground(away, now: self.now()); return [] }
+        run { $0.setBackground(away, now: self.hooks.now()); return [] }
     }
 
     // MARK: Feed
@@ -174,36 +177,48 @@ final class FirstStartSession: ObservableObject {
     private func receive(_ events: [AdditionsEvent]) {
         guard started else { backlog += events; return }
         let ready = guest?.agentReady ?? false
-        run { $0.feed(events, agentReady: ready, now: self.now()) }
+        run { $0.feed(events, agentReady: ready, now: self.hooks.now()) }
         tryAgentReady()
     }
 
-    private func tick() {
-        run { $0.tick(now: self.now()) }
+    func tick() {
+        run { $0.tick(now: self.hooks.now()) }
         tryAgentReady()
     }
 
     private func tryAgentReady() {
-        guard started, secretReady, runner?.phase == .preparingTools, guest?.agentReady == true, let report = guest?.guestReport else { return }
+        guard started, runner?.phase == .preparingTools, guest?.agentReady == true, let report = guest?.guestReport else { return }
         let versions = guest?.guestVersions
-        run { $0.agentReady(report: report, versions: versions, now: self.now()) }
+        run { $0.agentReady(report: report, versions: versions, now: self.hooks.now()) }
     }
 
     private func run(_ body: (inout FirstStartRunner) -> [FirstStartRunner.Effect]) {
         guard var r = runner else { return }
+        r.setSheetOpen((r.panel == .failure && hidden != .failure) || changingAccount)
         let effects = body(&r)
+        let phase = r.phase
         runner = r
+        if hidden != r.panel { hidden = nil } // a new kind of panel shows by itself
         apply(effects)
-        if case .finished(.ready) = r.phase, finishTask == nil {
-            finishTask = Task { [weak self] in // the line stays for a moment
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard !Task.isCancelled else { return }
-                self?.finished()
-            }
+        switch phase {
+        case .startingLinux, .preparingTools, .jobSet, .running: break
+        default: password = nil // no job will be sent from here
+        }
+        switch phase {
+        case .stopped, .closed: teardown()
+        case .finished(.ready): scheduleFinish()
+        default: break
         }
     }
 
-    private func finished() { teardown() }
+    private func scheduleFinish() {
+        guard finishTask == nil else { return }
+        finishTask = Task { [weak self] in // the line stays for a moment
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            self?.teardown()
+        }
+    }
 
     // MARK: Effects
 
@@ -211,116 +226,132 @@ final class FirstStartSession: ObservableObject {
         guard let id = machine else { return }
         for effect in effects {
             switch effect {
-            case .save(let plan): ledger(id, plan)
+            case .save(let plan): hooks.saveLedger(id, plan)
             case .deleteSecret:
                 password = nil
                 secrets.delete(id)
             case .insertMedia:
                 if guest?.insertMedia() != true {
-                    run { $0.event(.badMedia(n: 0, why: AdditionsText.notInThisApp), agentReady: false, now: self.now()) }
+                    run { $0.event(.badMedia(n: 0, why: AdditionsText.notInThisApp), agentReady: false, now: self.hooks.now()) }
                 }
             case .sendJob(let spec, let silent): send(spec, silent: silent)
             case .cancelJob: guest?.cancelJob()
             case .nudgeAgent: guest?.askAgain()
-            case .setIssue(let reason): issues(id, reason)
-            case .keepAwake(let on):
-                if on { UIApplication.shared.isIdleTimerDisabled = true } else { awakeEnded?() }
-            case .dismissAccountPrompt: dismissPrompt(id)
+            case .setIssue(let reason, let detail): hooks.setIssue(id, reason, detail)
+            case .keepAwake(let on): awake(on)
+            case .dismissAccountPrompt: hooks.dismissPrompt(id)
             }
         }
     }
 
-    private func readSecret(silent: Bool) async -> String? {
-        guard let id = machine else { return nil }
-        let secrets = secrets, context = context
+    private enum SecretRead { case found(String), absent, notRead }
+
+    private func readSecret(silent: Bool) async -> SecretRead {
+        guard let id = machine else { return .notRead }
+        let secrets = secrets, context = hooks.context()
         let reason = FirstStartText.unlockReason(runner?.machineName ?? "")
-        return await Task.detached { secrets.read(id, reason: reason, context: context, silent: silent) }.value
+        let word = await Task.detached { secrets.read(id, reason: reason, context: context, silent: silent) }.value
+        if let word { return .found(word) }
+        return secrets.exists(id) ? .notRead : .absent
     }
 
     private func send(_ spec: FirstStartRunner.JobSpec, silent: Bool) {
-        Task { [weak self] in
-            guard let self, let id = self.machine else { return }
+        let mine = generation
+        track { [self] in
+            guard let id = machine else { return }
             var word: String?
             if spec.needsSecret {
-                word = self.password
-                if word == nil { word = await self.readSecret(silent: silent) }
-                guard self.machine == id else { return }
+                word = password
                 if word == nil {
-                    let gone = !self.secrets.exists(id)
-                    self.run { $0.jobNotSent(secretDenied: gone, now: self.now()) }
-                    return
+                    switch await readSecret(silent: silent) {
+                    case .found(let value): word = value
+                    case .absent:
+                        guard live(mine) else { return }
+                        run { $0.jobNotSent(.passwordAbsent, now: self.hooks.now()) }
+                        return
+                    case .notRead:
+                        guard live(mine) else { return }
+                        run { $0.jobNotSent(.passwordNotRead, now: self.hooks.now()) }
+                        return
+                    }
                 }
+                guard live(mine), machine == id else { return }
             }
-            let sent = self.guest?.sendJob(spec.job(password: word)) ?? false
+            let sent = guest?.sendJob(spec.job(password: word)) ?? false
             word = nil
-            self.password = nil // the engine has it now
-            if !sent { self.run { $0.jobNotSent(secretDenied: false, now: self.now()) } }
+            password = nil // the engine has it now
+            if !sent { run { $0.jobNotSent(.engine, now: self.hooks.now()) } }
         }
     }
 
     // MARK: The person's choices
 
-    func stopSetup() { run { $0.requestStop(now: self.now()) } }
+    func stopSetup() { run { $0.requestStop(now: self.hooks.now()) } }
 
-    func tryAgain() { run { $0.retry(now: self.now()) }; tryAgentReady() }
-
-    func skipSteps() {
-        run { $0.skipAll(now: self.now()) }
-        teardown()
+    func tryAgain() {
+        if case .attention(.passwordNotRead)? = runner?.phase {
+            unlock()
+            return
+        }
+        run { $0.retry(now: self.hooks.now()) }
+        tryAgentReady()
     }
 
-    /// Face ID has passed for the sheet. Rewrites the Keychain item and the plan, then runs the steps.
+    /// Unlock: the saved password is read again with a prompt, then the steps run.
+    func unlock() {
+        let mine = generation
+        track { [self] in
+            switch await readSecret(silent: false) {
+            case .found(let word):
+                guard live(mine) else { return }
+                run { $0.secret(.found); return [] }
+                password = word // after the run above: a state with no job to send wipes it
+                run { $0.retry(now: self.hooks.now()) }
+            case .absent:
+                guard live(mine) else { return }
+                run { $0.jobNotSent(.passwordAbsent, now: self.hooks.now()) }
+            case .notRead:
+                break
+            }
+        }
+    }
+
+    func skipSteps() { run { $0.skipAll(now: self.hooks.now()) } }
+
+    func hidePanel() { hidden = panel }
+
+    func showPanel() { hidden = nil }
+
+    func setChangingAccount(_ on: Bool) {
+        changingAccount = on
+        run { _ in [] }
+    }
+
+    /// Face ID has passed for the sheet. Rewrites the Keychain item and the plan, then runs the steps. False: refused.
     func saveAccount(userName: String, password word: String) -> Bool {
-        guard let id = machine, let plan = runner?.plan else { return false }
-        do { try secrets.write(word, machine: id, protectedByFaceID: plan.protectedByFaceID) } catch { return false }
+        guard let id = machine, let r = runner, !r.isActive, r.panel == .failure else { return false }
+        do { try secrets.write(word, machine: id, protectedByFaceID: r.plan.protectedByFaceID) } catch { return false }
         password = word
         run { $0.changeAccount(userName: userName) }
-        tryAgain()
+        changingAccount = false
+        run { $0.retry(now: self.hooks.now()) }
+        tryAgentReady()
         return true
     }
 
-    /// The finish sheet: Restart Now asks the guest to restart with a one-step job; nothing restarts by itself.
-    func restartNow() {
-        guard case .finished(.restart)? = runner?.phase, let id = machine else { return }
-        let name = runner?.plan.hostName.isEmpty == false ? runner?.plan.hostName : guest?.guestReport?.caps.hostname
-        if let name, !name.isEmpty {
-            _ = guest?.sendJob(AdditionsJob(id: AdditionsJob.newID(), steps: [.hostnameSet(name: name)], rebootAfter: true))
-            issues(id, nil)
+    /// Restart Now: `perform` asks the machine to restart and says if it took the request. Only then the saved reminder goes.
+    @discardableResult
+    func restartNow(perform: () -> Bool) -> Bool {
+        guard case .finished(.restart)? = runner?.phase, let id = machine else { return false }
+        guard perform() else {
+            restartRefused = true
+            return false
         }
+        hooks.setIssue(id, nil, nil)
         teardown()
+        return true
     }
 
     /// Later: the row keeps "Restart needed".
     func later() { teardown() }
-
-    // MARK: With no session (the list)
-
-    /// Skip These Steps from the list.
-    static func skipSaved(_ id: UUID, secrets: FirstStartSecrets = KeychainSecrets()) {
-        guard var plan = Machines.shared.all.first(where: { $0.id == id })?.firstStart else { return }
-        plan.skipOpenSteps()
-        Machines.shared.updateFirstStart(of: id, plan)
-        secrets.delete(id)
-        Machines.shared.updateAdditions(of: id) { $0.additionsPromptDismissed = true }
-        setIssue(id, nil)
-    }
-
-    /// Change Account Details from the list: the plan and the Keychain item change, the next Start runs the steps.
-    static func changeSaved(_ id: UUID, userName: String, password: String, secrets: FirstStartSecrets = KeychainSecrets()) -> Bool {
-        guard var plan = Machines.shared.all.first(where: { $0.id == id })?.firstStart else { return false }
-        do { try secrets.write(password, machine: id, protectedByFaceID: plan.protectedByFaceID) } catch { return false }
-        plan.changeAccount(userName: userName)
-        Machines.shared.updateFirstStart(of: id, plan)
-        setIssue(id, nil)
-        return true
-    }
-}
-
-/// Face ID before a sheet that writes a password.
-enum FirstStartAuth {
-    static func unlock(_ machine: String) async -> Bool {
-        if SessionGate.Check.for(environment: ProcessInfo.processInfo.environment) == .skippedForTest { return true }
-        if case .passed = await SessionAuth.check(machine, reason: FirstStartText.unlockReason(machine)) { return true }
-        return false
-    }
 }

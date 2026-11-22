@@ -48,8 +48,10 @@ enum FirstBootSecret {
         q[kSecReturnData] = true
         q[kSecMatchLimit] = kSecMatchLimitOne
         let ctx = context ?? LAContext()
-        if silent, context == nil { ctx.interactionNotAllowed = true } // an automatic try never asks
-        ctx.localizedReason = reason
+        if context == nil { // a context that passed already is used as it is
+            ctx.localizedReason = reason
+            if silent { ctx.interactionNotAllowed = true } // an automatic try never asks
+        }
         q[kSecUseAuthenticationContext] = ctx
         var result: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }

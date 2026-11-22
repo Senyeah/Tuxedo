@@ -4,7 +4,7 @@ import LocalAuthentication
 
 /// Debug builds only (Release answers false and holds none of this): launch environment that puts each first-start view in each state.
 ///   TUX_UI_FS=starting|starting-slow|starting-stuck|tools-slow|account|account-desktop|tools-update|network|install-pct|install-min|slow-step|
-///             ready|restart|fail-apt|fail-account|fail-nocode|fail-network|fail-pw|fail-tools|fail-noanswer|change|saved-fail|saved-pw
+///             ready|restart|fail-unlock|fail-apt|fail-account|fail-nocode|fail-network|fail-pw|fail-tools|fail-noanswer|change|saved-fail|saved-pw
 ///   TUX_UI_FS_DESKTOP=plasma|xfce|none   the plan's desktop (default plasma where a desktop makes the state clearer)
 ///   TUX_UI_FS_OPEN=stop,skip,details     opens the stop alert, the skip alert, the details
 ///   TUX_UI_FS_FAKE=happy|desktop|fail|refused|password   a real FirstStartSession against a made-up guest and Keychain (no engine)
@@ -53,7 +53,7 @@ extension FirstStartDebug {
         }
         func toJob(_ rep: AdditionsReport = report(), tools: Bool = false) {
             _ = r.start(now: t)
-            r.secret(found: true)
+            r.secret(.found)
             send(.report(rep))
             _ = r.agentReady(report: tools ? report(n: 2, installed: ["tux-guest": "0.9"]) : report(n: 2), versions: versions, now: t)
             send(.ack(job: "j-debug"))
@@ -92,11 +92,14 @@ extension FirstStartDebug {
             send(.done(job: "j-debug", ok: false, reboot: false, info: AdditionsDoneInfo()))
             toRetry(&r, &t, code: nil)
         case "fail-pw":
-            _ = r.start(now: t); r.secret(found: false); send(.report(report()))
+            _ = r.start(now: t); r.secret(.absent); send(.report(report()))
+            _ = r.agentReady(report: report(n: 2), versions: versions, now: t)
+        case "fail-unlock":
+            _ = r.start(now: t); r.secret(.notRead); send(.report(report()))
             _ = r.agentReady(report: report(n: 2), versions: versions, now: t)
         case "fail-tools": _ = r.start(now: t); send(.report(report())); tick(121)
         case "fail-noanswer":
-            _ = r.start(now: t); r.secret(found: true); send(.report(report()))
+            _ = r.start(now: t); r.secret(.found); send(.report(report()))
             _ = r.agentReady(report: report(n: 2), versions: versions, now: t); tick(91)
         default: return nil
         }
@@ -138,7 +141,7 @@ private struct FakeSheetAnchor: View {
     @ObservedObject var session: FirstStartSession
 
     var body: some View {
-        Color.clear.sheet(isPresented: Binding(get: { FirstStartPanel.kind(session.runner) != nil }, set: { _ in })) {
+        Color.clear.sheet(isPresented: Binding(get: { session.panelShown }, set: { _ in })) {
             FirstStartPanel(session: session)
         }
     }
@@ -169,7 +172,7 @@ struct FixtureSheet: View {
                 SetupNotFinishedSheet(sheet: sheet)
             }
         } else if let runner = FirstStartDebug.runner(key, desktop: desktop) {
-            if key.hasPrefix("fail") || key == "fail-pw", let sheet = runner.sheet {
+            if key.hasPrefix("fail"), let sheet = runner.sheet {
                 SetupNotFinishedSheet(sheet: sheet, details: ["$ apt-get install plasma-desktop", "Reading package lists...", "E: Unable to locate package"])
             } else if let f = runner.finishing, key == "restart" {
                 FirstStartRestartSheet(finishing: f)
@@ -196,7 +199,7 @@ struct FixtureSheet: View {
 /// A guest that answers on a timeline: the real FirstStartSession runs against it with no engine.
 @MainActor
 final class FakeGuest: FirstStartGuest {
-    enum Scenario: String { case happy, desktop, fail, refused, password }
+    enum Scenario: String { case happy, desktop, fail, refused, password, unlock, close, stop }
 
     let scenario: Scenario
     var hasMedia: Bool { true }
@@ -287,12 +290,22 @@ final class FakeSecrets: FirstStartSecrets, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [UUID: String] = [:]
     private(set) var reads = 0
+    /// The first read is refused, as a cancelled Face ID is: the item stays.
+    private var refuseFirst: Bool
 
-    init(machine: UUID, password: String?) { if let password { items[machine] = password } }
+    init(machine: UUID, password: String?, refuseFirst: Bool = false) {
+        if let password { items[machine] = password }
+        self.refuseFirst = refuseFirst
+    }
 
-    func read(_ machine: UUID, reason: String, context: LAContext?, silent: Bool) -> String? {
+    func read(_ machine: UUID, reason: String, context: AnyObject?, silent: Bool) -> String? {
         lock.lock(); defer { lock.unlock() }
         reads += 1
+        if refuseFirst {
+            refuseFirst = false
+            TuxLog.log("firststart-fake", "keychain read \(reads) refused")
+            return nil
+        }
         TuxLog.log("firststart-fake", "keychain read \(reads), silent \(silent), found \(items[machine] != nil)")
         return items[machine]
     }
@@ -319,26 +332,57 @@ final class FakeRun: ObservableObject {
     init() {
         let scenario = FirstStartDebug.env["TUX_UI_FS_FAKE"].flatMap(FakeGuest.Scenario.init(rawValue:))
         self.scenario = scenario
-        let secrets = FakeSecrets(machine: machineID, password: scenario == .password ? nil : "made-up-pw-1")
+        let secrets = FakeSecrets(machine: machineID, password: scenario == .password ? nil : "made-up-pw-1", refuseFirst: scenario == .unlock)
         self.secrets = secrets
-        session = FirstStartSession(secrets: secrets, now: { ProcessInfo.processInfo.systemUptime },
-                                    ledger: { _, plan in TuxLog.log("firststart-fake", "ledger saved: \(plan?.steps.map { "\($0.id)=\($0.status.rawValue)" }.joined(separator: " ") ?? "none")") },
-                                    issues: { _, reason in TuxLog.log("firststart-fake", "issue \(reason?.rawValue ?? "cleared")") },
-                                    dismissPrompt: { _ in TuxLog.log("firststart-fake", "account prompt dismissed") })
+        var hooks = FirstStartHooks()
+        hooks.saveLedger = { _, plan in TuxLog.log("firststart-fake", "ledger saved: \(plan?.steps.map { "\($0.id)=\($0.status.rawValue)" }.joined(separator: " ") ?? "none")") }
+        hooks.setIssue = { _, reason, _ in TuxLog.log("firststart-fake", "issue \(reason?.rawValue ?? "cleared")") }
+        hooks.dismissPrompt = { _ in TuxLog.log("firststart-fake", "account prompt dismissed") }
+        hooks.keepAwake = { on in TuxLog.log("firststart-fake", "keep awake \(on)") }
+        session = FirstStartSession(secrets: secrets, hooks: hooks, device: Device.name)
     }
 
     func startIfAsked() {
         guard let scenario, guest == nil else { return }
-        let desktop: FirstStartPlan.Desktop = scenario == .desktop || scenario == .fail ? .plasma : .none
+        let desktop: FirstStartPlan.Desktop = scenario == .desktop || scenario == .fail || scenario == .close ? .plasma : .none
         var machine = VirtualMachine(id: machineID, name: desktop == .none ? "Debian Terminal" : "Debian Plasma", ramMB: 2048, diskBytes: 1)
         machine.firstStart = FirstStartPlan(userName: "tux", hostName: "debian-test", desktop: desktop)
-        let guest = FakeGuest(scenario)
+        let guest = FakeGuest(scenario == .close ? .fail : scenario == .unlock || scenario == .stop ? .happy : scenario)
         self.guest = guest
         TuxLog.log("firststart-fake", "begin \(scenario.rawValue)")
-        _ = session.begin(machine: machine, guest: guest, context: nil)
+        _ = session.begin(machine: machine, guest: guest)
         guest.boot()
+        drive(scenario)
+    }
+
+    /// What a finger would do, on a timeline, for the drives that need one.
+    private func drive(_ scenario: FakeGuest.Scenario) {
+        Task { [session] in
+            func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+            switch scenario {
+            case .unlock:
+                await wait(9)
+                TuxLog.log("firststart-fake", "sheet shows unlock: \(session.runner?.sheet?.primary == .unlock)")
+                session.unlock()
+            case .close:
+                await wait(20)
+                TuxLog.log("firststart-fake", "failure sheet shown: \(session.panelShown)")
+                session.hidePanel()
+                TuxLog.log("firststart-fake", "closed: shown \(session.panelShown), reopen offered \(session.canReopen)")
+                await wait(5)
+                session.showPanel()
+                TuxLog.log("firststart-fake", "reopened: shown \(session.panelShown)")
+            case .stop:
+                await wait(8)
+                session.stopSetup()
+                await wait(1)
+                TuxLog.log("firststart-fake", "after stop: runner nil \(session.runner == nil), panel shown \(session.panelShown), holds password \(session.holdsPassword)")
+            default: break
+            }
+        }
     }
 }
+
 #Preview("Starting Linux") { FixtureSheet(key: "starting") }
 #Preview("Linux has not answered") { FixtureSheet(key: "starting-stuck") }
 #Preview("Account step") { FixtureSheet(key: "account") }

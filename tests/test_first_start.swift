@@ -51,6 +51,7 @@ struct FirstStartTests {
         var sent: [Runner.JobSpec] = []
         var silent: [Bool] = []
         var issue: MachineIssue.Reason??
+        var detail: String?
         var awake: Bool?
         var cancels = 0
         var nudges = 0
@@ -76,7 +77,7 @@ struct FirstStartTests {
                 case .sendJob(let spec, let s): sent.append(spec); silent.append(s)
                 case .cancelJob: cancels += 1
                 case .nudgeAgent: nudges += 1
-                case .setIssue(let r): issue = .some(r)
+                case .setIssue(let r, let d): issue = .some(r); detail = d
                 case .keepAwake(let on): awake = on
                 case .dismissAccountPrompt: dismissed += 1
                 }
@@ -85,9 +86,10 @@ struct FirstStartTests {
 
         func at(_ t: TimeInterval) { clock = t }
 
-        func start(secret: Bool? = true) {
+        func start(secret: Bool? = true, state: Runner.SecretState? = nil) {
             apply(runner.start(now: clock))
-            if runner.needsSecret, let secret { runner.secret(found: secret) }
+            guard runner.needsSecret else { return }
+            if let state { runner.secret(state) } else if let secret { runner.secret(secret ? .found : .absent) }
         }
         func report(_ r: AdditionsReport, agentReady: Bool = false) { apply(runner.event(.report(r), agentReady: agentReady, now: clock)) }
         func agent(_ r: AdditionsReport = FirstStartTests.report(n: 2)) { apply(runner.agentReady(report: r, versions: versions, now: clock)) }
@@ -132,6 +134,14 @@ struct FirstStartTests {
         lines()
         tools()
         misc()
+        secretResults()
+        savedSheets()
+        stopRace()
+        reportRules()
+        sheetsAndRetries()
+        guestFields()
+        oldJobs()
+        mutations()
         try records()
         if failures > 0 { exit(1) }
         print("first start: ok (\(total) checks)")
@@ -202,7 +212,7 @@ struct FirstStartTests {
         r.done(reboot: true)
         let f = r.runner.finishing
         check("restart offer: title", f?.title == "Restart \u{201C}Debian Plasma\u{201D} to use KDE Plasma?")
-        check("restart offer: body and buttons", f?.body == "Linux keeps the console until it restarts. Save your work first." && f?.primary == "Restart Now" && f?.secondary == "Later")
+        check("restart offer: body and buttons", f?.body == "Linux shows the console until it restarts." && f?.primary == "Restart Now" && f?.secondary == "Later")
         check("restart offer: issue restart needed", r.issue == .some(.restartForSetup))
         let x = Rig(plan(.xfce), name: "Debian Xfce")!
         x.toJob(); x.ack()
@@ -225,7 +235,7 @@ struct FirstStartTests {
         a.tick(149)
         check("starting: still slow at 149 s", a.runner.stall == .linuxSlow)
         a.tick(150)
-        check("starting: no answer at 150 s", a.runner.stall == .linuxNoAnswer && a.row("start")?.line == "Linux has not answered." && a.runner.phase == .startingLinux)
+        check("starting: no answer at 150 s", a.runner.stall == .linuxNoAnswer && a.row("start")?.line == "Linux has not answered and may have no Tuxedo Additions." && a.runner.phase == .startingLinux)
         a.report(report())
         check("a late report still moves on", a.runner.phase == .preparingTools && a.runner.stall == nil)
 
@@ -311,7 +321,7 @@ struct FirstStartTests {
         let sheet = r.runner.sheet
         check("sheet title", sheet?.title == "Setup Is Not Finished")
         check("sheet: failed row has its reason", sheet?.rows.first { $0.id == "desktop.install" }?.reason == "A program could not be installed.")
-        check("sheet: account done line", sheet?.explanation == "The machine works. Setup finishes the steps that are not done.")
+        check("sheet: account done line", sheet?.explanation == "The machine works, and Try Again runs the steps that are not done.")
         check("sheet: two attempts add the connection line", sheet?.extra == "Try again when you have a good connection.")
         check("sheet: try again, no change account", sheet?.canTryAgain == true && sheet?.canChangeAccount == false)
         check("sheet rows have final states", sheet?.rows.map(\.state) == [.done, .done, .done, .done, .failed])
@@ -335,40 +345,38 @@ struct FirstStartTests {
         check("account refused: no automatic retry", s.sent.count == 1 && s.runner.phase == .attention(.stepFailed))
         let sh = s.runner.sheet
         check("account refused text", sh?.rows.first { $0.id == "user.setup" }?.reason == "Linux refused this account.")
-        check("account open: explanation names the open account", sh?.explanation == "Linux still has the first account, with no password. Anyone who opens Tuxedo on this iPhone can use this machine.")
+        check("account open: explanation names the open account", sh?.explanation == "Until the account has a password, anyone who opens Tuxedo on this iPhone can use this machine.")
         check("account failed: Change Account Details offered", sh?.canChangeAccount == true && sh?.canTryAgain == true)
         check("one attempt: no connection line", sh?.extra == nil)
     }
 
     static func codesAndTexts() {
         let cases: [(String?, String)] = [
-            ("no_network", "Linux cannot reach the internet. Check the internet on this {device}."),
+            ("no_network", "Linux cannot reach the internet."),
             ("no_space", "There is not enough space in Linux."),
             ("apt", "A program could not be installed."),
             ("apt_update", "Linux could not get the list of programs."),
             ("account_refused", "Linux refused this account."),
             ("password_refused", "Linux refused this password."),
             ("cancelled", "You stopped setup."),
-            (nil, "This step did not finish. Show Details has the reason."),
-            ("something_new", "This step did not finish. Show Details has the reason."),
+            (nil, "This step did not finish."),
+            ("something_new", "This step did not finish."),
         ]
         for (code, text) in cases { check("reason \(code ?? "nil")", FirstStartText.reason(code: code) == text) }
         // an old guest sends no code
         let r = Rig(plan())!
         r.toJob(); r.ack()
         r.step(0, .running); r.step(0, .failed, "No network")
-        check("no code: the unknown text", r.row("user.setup")?.reason == "This step did not finish. Show Details has the reason.")
+        check("no code: the unknown text", r.row("user.setup")?.reason == "This step did not finish.")
         r.step(1, .skipped)
         r.done(ok: false) // automatic retry
         r.ack(); r.step(0, .running); r.step(0, .failed, "No network"); r.done(ok: false)
-        check("no code: the sheet still works", r.runner.sheet?.rows.first { $0.id == "user.setup" }?.reason == "This step did not finish. Show Details has the reason.")
-        let ipad = Runner(plan: plan(), machineName: "M", device: "iPad")!
-        check("device name in the text", ipad.rows.allSatisfy { $0.reason?.contains("{device}") != true })
+        check("no code: the sheet still works", r.runner.sheet?.rows.first { $0.id == "user.setup" }?.reason == "This step did not finish.")
         var p = plan()
         p.steps[0].status = .failed
         p.steps[0].code = "no_network"
         let saved = SetupSheet.saved(plan: p, machineName: "M", passwordMissing: false, device: "iPad")
-        check("the saved sheet uses the device", saved?.rows.first { $0.id == "user.setup" }?.reason == "Linux cannot reach the internet. Check the internet on this iPad.")
+        check("the saved sheet gives the reason", saved?.rows.first { $0.id == "user.setup" }?.reason == "Linux cannot reach the internet.")
         check("the saved sheet explanation uses the device", saved?.explanation.contains("this iPad") == true)
         check("a code that cannot work again is final", ["account_refused", "password_refused", "cancelled"].allSatisfy(FirstStartText.finalCodes.contains) && !FirstStartText.finalCodes.contains("apt"))
     }
@@ -572,7 +580,7 @@ struct FirstStartTests {
         check("no network: the automatic retry at the start", r.sent.count == 2)
         r.ack(); r.step(0, .running); r.step(0, .failed, code: "no_network"); r.done(ok: false)
         check("no network twice: sheet", r.runner.phase == .attention(.stepFailed))
-        check("no network: the reason names the internet", r.runner.sheet?.rows.last?.reason?.hasPrefix("Linux cannot reach the internet") == true)
+        check("no network: the reason names the internet", r.runner.sheet?.rows.last?.reason == "Linux cannot reach the internet.")
         r.report(report(n: 3, network: false))
         check("a report with no network: no retry", r.sent.count == 2)
         r.report(report(n: 4, network: true))
@@ -607,7 +615,7 @@ struct FirstStartTests {
         let s = r.runner.sheet
         check("missing item: account row says why", s?.rows.first { $0.id == "user.setup" }?.reason == "The saved password is gone.")
         check("missing item: Change Account Details, no Try Again", s?.canChangeAccount == true && s?.canTryAgain == false)
-        check("missing item: the account is open, the line says so", s?.explanation.hasPrefix("Linux still has the first account") == true)
+        check("missing item: the account is open, the line says so", s?.explanation.hasPrefix("Until the account has a password") == true)
         r.apply(r.runner.retry(now: 1))
         check("missing item: Try Again has no password to send", r.sent.isEmpty)
         r.apply(r.runner.changeAccount(userName: "sam"))
@@ -632,7 +640,7 @@ struct FirstStartTests {
         failed.steps[0].status = .pending
         let saved = SetupSheet.saved(plan: failed, machineName: "M", passwordMissing: true)
         check("list sheet, missing item", saved?.canChangeAccount == true && saved?.canTryAgain == false && saved?.rows.first { $0.id == "user.setup" }?.state == .failed)
-        check("list sheet: a plan with nothing wrong has no sheet", SetupSheet.saved(plan: plan(), machineName: "M", passwordMissing: false) == nil)
+        check("list sheet: an open plan always has a sheet", SetupSheet.saved(plan: plan(), machineName: "M", passwordMissing: false) != nil)
         check("list sheet: no plan, no sheet", SetupSheet.saved(plan: nil, machineName: "M", passwordMissing: true) == nil)
         var closed = plan()
         for i in closed.steps.indices { closed.steps[i].status = .done }
@@ -735,16 +743,16 @@ struct FirstStartTests {
         check("one minute is singular", fresh(61).row("desktop.install")?.line == "Running for 1 minute.")
         check("under a minute: no line", fresh(30).row("desktop.install")?.line == nil)
         n.tick(10 + 601)
-        check("no event for 10 minutes: slow line", n.row("desktop.install")?.line == "This step is slow. Linux is still working.")
+        check("no event for 10 minutes: slow line", n.row("desktop.install")?.line == "This step is slow but still running.")
         n.apply(n.runner.event(.log(job: n.sent[0].id, text: "x\n"), agentReady: true, now: n.clock))
-        check("an event ends the slow line", n.row("desktop.install")?.line != "This step is slow. Linux is still working.")
+        check("an event ends the slow line", n.row("desktop.install")?.line != "This step is slow but still running.")
         let w = Rig(plan(.plasma))!
         w.toJob(); w.ack(); w.step(0, .running); w.step(0, .ok); w.step(1, .running); w.step(1, .ok)
         w.at(5); w.step(2, .running, "Waiting for the internet")
         w.tick(45)
         check("waiting for the network shows the seconds", w.row("desktop.install")?.line == "Waiting for the internet, 40 seconds.")
         w.tick(5 + 500)
-        check("the network wait shows 180 s at most", w.row("desktop.install")?.line?.hasSuffix("180 seconds.") == true || w.row("desktop.install")?.line == "This step is slow. Linux is still working.")
+        check("the network wait shows 180 s at most", w.row("desktop.install")?.line?.hasSuffix("180 seconds.") == true || w.row("desktop.install")?.line == "This step is slow but still running.")
         // the desktop image line
         let d = Rig(plan())!
         d.start(); d.report(report(image: "desktop")); d.agent(report(n: 2, image: "desktop")); d.ack()
@@ -808,14 +816,14 @@ struct FirstStartTests {
         // not-yet-sent jobs: the engine refused
         let j = Rig(plan())!
         j.start(); j.report(report()); j.agent()
-        j.apply(j.runner.jobNotSent(secretDenied: false, now: 1))
+        j.apply(j.runner.jobNotSent(.engine, now: 1))
         check("job not sent: the sheet with its reason", j.runner.phase == .attention(.jobNotSent) && j.row("user.setup")?.reason == "The steps did not reach Linux.")
         j.apply(j.runner.retry(now: 2))
         check("job not sent: Try Again sends it", j.sent.count == 2)
         let d = Rig(plan())!
         d.start(); d.report(report()); d.agent()
-        d.apply(d.runner.jobNotSent(secretDenied: true, now: 1))
-        check("secret denied: setup needs a password", d.runner.phase == .attention(.passwordMissing) && d.issue == .some(.setupNeedsPassword))
+        d.apply(d.runner.jobNotSent(.passwordAbsent, now: 1))
+        check("item absent: setup needs a password", d.runner.phase == .attention(.passwordMissing) && d.issue == .some(.setupNeedsPassword))
         // host name equal to the report
         let h = Rig(plan(host: "debian"))!
         h.start(); h.report(report(host: "debian")); h.agent()
@@ -850,7 +858,278 @@ struct FirstStartTests {
         // a stalled starting state is not a phase change
         let s = Rig(plan())!
         s.start(); s.tick(155)
-        check("no answer at 150 s offers Show Console and Force Stop by text", FirstStartText.showConsole == "Show Console" && FirstStartText.forceStop == "Force Stop" && FirstStartText.linuxNoTools == "Linux may have no Tuxedo Additions.")
+        check("no answer at 150 s offers Show Console and Force Stop by text", FirstStartText.showConsole == "Show Console" && FirstStartText.forceStop == "Force Stop" && FirstStartText.linuxNoAnswer == "Linux has not answered and may have no Tuxedo Additions.")
+    }
+
+
+    // MARK: The three results of a read
+
+    static func secretResults() {
+        let a = Rig(plan())!
+        a.start(state: .absent); a.report(report()); a.agent()
+        check("absent: the item is gone", a.runner.phase == .attention(.passwordMissing) && a.row("user.setup")?.reason == "The saved password is gone.")
+        check("absent: Change Account Details is the button", a.runner.sheet?.primary == .changeAccount && a.sent.isEmpty)
+
+        let n = Rig(plan())!
+        n.start(state: .notRead); n.report(report()); n.agent()
+        check("not read: its own state", n.runner.phase == .attention(.passwordNotRead))
+        check("not read: Unlock text on the account row", n.row("user.setup")?.reason == "Unlock the saved password to continue." && n.row("user.setup")?.state == .failed)
+        check("not read: the button is Unlock, Change Account Details stays", n.runner.sheet?.primary == .unlock && n.runner.sheet?.canChangeAccount == true && n.runner.sheet?.canTryAgain == false)
+        check("not read: saved as needs attention, not a lost password", n.issue == .some(.setupNeedsAttention) && n.detail == "Unlock the saved password to continue.")
+        check("not read: nothing was sent", n.sent.isEmpty)
+        n.apply(n.runner.retry(now: 1))
+        check("not read: Try Again alone sends nothing", n.sent.isEmpty && n.runner.phase == .attention(.passwordNotRead))
+        n.runner.secret(.found)
+        n.apply(n.runner.retry(now: 2))
+        check("not read: after the read works the steps run", n.sent.count == 1 && n.sent[0].needsSecret && n.runner.phase == .jobSet)
+
+        let j = Rig(plan())!
+        j.toJob(); j.apply(j.runner.jobNotSent(.passwordNotRead, now: 1))
+        check("the adapter can say not read after a job was built", j.runner.phase == .attention(.passwordNotRead) && j.runner.secretState == .notRead)
+        let u = Rig(plan())!
+        u.start(state: .unknown); u.report(report()); u.agent()
+        check("a read that never happened is not a sent job", u.sent.isEmpty && u.runner.phase == .attention(.passwordNotRead))
+        let done = Rig({ () -> FirstStartPlan in var p = plan(); p.steps[0].status = .done; return p }())!
+        done.start(secret: nil); done.report(report(configured: true, name: "tux")); done.agent()
+        check("account done: no read is needed and the job is sent", done.sent.count == 1 && !done.sent[0].needsSecret)
+    }
+
+    // MARK: The list sheet never says done for an open plan
+
+    static func savedSheets() {
+        // tools fail twice
+        let t = Rig(plan())!
+        t.start(); t.report(report(installed: ["tux-guest": "0.9"])); t.agent(report(n: 2, installed: ["tux-guest": "0.9"])); t.ack()
+        t.step(0, .running); t.step(0, .failed, "x", code: "apt"); t.step(1, .skipped); t.step(2, .skipped); t.done(ok: false)
+        t.ack(); t.step(0, .running); t.step(0, .failed, "x", code: "apt"); t.step(1, .skipped); t.step(2, .skipped); t.done(ok: false)
+        check("tools failed twice: the plan has no failed step", t.saved.steps.allSatisfy { $0.status != .failed } && t.saved.isOpen)
+        check("tools failed twice: the saved issue carries the reason", t.issue == .some(.setupNeedsAttention) && t.detail == "A program could not be installed.")
+        let sheet = SetupSheet.saved(plan: t.saved, machineName: "M", passwordMissing: false, reason: t.detail)
+        check("tools failed twice: the list shows a sheet with the reason", sheet != nil && sheet?.reason == "A program could not be installed." && sheet?.primary == .tryAgain)
+        check("tools failed twice: the rows have final states", sheet?.rows.map(\.state) == [.done, .done, .pending, .pending])
+        // no answer
+        let a = Rig(plan())!
+        a.toJob(); a.tick(100)
+        let noAnswer = SetupSheet.saved(plan: a.saved, machineName: "M", passwordMissing: false, reason: a.detail)
+        check("no answer: the list shows a sheet with the reason", noAnswer != nil && a.detail == "Linux did not answer." && noAnswer?.reason == "Linux did not answer.")
+        // tools not ready
+        let n = Rig(plan())!
+        n.start(); n.report(report()); n.tick(130)
+        check("tools not ready: the list shows a sheet", SetupSheet.saved(plan: n.saved, machineName: "M", passwordMissing: false, reason: n.detail) != nil && n.detail == "Tuxedo Additions did not start.")
+        // job not sent
+        let j = Rig(plan())!
+        j.toJob(); j.apply(j.runner.jobNotSent(.engine, now: 1))
+        check("job not sent: the list shows a sheet", SetupSheet.saved(plan: j.saved, machineName: "M", passwordMissing: false, reason: j.detail)?.reason == "The steps did not reach Linux." || j.detail == "The steps did not reach Linux.")
+        // an open plan with no issue at all
+        check("an open plan with no saved issue still has a sheet", SetupSheet.saved(plan: plan(.plasma), machineName: "M", passwordMissing: false)?.primary == .tryAgain)
+        check("only no plan or a closed plan has none", SetupSheet.saved(plan: nil, machineName: "M", passwordMissing: false) == nil)
+        // a reason that a row already shows is not said twice
+        var p = plan(); p.steps[1].status = .failed; p.steps[1].code = "apt"
+        check("a reason on a row is not repeated", SetupSheet.saved(plan: p, machineName: "M", passwordMissing: false, reason: "A program could not be installed.")?.reason == nil)
+    }
+
+    // MARK: A stop that arrives as the last step ends
+
+    static func stopRace() {
+        let r = Rig(plan())!
+        r.toJob(); r.ack(); r.step(0, .running); r.step(0, .ok)
+        r.step(1, .running)
+        r.apply(r.runner.requestStop(now: 1))
+        r.step(1, .ok)
+        r.done()
+        check("all steps done while a stop was pending: ready, not stopped", r.runner.phase == .finished(.ready) && !r.runner.plan.isOpen)
+        check("the saved issue is not setup stopped", r.issue == .some(nil))
+        check("the saved password goes", r.deletes >= 1)
+        let d = Rig(plan(.plasma), name: "P")!
+        d.toJob(); d.ack()
+        for i in 0..<3 { d.step(i, .running); d.step(i, .ok) }
+        d.apply(d.runner.requestStop(now: 1))
+        d.done(reboot: true)
+        check("the same race on a desktop offers the restart", d.runner.phase == .finished(.restart) && d.issue == .some(.restartForSetup))
+        let g = Rig(plan())!
+        g.toJob(); g.ack(); g.step(0, .running); g.step(0, .ok); g.step(1, .running); g.step(1, .ok)
+        g.apply(g.runner.requestStop(now: 0))
+        g.tick(31)
+        check("the grace ending with no step open is ready too", g.runner.phase == .finished(.ready))
+        let o = Rig(plan())!
+        o.toJob(); o.ack(); o.step(0, .running); o.step(0, .ok); o.step(1, .running)
+        o.apply(o.runner.requestStop(now: 1))
+        o.step(1, .failed, "Cancelled")
+        o.done(ok: false)
+        check("a stop with a step open still ends stopped", o.runner.phase == .stopped && o.issue == .some(.setupStopped))
+    }
+
+    // MARK: Reports
+
+    static func reportRules() {
+        var failed = plan()
+        failed.steps[0].status = .failed
+        failed.steps[0].code = "account_refused"
+        let r = Rig(failed)!
+        r.start(); r.report(report(configured: true, name: "tux"))
+        check("a failed account step is not made done by a report", r.status("user.setup") == .failed && r.deletes == 0)
+        var pending = plan()
+        let p = Rig(pending)!
+        p.start(); p.report(report(configured: true, name: "tux"))
+        check("a pending account step is made done by a report", p.status("user.setup") == .done)
+        pending.steps[0].status = .running
+        let q = Rig(pending)!
+        q.start(); q.report(report(configured: true, name: "tux"))
+        check("a step that ran when the app died is made done by a report", q.status("user.setup") == .done)
+    }
+
+    // MARK: Sheets open, retries, account changes
+
+    static func sheetsAndRetries() {
+        func failedRig() -> Rig {
+            let r = Rig(plan(.plasma))!
+            r.start(); r.report(report(network: false)); r.agent(report(n: 2, network: false)); r.ack()
+            r.step(0, .running); r.step(0, .ok); r.step(1, .running); r.step(1, .ok)
+            r.step(2, .running); r.step(2, .failed, code: "no_network"); r.done(ok: false)
+            r.ack(); r.step(0, .running); r.step(0, .failed, code: "no_network"); r.done(ok: false)
+            return r
+        }
+        let open = failedRig()
+        open.runner.setSheetOpen(true)
+        let before = open.sent.count
+        open.report(report(n: 3, network: true))
+        check("a network report with the sheet open starts no job", open.sent.count == before && open.runner.phase == .attention(.stepFailed))
+        check("it is queued for Try Again", open.runner.networkRetryQueued)
+        open.apply(open.runner.retry(now: 5))
+        check("Try Again runs it and clears the queue", open.sent.count == before + 1 && !open.runner.networkRetryQueued && open.silent.last == false)
+
+        let closed = failedRig()
+        closed.runner.setSheetOpen(false)
+        let n = closed.sent.count
+        closed.report(report(n: 3, network: true))
+        check("with the sheet closed the one automatic try runs", closed.sent.count == n + 1 && closed.silent.last == true)
+
+        let running = Rig(plan())!
+        running.toJob(); running.ack(); running.step(0, .running)
+        let ledger = running.runner.plan
+        let effects = running.runner.changeAccount(userName: "sam")
+        check("changeAccount while a job runs is refused", effects.isEmpty && running.runner.plan == ledger && running.runner.plan.userName == "tux")
+        let set = Rig(plan())!
+        set.toJob()
+        check("refused while the job waits for its first answer too", set.runner.changeAccount(userName: "sam").isEmpty)
+        let starting = Rig(plan())!
+        starting.start()
+        check("refused while Linux starts", starting.runner.changeAccount(userName: "sam").isEmpty)
+        let fin = Rig(plan())!
+        fin.toJob(); fin.ack(); for i in 0..<2 { fin.step(i, .running); fin.step(i, .ok) }; fin.done()
+        check("refused after the end", fin.runner.changeAccount(userName: "sam").isEmpty)
+        let ok = Rig(plan())!
+        ok.toJob(); ok.ack(); ok.step(0, .running); ok.step(0, .failed, code: "account_refused"); ok.step(1, .skipped); ok.done(ok: false)
+        check("allowed with the sheet up", !ok.runner.changeAccount(userName: "sam").isEmpty && ok.runner.plan.userName == "sam")
+    }
+
+    // MARK: What the guest sends
+
+    static func guestFields() {
+        let json = """
+        {"events":[{"k":1,"e":{"t":"step","job":"j-1","i":1,"status":"skipped","msg":"Skipped","needs":"user.setup"}},
+                   {"k":2,"e":{"t":"step","job":"j-1","i":0,"status":"failed","msg":"x","code":"apt","pct":7}},
+                   {"k":3,"e":{"t":"step","job":"j-1","i":2,"status":"running","msg":"x"}}]}
+        """
+        let feed = AdditionsFeed.decode(json)
+        if case let .step(_, _, status, _, _, _, needs)? = feed?.events.first?.event {
+            check("needs parses on a skipped step", status == .skipped && needs == "user.setup")
+        } else { check("needs parses on a skipped step", false) }
+        if case let .step(_, _, _, _, code, pct, needs)? = feed?.events.dropFirst().first?.event {
+            check("code and pct still parse, needs is optional", code == "apt" && pct == 7 && needs == nil)
+        } else { check("code and pct still parse", false) }
+        if case let .step(_, _, _, _, code, pct, needs)? = feed?.events.last?.event {
+            check("an old event parses with none of them", code == nil && pct == nil && needs == nil)
+        } else { check("an old event parses", false) }
+
+        let r = Rig(plan(.xfce))!
+        r.toJob(); r.ack()
+        r.step(0, .running); r.step(0, .failed, "refused", code: "account_refused")
+        r.apply(r.runner.feed([.step(job: "j-1", index: 1, status: .skipped, message: "Skipped", code: nil, pct: nil, needs: "user.setup")], agentReady: true, now: 0))
+        r.step(2, .skipped)
+        r.done(ok: false)
+        check("a skipped step says which step it needs", r.row("hostname.set")?.line == "Needs \u{201C}Creating your account\u{201D} first.")
+        check("an old guest's skipped step says nothing", r.row("desktop.install")?.line == nil)
+        // code bounds
+        let c = Rig(plan())!
+        c.toJob(); c.ack(); c.step(0, .running)
+        c.step(0, .failed, "x", code: String(repeating: "z", count: 5000))
+        check("an unknown code is not saved", c.runner.plan.steps[0].code == nil && c.saved.steps[0].code == nil)
+        let k = Rig(plan())!
+        k.toJob(); k.ack(); k.step(0, .running); k.step(0, .failed, "x", code: "no_space")
+        check("a known code is saved", k.runner.plan.steps[0].code == "no_space")
+        let e = Rig(plan())!
+        e.toJob(); e.ack(); e.step(0, .running); e.step(0, .failed, "x", code: "")
+        check("an empty code is not saved", e.runner.plan.steps[0].code == nil)
+        check("the known codes are the guest's seven", FirstStartText.knownCodes.count == 7)
+        let long = Rig(plan())!
+        long.toJob(); long.ack(); long.step(0, .running); long.step(0, .failed, code: "apt")
+        long.apply(long.runner.feed([.step(job: "j-1", index: 1, status: .skipped, message: "", code: nil, pct: nil, needs: String(repeating: "q", count: 5000))], agentReady: true, now: 0))
+        check("a long needs is dropped", long.row("hostname.set")?.line == nil)
+    }
+
+    // MARK: Events of an old job
+
+    static func oldJobs() {
+        let r = Rig(plan(.plasma))!
+        r.toJob(); r.ack()
+        r.step(0, .running); r.step(0, .ok); r.step(1, .running); r.step(1, .ok); r.step(2, .running); r.step(2, .failed, code: "apt")
+        r.done(ok: false) // the automatic try: a new job j-2
+        check("a second job is set", r.sent.count == 2 && r.sent[1].id != r.sent[0].id)
+        r.ack()
+        let before = r.runner.plan
+        r.apply(r.runner.event(.step(job: r.sent[0].id, index: 0, status: .failed, message: "late", code: "apt", pct: nil, needs: nil), agentReady: true, now: 0))
+        r.apply(r.runner.event(.step(job: r.sent[0].id, index: 2, status: .ok, message: "late", code: nil, pct: nil, needs: nil), agentReady: true, now: 0))
+        check("a step event of the old job is dropped", r.runner.plan == before && r.status("desktop.install") == .failed)
+        r.apply(r.runner.event(.log(job: r.sent[0].id, text: "old line\n"), agentReady: true, now: 0))
+        check("a log line of the old job is dropped", !r.runner.detailLines.contains("old line"))
+        r.step(0, .running); r.step(0, .ok)
+        check("the new job's events still count", r.status("desktop.install") == .done)
+    }
+
+    // MARK: Mutations that survived
+
+    static func mutations() {
+        // start() puts a running step back, even in a runner that lives on
+        let r = Rig(plan())!
+        r.toJob(); r.ack(); r.step(0, .running)
+        check("the step runs", r.status("user.setup") == .running)
+        r.start()
+        check("start sets a running step back to pending", r.status("user.setup") == .pending && r.saved.steps[0].status == .pending)
+        // a skipped event saves the ledger
+        let s = Rig(plan())!
+        s.toJob(); s.ack(); s.step(0, .running)
+        check("a step is saved as running", s.saved.steps[0].status == .running)
+        s.step(0, .skipped, "Skipped")
+        check("a skipped event saves the ledger as pending", s.saved.steps[0].status == .pending)
+        // the job asks for the safe account settings
+        let j = Rig(plan())!
+        j.toJob()
+        let text = j.sent[0].job(password: "pw-1234").json() ?? ""
+        check("the job signs in on its own, joins sudo, ends root sign-in", text.contains("\"autologin\":true") && text.contains("\"sudo\":true") && text.contains("\"lock_root\":true"))
+        // finish deletes the secret by itself
+        let f = Rig(plan())!
+        f.toJob(); f.ack(); f.step(0, .running); f.step(0, .ok); f.step(1, .running); f.step(1, .ok)
+        let effects = f.runner.event(.done(job: f.sent[0].id, ok: true, reboot: false, info: AdditionsDoneInfo()), agentReady: true, now: 0)
+        check("the end of the job deletes the saved password", effects.contains(.deleteSecret))
+        let w = Rig(plan())!
+        w.start(); w.report(report(configured: true, name: "tux", host: "tuxedo-test"))
+        check("a finish through a report deletes it too", w.deletes >= 1)
+        // tools are not added again once done
+        let t = Rig(plan())!
+        t.start(); t.report(report(installed: ["tux-guest": "0.9"])); t.agent(report(n: 2, installed: ["tux-guest": "0.9"])); t.ack()
+        t.step(0, .running); t.step(0, .ok); t.step(1, .running); t.step(1, .ok); t.step(2, .running); t.step(2, .failed, code: "apt")
+        t.done(ok: false)
+        check("the tools step is not sent again when it is done", ids(t.sent[1]) == ["hostname.set"])
+        // changeAccount resets a failed step
+        let a = Rig(plan())!
+        a.toJob(); a.ack(); a.step(0, .running); a.step(0, .failed, code: "account_refused"); a.step(1, .skipped); a.done(ok: false)
+        check("the account step failed", a.status("user.setup") == .failed && a.runner.plan.steps[0].code == "account_refused")
+        a.apply(a.runner.changeAccount(userName: "sam"))
+        check("changeAccount opens it again with no code", a.status("user.setup") == .pending && a.runner.plan.steps[0].code == nil && a.saved.userName == "sam")
+        // the panel mapping
+        check("panel kinds", Rig(plan())!.runner.panel == .checklist)
+        check("the failure sheet is a panel", a.runner.panel == .failure)
     }
 
     // MARK: Records

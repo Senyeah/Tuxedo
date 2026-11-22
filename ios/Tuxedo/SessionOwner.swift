@@ -27,7 +27,7 @@ final class SessionOwner: ObservableObject {
 
     let display = DisplayRouter()
     let additions = TuxAdditions()
-    let firstStart = FirstStartSession()
+    let firstStart = FirstStartSession.live()
     let screenLink = ScreenLink(peers: .shared, engine: TuxScreenEngine())
     let console = ConsoleModel()
 
@@ -113,7 +113,9 @@ final class SessionOwner: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncAdditionsPhase() } }
             .store(in: &cancellables)
-        firstStart.awakeEnded = { [weak self] in self?.screenKeepsAwake() }
+        firstStart.awake = { [weak self] on in
+            if on { UIApplication.shared.isIdleTimerDisabled = true } else { self?.screenKeepsAwake() }
+        }
         // After the change: the value read inside is then the new one.
         display.$externalPixels.dropFirst()
             .receive(on: DispatchQueue.main)
@@ -147,6 +149,7 @@ final class SessionOwner: ObservableObject {
         center.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
+                    SessionAuth.clearContext()
                     guard let self, self.core.machine != nil else { return }
                     if SessionGate.away(scene: .active, appInBackground: false, deviceLocking: true).lock { self.leaveGate(deviceLocking: true) } // the device locks
                 }
@@ -161,7 +164,7 @@ final class SessionOwner: ObservableObject {
             }
             .store(in: &cancellables)
         center.publisher(for: UIApplication.didEnterBackgroundNotification)
-            .sink { [weak self] _ in MainActor.assumeIsolated { if self?.core.machine != nil { self?.setBackground(true) } } }
+            .sink { [weak self] _ in MainActor.assumeIsolated { SessionAuth.clearContext(); if self?.core.machine != nil { self?.setBackground(true) } } }
             .store(in: &cancellables)
         center.publisher(for: UIApplication.willEnterForegroundNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { if self?.core.machine != nil { self?.setBackground(false) } } }
@@ -621,7 +624,7 @@ final class SessionOwner: ObservableObject {
         additions.begin(current ?? machine) // after the boot: the engine made a new, empty log of events
         // The prompt on the Installed screen asked for the wizard: it waits at Connect until the guest answers
         let hint = SetupHint.take(machine.id)
-        let planned = firstStart.begin(machine: current ?? machine, guest: additions, context: SessionAuth.recentContext())
+        let planned = firstStart.begin(machine: current ?? machine, guest: additions)
         additions.promptSuppressed = planned // a machine with a plan never gets the old prompt or wizard
         if !planned, hint, additions.insert() { openWizard(AdditionsWizardRequest()) }
         var used = Machines.shared.all.first { $0.id == machine.id } ?? machine // keeps lastExternalScreen

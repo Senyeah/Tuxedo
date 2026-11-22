@@ -958,12 +958,18 @@ test-new-machine: $(B)/test_new_machine
 	$(B)/test_new_machine
 .PHONY: test-new-machine
 
-# First-start setup: the ledger, phases and limits, job spec, texts, finish cases (pure; no engine, no Keychain).
-$(B)/test_first_start: ios/Tuxedo/FirstStartRunner.swift ios/Tuxedo/FirstStartText.swift ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineListStore.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineNotice.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift tests/test_first_start.swift | $(B)
+# First-start setup: the ledger, phases and limits, job spec, texts, finish cases (pure), and the session adapter against a made-up guest.
+FIRST_START_SRC = ios/Tuxedo/FirstStartRunner.swift ios/Tuxedo/FirstStartText.swift ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineListStore.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineNotice.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift
+
+$(B)/test_first_start: $(FIRST_START_SRC) tests/test_first_start.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
-test-first-start: $(B)/test_first_start
+$(B)/test_first_start_session: $(FIRST_START_SRC) ios/Tuxedo/FirstStartSession.swift tests/test_first_start_session.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-first-start: $(B)/test_first_start $(B)/test_first_start_session
 	$(B)/test_first_start
+	$(B)/test_first_start_session
 .PHONY: test-first-start
 
 test-linux-catalogue: $(B)/test_linux_catalogue

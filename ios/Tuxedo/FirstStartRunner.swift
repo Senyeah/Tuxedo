@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// First-start setup as a pure state machine (design 3.9): the ledger rules, the phases with their limits, the job
-/// and the texts. No engine, no Keychain, no UIKit. The adapter (FirstStartSession) feeds it events and carries out
+/// First-start setup as a pure state machine: the ledger rules, the phases with their limits, the job and the texts. No engine, no Keychain, no UIKit. The adapter (FirstStartSession) feeds it events and carries out
 /// the effects it returns. It never sees the password: a job spec holds the account name only.
 struct FirstStartRunner {
-    // MARK: Phases and their limits (3.9a)
+    // MARK: Phases and their limits
 
     enum Phase: Equatable {
         case startingLinux
@@ -19,8 +18,18 @@ struct FirstStartRunner {
     }
 
     enum Attention: Equatable {
-        case stepFailed, passwordMissing, toolsNotReady, noAnswer, jobNotSent
+        case stepFailed, toolsNotReady, noAnswer, jobNotSent
+        /// The saved item is not there.
+        case passwordMissing
+        /// The item is there and the read was refused (Face ID cancelled, not allowed).
+        case passwordNotRead
     }
+
+    enum SecretState: Equatable { case unknown, found, absent, notRead }
+
+    enum NotSent: Equatable { case engine, passwordAbsent, passwordNotRead }
+
+    enum PanelKind: Equatable { case checklist, failure, restart }
 
     enum Finish: Equatable {
         case ready
@@ -56,7 +65,7 @@ struct FirstStartRunner {
         case sendJob(JobSpec, silent: Bool)
         case cancelJob
         case nudgeAgent
-        case setIssue(MachineIssue.Reason?)
+        case setIssue(MachineIssue.Reason?, detail: String?)
         case keepAwake(Bool)
         /// Skip These Steps: the old account prompt must not come back for this machine.
         case dismissAccountPrompt
@@ -69,7 +78,7 @@ struct FirstStartRunner {
             case .sendJob(let spec, let silent): return "sendJob(\(spec.steps.count) steps, silent \(silent))"
             case .cancelJob: return "cancelJob"
             case .nudgeAgent: return "nudgeAgent"
-            case .setIssue(let r): return "setIssue(\(r?.rawValue ?? "none"))"
+            case .setIssue(let r, _): return "setIssue(\(r?.rawValue ?? "none"))"
             case .keepAwake(let on): return "keepAwake(\(on))"
             case .dismissAccountPrompt: return "dismissAccountPrompt"
             }
@@ -99,7 +108,7 @@ struct FirstStartRunner {
 
         var needsSecret: Bool { steps.contains { if case .account = $0 { return true } else { return false } } }
 
-        /// Sign In Automatically and the sudo group are always on (decision C3).
+        /// The account signs in on its own and joins the sudo group, always.
         func job(password: String?) -> AdditionsJob {
             AdditionsJob(id: id, steps: steps.map { step in
                 switch step {
@@ -139,7 +148,12 @@ struct FirstStartRunner {
     private var phaseSince: TimeInterval = 0
     private var lastTick: TimeInterval?
     private var background = false
-    private var secretFound: Bool?
+    private(set) var secretState = SecretState.unknown
+    /// The failure sheet or the account sheet is on screen: a job must not start under it.
+    private(set) var sheetOpen = false
+    /// A report with a network came while a sheet was open: Try Again offers it.
+    private(set) var networkRetryQueued = false
+    private var skippedNeeds: [String: String] = [:]
     private var stopping = false
     private var stopSince: TimeInterval = 0
     private var startRetryLeft = 1
@@ -224,19 +238,23 @@ struct FirstStartRunner {
         stopping = false
         startRetryLeft = 1
         networkRetryLeft = 1
-        secretFound = nil
+        secretState = .unknown
+        networkRetryQueued = false
+        skippedNeeds = [:]
         toolsStatus = nil
         toolsCode = nil
         reachedTools = false
         reachedJob = false
         enter(.startingLinux)
-        var out: [Effect] = [saveEffect, .keepAwake(true), .setIssue(nil)]
+        var out: [Effect] = [saveEffect, .keepAwake(true), .setIssue(nil, detail: nil)]
         if accountDone { out.append(.deleteSecret) }
         return out
     }
 
-    /// The adapter read the Keychain item (once, after the Start gate). Not asked when the account step is done.
-    mutating func secret(found: Bool) { secretFound = found }
+    /// What the Keychain read gave (once, after the Start gate). Not asked when the account step is done.
+    mutating func secret(_ state: SecretState) { secretState = state }
+
+    mutating func setSheetOpen(_ open: Bool) { sheetOpen = open }
 
     var needsSecret: Bool { accountOpen }
 
@@ -259,8 +277,8 @@ struct FirstStartRunner {
             if phase == .jobSet { enter(.running) }
             job?.acked = true
             return []
-        case let .step(id, i, status, message, code, pct):
-            return step(job: id, index: i, status: status, message: message, code: code, pct: pct)
+        case let .step(id, i, status, message, code, pct, needs):
+            return step(job: id, index: i, status: status, message: message, code: code, pct: pct, needs: needs)
         case .log(let id, let text):
             guard job?.spec.id == id else { return [] }
             lastEvent = activeTime
@@ -295,7 +313,9 @@ struct FirstStartRunner {
         let inFlight = phase == .jobSet || phase == .running
         if !inFlight, phase != .closed {
             // The account is there already: an ok event may have been missed, and the password has no use left.
-            if accountOpen, r.caps.account?.configured == true, r.caps.account?.name == plan.userName, mark(FirstStartPlan.accountStep, .done) {
+            // A failed step stays failed: the guest's account may be another one with the same name.
+            if let i = index(FirstStartPlan.accountStep), plan.steps[i].status == .pending || plan.steps[i].status == .running,
+               r.caps.account?.configured == true, r.caps.account?.name == plan.userName, mark(FirstStartPlan.accountStep, .done) {
                 out += [saveEffect, .deleteSecret]
             }
             if let i = index(FirstStartPlan.hostNameStep), isOpen(plan.steps[i]), !plan.hostName.isEmpty, r.caps.hostname == plan.hostName {
@@ -305,13 +325,17 @@ struct FirstStartRunner {
         }
         switch phase {
         case .startingLinux:
-            if openSteps.isEmpty { return out + finish(reboot: false) }
+            if openSteps.isEmpty { return out + finish() }
             out.append(.insertMedia)
             reachedTools = true
             enter(.preparingTools)
         case .attention(.stepFailed) where r.caps.network && wasDown && networkRetryLeft > 0 && canRetryAutomatically:
-            networkRetryLeft -= 1
-            out += rerun(silent: true)
+            if sheetOpen {
+                networkRetryQueued = true
+            } else {
+                networkRetryLeft -= 1
+                out += rerun(silent: true)
+            }
         default:
             break
         }
@@ -325,9 +349,6 @@ struct FirstStartRunner {
             || !AdditionsPolicy.missing(installed: caps.installed, bundled: versions.packages, optional: versions.optional).isEmpty
     }
 
-    /// The report of the agent that runs now decides if the tools step is in the job.
-    mutating func toolsDecision(_ needed: Bool) { toolsNeeded = needed }
-
     private mutating func buildJob(silent: Bool) -> [Effect] {
         var steps: [JobSpec.Step] = []
         if toolsNeeded, toolsStatus != .done { steps.append(.tools) }
@@ -339,11 +360,18 @@ struct FirstStartRunner {
             default: break
             }
         }
-        guard !steps.isEmpty else { return finish(reboot: false) }
-        if steps.contains(where: { if case .account = $0 { return true } else { return false } }), secretFound == false {
-            reachedJob = true // the tools were ready; only the password is missing
-            enter(.attention(.passwordMissing))
-            return [.setIssue(.setupNeedsPassword), .keepAwake(false)]
+        guard !steps.isEmpty else { return finish() }
+        if steps.contains(where: { if case .account = $0 { return true } else { return false } }) {
+            switch secretState {
+            case .absent:
+                reachedJob = true // the tools were ready; only the password is missing
+                return attention(.passwordMissing, issue: .setupNeedsPassword)
+            case .notRead, .unknown:
+                reachedJob = true
+                return attention(.passwordNotRead, issue: .setupNeedsAttention)
+            case .found:
+                break
+            }
         }
         let spec = JobSpec(id: makeID(), steps: steps)
         job = Job(spec: spec, status: Array(repeating: .pending, count: steps.count), message: Array(repeating: "", count: steps.count),
@@ -357,14 +385,27 @@ struct FirstStartRunner {
     }
 
     /// The adapter could not hand the job to the engine, or could not read the password for it.
-    mutating func jobNotSent(secretDenied: Bool, now: TimeInterval) -> [Effect] {
+    mutating func jobNotSent(_ why: NotSent, now: TimeInterval) -> [Effect] {
         advance(now)
         job = nil
-        enter(.attention(secretDenied ? .passwordMissing : .jobNotSent))
-        return [.setIssue(secretDenied ? .setupNeedsPassword : .setupNeedsAttention), .keepAwake(false)]
+        switch why {
+        case .engine: return attention(.jobNotSent, issue: .setupNeedsAttention)
+        case .passwordAbsent:
+            secretState = .absent
+            return attention(.passwordMissing, issue: .setupNeedsPassword)
+        case .passwordNotRead:
+            secretState = .notRead
+            return attention(.passwordNotRead, issue: .setupNeedsAttention)
+        }
     }
 
-    private mutating func step(job id: String, index i: Int, status: AdditionsStepStatus, message: String, code: String?, pct: Int?) -> [Effect] {
+    /// The sheet phase, and the saved issue with the first reason on it, so the list can say it later.
+    private mutating func attention(_ a: Attention, issue: MachineIssue.Reason) -> [Effect] {
+        enter(.attention(a))
+        return [.setIssue(issue, detail: rows.first { $0.reason != nil }?.reason), .keepAwake(false)]
+    }
+
+    private mutating func step(job id: String, index i: Int, status: AdditionsStepStatus, message: String, code: String?, pct: Int?, needs: String?) -> [Effect] {
         guard var j = job, j.spec.id == id, j.spec.steps.indices.contains(i) else { return [] }
         lastEvent = activeTime
         j.acked = true
@@ -396,11 +437,13 @@ struct FirstStartRunner {
             if spec.id == FirstStartPlan.desktopStep { rebootNeeded = true }
         case .failed:
             j.status[i] = .failed
-            let why = stopping ? "cancelled" : code
+            let known = code.flatMap { FirstStartText.knownCodes.contains($0) ? $0 : nil }
+            let why = stopping ? "cancelled" : known
             if spec == .tools { toolsStatus = .failed; toolsCode = why }
             if mark(spec.id, .failed, code: why) { out.append(saveEffect) }
         case .skipped:
             j.status[i] = .pending
+            if let needs, needs.count <= 40 { skippedNeeds[spec.id] = needs }
             if mark(spec.id, .pending) { out.append(saveEffect) }
         }
         job = j
@@ -428,29 +471,28 @@ struct FirstStartRunner {
                 plan.steps[i].status = .pending
                 plan.steps[i].code = nil
             }
+            if openSteps.isEmpty { return [saveEffect] + finish() } // the last step ended before the stop reached it
             enter(.stopped)
-            return [saveEffect, .setIssue(.setupStopped), .keepAwake(false)]
+            return [saveEffect, .setIssue(.setupStopped, detail: nil), .keepAwake(false)]
         }
-        if openSteps.isEmpty { return out + finish(reboot: rebootNeeded) }
+        if openSteps.isEmpty { return out + finish() }
         if startRetryLeft > 0, canRetryAutomatically {
             startRetryLeft -= 1
             return out + rerun(silent: true)
         }
-        enter(.attention(.stepFailed))
-        return out + [.setIssue(.setupNeedsAttention), .keepAwake(false)]
+        return out + attention(.stepFailed, issue: .setupNeedsAttention)
     }
 
-    private mutating func finish(reboot: Bool) -> [Effect] {
-        enter(.finished(reboot || rebootNeeded ? .restart : .ready))
-        return [.setIssue(reboot || rebootNeeded ? .restartForSetup : nil), .keepAwake(false), .deleteSecret]
+    private mutating func finish() -> [Effect] {
+        enter(.finished(rebootNeeded ? .restart : .ready))
+        return [.setIssue(rebootNeeded ? .restartForSetup : nil, detail: nil), .keepAwake(false), .deleteSecret]
     }
 
     private mutating func badMedia(_ why: String) -> [Effect] {
         guard phase == .preparingTools || phase == .jobSet else { return [] }
         if !why.isEmpty { addLog(why + "\n") }
         job = nil
-        enter(.attention(.toolsNotReady))
-        return [.setIssue(.setupNeedsAttention), .keepAwake(false)]
+        return attention(.toolsNotReady, issue: .setupNeedsAttention)
     }
 
     // MARK: Agent report for the job
@@ -470,17 +512,16 @@ struct FirstStartRunner {
         guard !background else { return [] }
         switch phase {
         case .preparingTools where inPhase >= Self.toolsLimit.stuck:
-            enter(.attention(.toolsNotReady))
-            return [.setIssue(.setupNeedsAttention), .keepAwake(false)]
+            return attention(.toolsNotReady, issue: .setupNeedsAttention)
         case .jobSet where inPhase >= Self.ackLimit.stuck:
             job = nil
-            enter(.attention(.noAnswer))
-            return [.cancelJob, .setIssue(.setupNeedsAttention), .keepAwake(false)]
+            return [.cancelJob] + attention(.noAnswer, issue: .setupNeedsAttention)
         case .running where stopping && activeTime - stopSince >= Self.stopGrace:
             job = nil
             for i in plan.steps.indices where plan.steps[i].status == .running { plan.steps[i].status = .pending }
+            if openSteps.isEmpty { return [saveEffect] + finish() }
             enter(.stopped)
-            return [saveEffect, .setIssue(.setupStopped), .keepAwake(false)]
+            return [saveEffect, .setIssue(.setupStopped, detail: nil), .keepAwake(false)]
         default:
             return []
         }
@@ -507,12 +548,12 @@ struct FirstStartRunner {
         switch phase {
         case .startingLinux, .preparingTools:
             enter(.stopped)
-            return [saveEffect, .setIssue(.setupStopped), .keepAwake(false)]
+            return [saveEffect, .setIssue(.setupStopped, detail: nil), .keepAwake(false)]
         case .jobSet:
             job = nil
             for i in plan.steps.indices where plan.steps[i].status == .running { plan.steps[i].status = .pending }
             enter(.stopped)
-            return [.cancelJob, saveEffect, .setIssue(.setupStopped), .keepAwake(false)]
+            return [.cancelJob, saveEffect, .setIssue(.setupStopped, detail: nil), .keepAwake(false)]
         case .running:
             guard !stopping else { return [] }
             stopping = true
@@ -527,23 +568,24 @@ struct FirstStartRunner {
     mutating func retry(now: TimeInterval) -> [Effect] {
         advance(now)
         switch phase {
-        case .attention(.stepFailed), .attention(.jobNotSent), .attention(.passwordMissing), .stopped:
-            return [.keepAwake(true), .setIssue(nil)] + rerun(silent: false)
+        case .attention(.stepFailed), .attention(.jobNotSent), .attention(.passwordMissing), .attention(.passwordNotRead), .stopped:
+            networkRetryQueued = false
+            if accountOpen, secretState != .found { return [] } // Unlock or Change Account Details comes first
+            return [.keepAwake(true), .setIssue(nil, detail: nil)] + rerun(silent: false)
         case .attention(.toolsNotReady), .attention(.noAnswer):
             enter(.preparingTools)
-            return [.keepAwake(true), .setIssue(nil), .nudgeAgent]
+            return [.keepAwake(true), .setIssue(nil, detail: nil), .nudgeAgent]
         default:
             return []
         }
     }
 
-    /// The adapter read the Keychain item again (a try after a missing one, or a new password).
-    mutating func secretRestored() { secretFound = true }
-
     /// Change Account Details: a new name, the account step open again. The adapter rewrites the Keychain item.
+    /// Refused while a job runs: the guest would make the account under the old name.
     mutating func changeAccount(userName: String) -> [Effect] {
+        guard !isActive, !isFinished, phase != .closed else { return [] }
         plan.changeAccount(userName: userName)
-        secretFound = true
+        secretState = .found
         return [saveEffect]
     }
 
@@ -553,7 +595,7 @@ struct FirstStartRunner {
         plan.skipOpenSteps()
         job = nil
         enter(.closed)
-        return [saveEffect, .deleteSecret, .dismissAccountPrompt, .setIssue(nil), .keepAwake(false)]
+        return [saveEffect, .deleteSecret, .dismissAccountPrompt, .setIssue(nil, detail: nil), .keepAwake(false)]
     }
 
     /// The engine stopped or Force Stop came: nothing runs; the next Start builds a new job.
@@ -563,7 +605,7 @@ struct FirstStartRunner {
         for i in plan.steps.indices where plan.steps[i].status == .running { plan.steps[i].status = .pending }
         job = nil
         var out: [Effect] = [saveEffect, .keepAwake(false)]
-        if case .attention = phase {} else { out.append(.setIssue(.setupStopped)) }
+        if case .attention = phase {} else { out.append(.setIssue(.setupStopped, detail: nil)) }
         if case .attention = phase {} else { enter(.stopped) }
         return out
     }
@@ -604,12 +646,17 @@ struct FirstStartRunner {
             if let i = firstOpen() { rows[i].state = .failed; rows[i].reason = FirstStartText.noAnswerAfterJob }
         case .attention(.jobNotSent):
             if let i = firstOpen() { rows[i].state = .failed; rows[i].reason = FirstStartText.jobNotSent }
-        case .attention(.passwordMissing):
+        case .attention(.passwordMissing), .attention(.passwordNotRead):
             if let i = rows.firstIndex(where: { $0.id == FirstStartPlan.accountStep && $0.state != .done }) {
                 rows[i].state = .failed
-                rows[i].reason = FirstStartText.passwordGone
+                rows[i].reason = phase == .attention(.passwordMissing) ? FirstStartText.passwordGone : FirstStartText.unlockLine
             }
         default: break
+        }
+        if case .attention = phase {
+            for i in rows.indices where rows[i].state == .pending && rows[i].line == nil {
+                if let needs = skippedNeeds[rows[i].id], let title = rows.first(where: { $0.id == needs })?.title { rows[i].line = FirstStartText.needs(title) }
+            }
         }
         return rows
     }
@@ -684,27 +731,40 @@ struct FirstStartRunner {
         }
     }
 
-    var sheet: SetupSheet? {
+    var panel: PanelKind? {
         switch phase {
-        case .attention: return SetupSheet(plan: plan, attention: attentionForSheet, rows: rows, machineName: machineName, device: device)
-        default: return nil
+        case .attention: return .failure
+        case .finished(.restart): return .restart
+        case .stopped, .closed: return nil
+        default: return .checklist
         }
     }
 
-    private var attentionForSheet: Attention? { if case .attention(let a) = phase { return a }; return nil }
+    var sheet: SetupSheet? {
+        guard case .attention(let a) = phase else { return nil }
+        let all = rows
+        return SetupSheet(plan: plan, attention: a, rows: all, reason: all.first { $0.reason != nil }?.reason, machineName: machineName, device: device)
+    }
+
 }
 
-/// The content of "Setup Is Not Finished" (3.9d). It builds from a saved plan alone, so the list can open it with no session.
+/// The content of "Setup Is Not Finished". It builds from a saved plan alone, so the list can open it with no session.
 struct SetupSheet: Equatable {
+    enum Primary: Equatable { case tryAgain, unlock, changeAccount }
+
     var title = FirstStartText.sheetTitle
     var rows: [FirstStartRunner.Row]
+    /// The last problem, when no row carries it.
+    var reason: String?
     var explanation: String
     var extra: String?
-    var canTryAgain: Bool
+    var primary: Primary
     var canChangeAccount: Bool
     var machineName: String
 
-    init(plan: FirstStartPlan, attention: FirstStartRunner.Attention?, rows: [FirstStartRunner.Row], machineName: String, device: String = "iPhone") {
+    var canTryAgain: Bool { primary == .tryAgain }
+
+    init(plan: FirstStartPlan, attention: FirstStartRunner.Attention?, rows: [FirstStartRunner.Row], reason: String? = nil, machineName: String, device: String = "iPhone") {
         self.rows = rows
         self.machineName = machineName
         let account = plan.steps.first { $0.id == FirstStartPlan.accountStep }
@@ -712,16 +772,19 @@ struct SetupSheet: Equatable {
         explanation = accountDone ? FirstStartText.accountDoneLine : FirstStartText.accountOpenLine(device: device)
         let repeated = plan.steps.contains { $0.status == .failed && $0.attempts >= 2 }
         extra = repeated ? FirstStartText.goodConnection : nil
-        let accountFailed = account?.status == .failed || attention == .passwordMissing
-        canChangeAccount = accountFailed
-        canTryAgain = attention != .passwordMissing
+        self.reason = rows.contains { $0.reason == reason } ? nil : reason
+        canChangeAccount = account?.status == .failed || attention == .passwordMissing || attention == .passwordNotRead
+        switch attention {
+        case .passwordMissing?: primary = .changeAccount
+        case .passwordNotRead?: primary = .unlock
+        default: primary = .tryAgain
+        }
     }
 
-    /// The sheet for a saved plan with no session. nil: the plan needs nothing from the person.
-    static func saved(plan: FirstStartPlan?, machineName: String, passwordMissing: Bool, device: String = "iPhone") -> SetupSheet? {
+    /// The sheet for a saved plan with no session. nil only when there is no open plan.
+    /// `reason` is the detail of the saved issue; `passwordMissing` says the Keychain item is gone.
+    static func saved(plan: FirstStartPlan?, machineName: String, passwordMissing: Bool, reason: String? = nil, device: String = "iPhone") -> SetupSheet? {
         guard let plan, plan.isOpen else { return nil }
-        let failed = plan.steps.contains { $0.status == .failed }
-        guard failed || passwordMissing else { return nil }
         var rows: [FirstStartRunner.Row] = [
             .init(id: "start", title: FirstStartText.startingLinux, state: .done),
             .init(id: "prepare", title: FirstStartText.preparingTools, state: .done),
@@ -741,7 +804,7 @@ struct SetupSheet: Equatable {
             }
             rows.append(row)
         }
-        return SetupSheet(plan: plan, attention: passwordMissing ? .passwordMissing : .stepFailed, rows: rows, machineName: machineName, device: device)
+        return SetupSheet(plan: plan, attention: passwordMissing ? .passwordMissing : .stepFailed, rows: rows, reason: reason, machineName: machineName, device: device)
     }
 }
 

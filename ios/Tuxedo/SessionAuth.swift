@@ -18,8 +18,17 @@ enum SessionAuth {
     static let contextReuse: TimeInterval = 300
 
     static func recentContext(now: Date = Date()) -> LAContext? {
-        guard let passed, now.timeIntervalSince(passed.at) < contextReuse else { return nil }
-        return passed.context
+        guard let kept = passed, now.timeIntervalSince(kept.at) < contextReuse else {
+            passed = nil
+            return nil
+        }
+        return kept.context
+    }
+
+    /// The app left the screen or the device locked: no read may reuse the check.
+    static func clearContext() {
+        passed?.context.invalidate()
+        passed = nil
     }
 
     static func check(_ name: String, reason: String? = nil) async -> Outcome {

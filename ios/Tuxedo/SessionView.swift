@@ -333,7 +333,7 @@ struct SessionView: View {
     }
 
     /// When there is something of the app's to point at, iPadOS gets its own pointer back.
-    private var pointerNeeded: Bool { state == 2 || showDetails || wizard != nil || owner.firstStart.runner != nil || confirmStop || error != nil || shutdownAsked }
+    private var pointerNeeded: Bool { state == 2 || showDetails || wizard != nil || owner.firstStart.panelShown || confirmStop || error != nil || shutdownAsked }
 
     // MARK: Layout
 
