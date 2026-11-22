@@ -172,6 +172,14 @@ enum Autopilot {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
             TuxLog.log("autopilot", "linux-install \(w[0]): \(LinuxInstaller.shared.phase)")
+        case "linux-cancel-after": // "linux-cancel-after 12 keep|delete": cancels the install on screen after that many seconds; does not wait
+            let w = arg.split(separator: " ").map(String.init)
+            guard w.count == 2, let seconds = Double(w[0]) else { TuxLog.log("autopilot", "linux-cancel-after wants SECONDS keep|delete"); return }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                TuxLog.log("autopilot", "cancelling at \(LinuxInstaller.shared.phase): \(LinuxInstaller.shared.followedCancelInfo.map { "\($0)" } ?? "nothing to cancel")")
+                LinuxInstaller.shared.cancelFollowed(deleteFile: w[1] == "delete")
+            }
         case "installed-demo":
             let all: [VirtualMachine] = Machines.shared.all
             let machine = arg.isEmpty ? all.max { $0.added < $1.added } : all.first { $0.name.lowercased() == arg.lowercased() }

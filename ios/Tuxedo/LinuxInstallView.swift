@@ -16,6 +16,7 @@ struct LinuxInstallView: View {
     @State private var refresh = 0 // redraws the list when a download is deleted
     @State private var details = false
     @State private var confirmDelete: LinuxImage?
+    @State private var confirmCancel = false
 
     private static let stages = ["Download", "Check", "Unpack", "Finish"]
 
@@ -241,6 +242,27 @@ struct LinuxInstallView: View {
             .padding(.top, 14)
         if details {
             LogTail().padding(14).deskCard().padding(.top, 10)
+        }
+
+        cancelControl
+    }
+
+    /// One button for the cancel of SHARED 3.2: not in Finishing, and only for an install that makes a machine.
+    @ViewBuilder private var cancelControl: some View {
+        if let name = linux.followedName, let info = linux.followedCancelInfo, info.offered {
+            Button("Cancel Installation", role: .destructive) { confirmCancel = true }
+                .font(.system(size: 15, weight: .semibold))
+                .padding(.top, 14)
+                .confirmationDialog("Cancel the Installation?", isPresented: $confirmCancel, titleVisibility: .visible) {
+                    Button("Keep Downloaded File") { linux.cancelFollowed(deleteFile: false) }
+                    Button("Delete Downloaded File", role: .destructive) { linux.cancelFollowed(deleteFile: true) }
+                        .disabled(!info.canDeleteFile)
+                    Button("Keep Installing", role: .cancel) {}
+                } message: {
+                    Text((info.halfMadeDisk ? "Tuxedo removes “\(name)” and its half-made disk. You can keep the downloaded system file."
+                                            : "Tuxedo removes “\(name)”. You can keep the downloaded system file.")
+                         + (info.canDeleteFile ? "" : " Another machine needs this file."))
+                }
         }
     }
 

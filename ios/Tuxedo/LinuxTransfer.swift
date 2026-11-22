@@ -34,7 +34,7 @@ final class LinuxTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
     /// Set by the app delegate's background-events call; run when the system has delivered what it kept.
     var backgroundEventsDone: (@Sendable () -> Void)?
 
-    private final class Job {
+    private final class Job: @unchecked Sendable { // only the transfer queue touches it
         let image: LinuxImage
         var stopping = false
         var task: URLSessionDownloadTask?

@@ -170,6 +170,11 @@ struct InstallQueue {
         return ![.done, .cancelled, .failed].contains(p)
     }
 
+    /// Some install that can still go on needs this image's files.
+    func isImageNeeded(_ image: String) -> Bool {
+        entries.values.contains { $0.state.image.id == image && needsFile($0) }
+    }
+
     func phase(_ id: UUID) -> InstallPhase? { entries[id]?.state.phase }
 
     func wait(_ id: UUID) -> InstallWait? { entries[id]?.state.wait }
