@@ -958,6 +958,14 @@ test-new-machine: $(B)/test_new_machine
 	$(B)/test_new_machine
 .PHONY: test-new-machine
 
+# First-start setup: the ledger, phases and limits, job spec, texts, finish cases (pure; no engine, no Keychain).
+$(B)/test_first_start: ios/Tuxedo/FirstStartRunner.swift ios/Tuxedo/FirstStartText.swift ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineListStore.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineNotice.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift tests/test_first_start.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-first-start: $(B)/test_first_start
+	$(B)/test_first_start
+.PHONY: test-first-start
+
 test-linux-catalogue: $(B)/test_linux_catalogue
 	$(B)/test_linux_catalogue
 .PHONY: test-linux-catalogue
