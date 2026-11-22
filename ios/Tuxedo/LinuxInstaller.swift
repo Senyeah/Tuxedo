@@ -50,6 +50,8 @@ final class LinuxInstaller: ObservableObject {
     }
 
     @Published private(set) var catalogue: Catalogue = .none
+    /// Where the list came from, and its date when it is the saved one.
+    @Published private(set) var catalogueOutcome: CatalogueOutcome?
     @Published private(set) var phase: Phase = .idle {
         didSet { if let n = Self.stage(phase) { reached = max(reached, n) } }
     }
@@ -82,15 +84,28 @@ final class LinuxInstaller: ObservableObject {
     var busy: Bool { [.downloading, .checking, .decoding, .unpacking, .finishing].contains(phase) }
 
     func refresh() async {
-        guard let url = LinuxCatalogue.configuredURL else { catalogue = .none; return }
-        catalogue = .loading
-        do {
-            let images = try await LinuxCatalogue.fetch(url)
-            catalogue = .loaded(images)
-            TuxLog.log("linux", "catalogue: \(images.count) images from \(url.absoluteString)")
-        } catch {
-            catalogue = .failed(error.localizedDescription)
-            TuxLog.log("linux", "catalogue failed: \(error.localizedDescription)")
+        // a saved list shows at once and the fetch refreshes it
+        let source = LinuxCatalogue.sourceURL
+        if let saved = CatalogueResolve.savedList(CatalogueStore.read(), source: source, because: .offline) {
+            catalogue = .loaded(saved.images)
+        } else {
+            catalogue = .loading
+        }
+        guard let result = await LinuxCatalogue.load() else {
+            if case .loading = catalogue { catalogue = .none }
+            return
+        }
+        let origin = LinuxCatalogue.configuredURL == nil ? "built-in" : "override"
+        switch result {
+        case .success(let outcome):
+            catalogueOutcome = outcome
+            catalogue = .loaded(outcome.images)
+            let how = outcome.saved.map { "saved \($0.at.ISO8601Format()), \($0.because.rawValue)" } ?? "fresh"
+            TuxLog.log("linux", "catalogue: \(outcome.images.count) images from \(source.absoluteString) (\(origin), \(how))")
+        case .failure(let failure):
+            catalogueOutcome = nil
+            catalogue = .failed(failure.kind.message)
+            TuxLog.log("linux", "catalogue failed: \(failure.kind.rawValue) \(failure.detail) (\(origin) \(source.absoluteString))")
         }
     }
 

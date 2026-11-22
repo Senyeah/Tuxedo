@@ -45,18 +45,14 @@ struct LinuxInstallView: View {
         DeskHeading("Image")
         VStack(alignment: .leading, spacing: 0) {
             switch linux.catalogue {
-            case .none:
-                note(LinuxCatalogue.configuredURL == nil
-                     ? "To download a Linux machine, Tuxedo needs a catalogue URL: enter it in Settings. Or bring in a machine made on a computer: the + button on the Machines tab, then \"Bring in a machine from a computer\"."
-                     : "")
-                if LinuxCatalogue.configuredURL != nil { Button("Load the catalogue") { Task { await linux.refresh() } }.padding(17) }
-            case .loading:
+            case .none, .loading:
                 ProgressView("Loading the catalogue…").frame(maxWidth: .infinity).padding(17)
             case .failed(let text):
                 note(text)
                 Button("Try again") { Task { await linux.refresh() } }.padding(.horizontal, 17).padding(.bottom, 14)
             case .loaded(let all):
                 if all.isEmpty { note("The catalogue has no images.") }
+                if let text = linux.catalogueOutcome?.note { note(text) }
                 ForEach(all) { r in
                     HStack(spacing: 0) {
                         Button { selected = r.id } label: { row(r) }.buttonStyle(.plain)

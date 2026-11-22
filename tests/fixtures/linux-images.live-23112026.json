@@ -1,0 +1,38 @@
+{
+  "images": [
+    {
+      "id": "debian-console",
+      "name": "Debian 13 (console)",
+      "version": "20261115",
+      "kind": "console",
+      "diskURL": "debian-console-20261115.hvsparse.lzfse",
+      "diskBytes": 239156970,
+      "diskSHA256": "fc84098af0b2b56f7a709e9f2fb1a7fe0906a26057b373a40dcad4d210a79cbc",
+      "unpackedBytes": 558924960,
+      "logicalBytes": 3221225472,
+      "firmwareURL": "u-boot-7b9486aed668.bin",
+      "firmwareBytes": 1506312,
+      "firmwareSHA256": "7b9486aed668717b8fa0b1d9d3d62516f96588993f0eccb3e8d8d7d5e4fe283e",
+      "kernel": "6.12.107+deb13-arm64-16k",
+      "minBuild": 103,
+      "guestUser": "tux"
+    },
+    {
+      "id": "debian-desktop",
+      "name": "Debian 13 (desktop)",
+      "version": "20261115",
+      "kind": "desktop",
+      "diskURL": "debian-desktop-20261115.hvsparse.lzfse",
+      "diskBytes": 352426547,
+      "diskSHA256": "04db3d909c6e28c6d9ba3702eac149ec4b06c0b209f5a07270312c4dc2843445",
+      "unpackedBytes": 893421344,
+      "logicalBytes": 3221225472,
+      "firmwareURL": "u-boot-7b9486aed668.bin",
+      "firmwareBytes": 1506312,
+      "firmwareSHA256": "7b9486aed668717b8fa0b1d9d3d62516f96588993f0eccb3e8d8d7d5e4fe283e",
+      "kernel": "6.12.107+deb13-arm64-16k",
+      "minBuild": 103,
+      "guestUser": "tux"
+    }
+  ]
+}

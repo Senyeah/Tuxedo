@@ -189,11 +189,11 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Desk.card)
                 Section("Linux images") {
-                    TextField("Catalogue URL", text: $linuxCatalogueURL)
+                    TextField(CatalogueSource.builtIn.absoluteString, text: $linuxCatalogueURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    Text("Where Tuxedo reads the list of Linux images it can download (linux-images.json). Leave it empty to install Linux from a folder brought in from a computer.")
+                    Text("Where Tuxedo reads the list of Linux images it can download (linux-images.json). Leave it empty to use the built-in address.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Desk.card)
