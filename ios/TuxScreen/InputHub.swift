@@ -22,7 +22,6 @@ final class LinkTouchSink: TouchSink {
 /// Other buttons still go in the mask. Slot 9 can clash with a tenth finger. This path is not tested on a device.
 @MainActor
 final class InputHub {
-    static let fallbackSlot: UInt8 = 9
 
     private let send: (LinkMessage) -> Void
     private var mouse = MouseCoalescer()
@@ -30,13 +29,13 @@ final class InputHub {
     private var scroll = ScrollConverter()
     private var rawButtons: UInt8 = 0
     private var mice: [GCMouse] = []
+    private var moves = 0
+    private var lastLock: Bool?
     private var keyboards: [GCKeyboard] = []
     private var observers: [NSObjectProtocol] = []
     private var link: CADisplayLink?
     private var linkTarget: LinkTarget?
     private var attached = false
-    private var fallbackDown = false
-    private var pointer: (x: Int, y: Int)?
     private weak var scene: UIWindowScene?
 
     init(send: @escaping (LinkMessage) -> Void) { self.send = send }
@@ -107,7 +106,6 @@ final class InputHub {
     func releaseAll() {
         for usage in keys.releaseAll() { send(.key(usage: usage, down: false)) }
         rawButtons = 0
-        endFallback()
         for m in mouse.setButtons(0) { send(m) }
         mouse.reset()
     }
@@ -148,6 +146,7 @@ final class InputHub {
             return
         }
         mice.append(m)
+        ScreenLog.log("mouse", "attached \(m.vendorName ?? "mouse") mice=\(mice.count) lock=\(lockHeld)")
         input.mouseMovedHandler = { [weak self] _, dx, dy in MainActor.assumeIsolated { self?.moved(dx, dy) } }
         let changed: (GCControllerButtonInput, Float, Bool) -> Void = { [weak self] _, _, _ in
             MainActor.assumeIsolated {
@@ -190,7 +189,8 @@ final class InputHub {
 
     /// GameController's Y runs upward, the guest's runs down.
     private func moved(_ dx: Float, _ dy: Float) {
-        guard attached, lockHeld else { return }
+        guard attached else { return }
+        moves += 1
         mouse.move(dx: dx, dy: -dy)
         wake()
     }
@@ -203,13 +203,14 @@ final class InputHub {
         wake()
     }
 
-    /// The mask the phone gets: with no lock the left button is the fallback touch, not a button.
+    /// The guest has a USB mouse for this one: every move and button goes to it, with or without the pointer lock.
     private func buttonsChanged() {
         guard attached else { return }
-        let locked = lockHeld
-        let effective = locked ? rawButtons : rawButtons & ~1
-        for m in mouse.setButtons(effective) { send(m) }
-        if !locked, rawButtons & 1 != 0 { beginFallback() } else { endFallback() }
+        for m in mouse.setButtons(rawButtons) { send(m) }
+        if lockHeld != lastLock {
+            lastLock = lockHeld
+            ScreenLog.log("mouse", "pointer lock \(lockHeld ? "held" : "not held") mice=\(mice.count) moves=\(moves)")
+        }
     }
 
     private func wake() { link?.isPaused = false }
@@ -219,29 +220,8 @@ final class InputHub {
         if !mouse.hasPending { link?.isPaused = true }
     }
 
-    // MARK: pointer fallback
-
-    /// The system pointer's place in the picture, 0...32767. Sent as slot 9 while the fallback is down.
-    func pointerMoved(x: Int, y: Int) {
-        pointer = (x, y)
-        guard fallbackDown else { return }
-        send(.touch(slot: Self.fallbackSlot, phase: 1, x: UInt16(clamping: x), y: UInt16(clamping: y)))
-        send(.touchFrame)
-    }
-
-    private func beginFallback() {
-        guard !fallbackDown, let p = pointer else { return }
-        fallbackDown = true
-        send(.touch(slot: Self.fallbackSlot, phase: 0, x: UInt16(clamping: p.x), y: UInt16(clamping: p.y)))
-        send(.touchFrame)
-    }
-
-    private func endFallback() {
-        guard fallbackDown else { return }
-        fallbackDown = false
-        send(.touch(slot: Self.fallbackSlot, phase: 2, x: 0, y: 0))
-        send(.touchFrame)
-    }
+    /// The system pointer's place in the picture. Not sent: the mouse is relative.
+    func pointerMoved(x: Int, y: Int) {}
 }
 
 /// CADisplayLink keeps its target alive, so the hub is not the target.

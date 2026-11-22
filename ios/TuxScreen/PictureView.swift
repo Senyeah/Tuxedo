@@ -54,6 +54,7 @@ final class PictureUIView: UIView {
         surface.onReveal = { [weak model] in model?.revealDisconnect() }
         surface.onTrace = { [weak model] t in MainActor.assumeIsolated { model?.touchTrace(t) } }
         surface.onCancelled = { [weak model] p, size in MainActor.assumeIsolated { model?.touchCancelled(at: p, in: size) } }
+        addInteraction(UIPointerInteraction(delegate: self)) // the guest draws its own pointer
         // The pointer recognizers see the pointer only. They never hold back or cancel a finger.
         let pointerOnly = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         for g in [hover, drag] as [UIGestureRecognizer] {
@@ -174,4 +175,8 @@ final class PictureUIView: UIView {
             return x < y
         }
     }
+}
+
+extension PictureUIView: UIPointerInteractionDelegate {
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? { .hidden() }
 }
