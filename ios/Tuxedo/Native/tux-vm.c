@@ -601,7 +601,11 @@ void tux_vm_set_cursor_sink(HvVgpuCursorSink sink, void *opaque) {
     hv_vm_set_cursor_sink(sink, opaque); /* as the display sink */
 }
 void tux_vm_set_audio_sink(HvAudioSink sink, void *opaque) { hv_audio_set_sink(sink, opaque); }
-void tux_vm_sound_set_present(int dev, int on) { hv_vm_sound_set_present(dev, on); }
+void tux_vm_sound_set_present(int dev, int on) {
+    if (!lock_running()) { hv_sound_set_present(dev, on); return; } /* no machine: the state is kept for the next one */
+    hv_vm_sound_set_present(dev, on);
+    pthread_rwlock_unlock(&api_lock);
+}
 void tux_vm_audio_set_route(int dev, int route) { hv_audio_set_route(dev, route == 0 ? HV_AUDIO_LOCAL : HV_AUDIO_SILENT); }
 void tux_vm_audio_set_dev_sink(int dev, HvAudioSink sink, void *opaque) { hv_audio_set_dev_sink(dev, sink, opaque); }
 void tux_vm_audio_set_group(int dev, int group) { hv_audio_set_group(dev, group); }
