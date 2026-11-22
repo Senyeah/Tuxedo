@@ -39,15 +39,23 @@ final class TuxScreenEngine: ScreenLinkEngine {
         var moves: UInt64 = 0
     }
 
+    /// The sink of one guest sound device. Held by `Media.taps`, which outlives every call: the sinks are cleared first.
+    private final class AudioTap {
+        unowned let media: Media
+        let device: UInt8
+        init(_ media: Media, device: UInt8) { self.media = media; self.device = device }
+    }
+
     /// What the C callbacks see. Held by an Unmanaged reference from the encoder and both sinks.
     private final class Media {
         let output: ScreenLinkMedia
         let flow = OSAllocatedUnfairLock(initialState: Flow())
         let sending = OSAllocatedUnfairLock(initialState: false)
         let cursor = OSAllocatedUnfairLock(initialState: Cursor())
-        // Touched only on the sound thread.
-        var audioRate: UInt32 = 0
-        var audioChannels: UInt32 = 0
+        /// The device, rate and channels of the sound the link was last told about. The sound threads of the pad's devices share it.
+        let audioSent = OSAllocatedUnfairLock<(device: UInt8, rate: UInt32, channels: UInt32)?>(initialState: nil)
+        /// One per guest sound device that plays on the iPad. Each C sink gets its own, so it knows its device.
+        var taps: [AudioTap] = []
         // Main actor only.
         var hardware: Int32 = -1
         var lowLatency: Int32 = -1
@@ -114,8 +122,87 @@ final class TuxScreenEngine: ScreenLinkEngine {
     }
 
     private var media: (state: Media, ref: UnsafeMutableRawPointer)?
+    /// The guest sound devices that play on the iPad (their sinks are set while media runs).
+    private var padSound: [SoundDevice] = []
+    private var soundHookOwner = false
+    var onSoundReport: (() -> Void)? {
+        didSet {
+            soundHookOwner = onSoundReport != nil
+            if onSoundReport == nil { tux_vm_sound_set_hook(nil, nil); return }
+            tux_vm_sound_set_hook({ user in
+                guard let user else { return }
+                let engine = Unmanaged<TuxScreenEngine>.fromOpaque(user).takeUnretainedValue()
+                DispatchQueue.main.async { MainActor.assumeIsolated { engine.onSoundReport?() } }
+            }, Unmanaged.passUnretained(self).toOpaque())
+        }
+    }
+    var onSoundLocal: ((SoundDevice?) -> Void)? {
+        didSet {
+            TuxScreenEngine.localHandler.withLock { $0 = onSoundLocal }
+            tux_vm_audio_set_local_hook(onSoundLocal == nil ? nil : { dev in
+                // Under an engine lock: only note it, on the main actor.
+                DispatchQueue.main.async { TuxScreenEngine.localHandler.withLock { $0 }?(SoundDevice(rawValue: Int(dev))) }
+            })
+        }
+    }
+    private nonisolated(unsafe) static let localHandler = OSAllocatedUnfairLock<((SoundDevice?) -> Void)?>(initialState: nil)
+
+    init() {
+        tux_vm_audio_set_log { line in
+            guard let line else { return }
+            TuxLog.log("sound", String(cString: line))
+        }
+    }
+
+    deinit {
+        if soundHookOwner { tux_vm_sound_set_hook(nil, nil) }
+    }
 
     func plug(_ on: Bool) { tux_vm_remote_plug(on ? 1 : 0) }
+
+    func applySound(_ plan: SoundPlan) {
+        for d in SoundDevice.allCases {
+            if d != .iphone { tux_vm_sound_set_present(Int32(d.rawValue), plan.has(d) ? 1 : 0) }
+            tux_vm_audio_set_route(Int32(d.rawValue), plan.destination(of: d) == .phone ? 0 : 1)
+            tux_vm_audio_set_group(Int32(d.rawValue), plan.destination(of: d) == .padLink ? 1 : 0)
+        }
+        padSound = SoundDevice.allCases.filter { plan.has($0) && plan.destination(of: $0) == .padLink }
+        if let m = media { setAudioSinks(m.state, m.ref) }
+    }
+
+    func soundView() -> SoundGuestView? {
+        var plugged: UInt8 = 0, has: UInt8 = 0
+        var def: Int32 = -1, helper: Int32 = 0
+        tux_vm_sound_view(&plugged, &has, &def, &helper)
+        return SoundGuestView(plugged: plugged, guestHas: has, current: SoundDevice(rawValue: Int(def)), helper: helper != 0)
+    }
+
+    func wantSoundDefault(_ device: SoundDevice?) { tux_vm_sound_want_default(Int32(device?.rawValue ?? -1)) }
+
+    /// A sink for each device that plays on the iPad; none for the others. The state's taps are replaced.
+    private func setAudioSinks(_ state: Media, _ ref: UnsafeMutableRawPointer) {
+        for d in SoundDevice.allCases { tux_vm_audio_set_dev_sink(Int32(d.rawValue), nil, nil) } // each call returns with no old call running
+        state.taps = padSound.map { AudioTap(state, device: UInt8($0.rawValue)) }
+        for tap in state.taps {
+            tux_vm_audio_set_dev_sink(Int32(tap.device), { opaque, frames, count, channels, rate in
+                guard let opaque, let frames else { return }
+                let t = Unmanaged<AudioTap>.fromOpaque(opaque).takeUnretainedValue()
+                let m = t.media
+                guard m.sending.withLock({ $0 }), count > 0, channels > 0 else { return }
+                let announce = m.audioSent.withLock { last -> Bool in
+                    if let l = last, l.device == t.device, l.rate == rate, l.channels == channels { return false }
+                    last = (t.device, rate, channels)
+                    return true
+                }
+                if announce { m.output.audioFormat(rate, UInt8(truncatingIfNeeded: channels), t.device) }
+                m.output.audio(Data(bytes: frames, count: Int(count) * Int(channels) * 2))
+            }, Unmanaged.passUnretained(tap).toOpaque())
+        }
+    }
+
+    private func clearAudioSinks() {
+        for d in SoundDevice.allCases { tux_vm_audio_set_dev_sink(Int32(d.rawValue), nil, nil) }
+    }
 
     // Input: the C calls take the engine's read lock, so any thread may call them.
     nonisolated func touch(slot: Int, phase: Int, x: Int, y: Int) {
@@ -192,17 +279,7 @@ final class TuxScreenEngine: ScreenLinkEngine {
         state.flow.withLock { $0.encoder = encoder }
         media = (state, ref)
         output.setOnFree { [weak state] in state?.pump() }
-        tux_vm_set_audio_sink({ opaque, frames, count, channels, rate in
-            guard let opaque, let frames else { return }
-            let m = Unmanaged<Media>.fromOpaque(opaque).takeUnretainedValue()
-            guard m.sending.withLock({ $0 }), count > 0, channels > 0 else { return }
-            if m.audioRate != rate || m.audioChannels != channels {
-                m.audioRate = rate
-                m.audioChannels = channels
-                m.output.audioFormat(rate, UInt8(truncatingIfNeeded: channels))
-            }
-            m.output.audio(Data(bytes: frames, count: Int(count) * Int(channels) * 2))
-        }, ref)
+        setAudioSinks(state, ref)
         // Engine threads call this: no actor hop, no waiting. The sink replays the current cursor with its image at once.
         tux_vm_set_cursor_sink({ opaque, cursor, image in
             guard let opaque, let cursor else { return }
@@ -269,7 +346,7 @@ final class TuxScreenEngine: ScreenLinkEngine {
         // Each set call returns only after no call into the old sink is running. Then the encoder may go.
         tux_vm_set_cursor_sink(nil, nil)
         tux_vm_set_display_sink(nil, nil)
-        tux_vm_set_audio_sink(nil, nil)
+        clearAudioSinks()
         if let encoder { hv_screen_encoder_destroy(encoder) }
         Unmanaged<Media>.fromOpaque(ref).release()
     }

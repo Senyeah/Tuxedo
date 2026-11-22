@@ -34,6 +34,9 @@ struct DisplayTargetSelection {
 
     var isRemote: Bool { selectedRole == .remote }
 
+    /// A display is connected to the phone itself (wired or wireless): sound may go there too.
+    var hasPhoneDisplay: Bool { targets.contains { $0.role == .external } }
+
     mutating func connect(_ id: UUID, role: Role) {
         // A layout refresh must not change which of two overlapping surfaces wins.
         guard !targets.contains(where: { $0.id == id }) else { return }

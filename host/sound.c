@@ -149,6 +149,7 @@ void hv_sound_reset(void) {
     bump_locked();
     report_seq++;
     pthread_mutex_unlock(&mu);
+    fire(); /* the app forgets what the last machine's helper said */
 }
 
 void hv_sound_test_reset(void) {

@@ -43,6 +43,15 @@ final class FakeEngine: ScreenLinkEngine {
     func setBitrate(_ bps: UInt32) { record("setBitrate \(bps)") }
     func setChroma(_ mode: UInt8) { record("setChroma \(mode)") }
     func videoAck(pts: UInt64) { onAck?(pts) }
+
+    // The guest's sound outputs.
+    var soundPlans: [SoundPlan] = []
+    var guest = SoundGuestView()
+    func applySound(_ plan: SoundPlan) { soundPlans.append(plan); record("applySound \(plan.present)") }
+    func soundView() -> SoundGuestView? { guest }
+    func wantSoundDefault(_ device: SoundDevice?) { record("want \(device?.id ?? "none")") }
+    var onSoundReport: (() -> Void)?
+    var onSoundLocal: ((SoundDevice?) -> Void)?
 }
 
 /// What TuxScreenEngine does with each presented frame, with the same VideoFlow and the same connection calls.
@@ -310,7 +319,14 @@ struct ScreenLinkLoopbackTests {
         let engine = FakeEngine()
         let display = DisplayRouter()
         let hardware = Box(false)
-        let link = ScreenLink(peers: peers, engine: engine, advertise: false, transport: .network, hardwareKeyboard: { hardware.with { $0 } })
+        let outputs = Box([PhoneOutput]())
+        let outputFails = Box(0)
+        let link = ScreenLink(peers: peers, engine: engine, advertise: false, transport: .network, hardwareKeyboard: { hardware.with { $0 } },
+                              setPhoneOutput: { o in
+                                  if outputFails.with({ n -> Bool in if n > 0 { n -= 1; return true }; return false }) { return "denied" }
+                                  outputs.with { $0.append(o) }
+                                  return nil
+                              })
         let phoneLayer = CAMetalLayer(), monitorLayer = CAMetalLayer()
         display.connect(UUID(), layer: phoneLayer, role: .device)
         link.attach(display: display)
@@ -397,14 +413,14 @@ struct ScreenLinkLoopbackTests {
         DispatchQueue.global().sync {
             out.format(2264, 1488, [Data([1]), Data([2]), Data([3])])
             out.frame(Data([0, 0, 0, 1, 9]), true, 1000)
-            out.audioFormat(48000, 2)
+            out.audioFormat(48000, 2, 1)
             out.audio(Data(repeating: 1, count: 1920))
         }
         wait("video and sound arrive") { ipad.has(.audio(Data(repeating: 1, count: 1920))) }
         let f = ipad.index(of: .videoFormat(width: 2264, height: 1488, parameterSets: [Data([1]), Data([2]), Data([3])]))
         let k = ipad.index(of: .videoFrame(ptsNanos: 1000, keyframe: true, data: Data([0, 0, 0, 1, 9])))
         check(f != nil && k != nil && f! < k!, "format before the key frame")
-        check(ipad.has(.audioFormat(rate: 48000, channels: 2)), "audio format")
+        check(ipad.has(.audioFormat(rate: 48000, channels: 2, device: 1)), "audio format")
         let before = engine.keyframes
         ipad.connection.send(.needKeyframe)
         wait("needKeyframe reaches the encoder") { engine.keyframes == before + 1 }
@@ -442,6 +458,45 @@ struct ScreenLinkLoopbackTests {
         wait("hardware gone sent") { ipad.has(.keyboardState(hardware: false, textWanted: true)) }
         link.setTextWanted(false)
 
+        // The guest's sound outputs. An iPad linked plugs the iPad card. A guest with no helper has one card, whose sound follows the iPad.
+        check(engine.soundPlans.last?.present == 0b0011, "iPhone and iPad cards after the link: \(String(describing: engine.soundPlans.last))")
+        check(engine.soundPlans.last?.destination(of: .iphone) == .padLink && engine.soundPlans.last?.destination(of: .ipad) == .padLink,
+              "no helper: the one card goes to the iPad")
+        wait("devices sent after hello, no helper") { ipad.has(.soundDevices(devices: 0b0011, current: LinkMessage.soundNone, helper: false)) }
+        ipad.connection.send(.soundDefault(device: 1))
+        settle(0.2)
+        check(!events.contains("want ipad"), "no helper: a choice does nothing")
+        // The helper reports: the iPhone card is the phone's again, and the iPad is told the guest's list and default.
+        engine.guest = SoundGuestView(plugged: 0b0011, guestHas: 0b0011, current: .iphone, helper: true)
+        engine.onSoundReport?()
+        wait("devices sent after the report") { ipad.has(.soundDevices(devices: 0b0011, current: 0, helper: true)) }
+        check(engine.soundPlans.last?.destination(of: .iphone) == .phone, "a helper: iPhone plays on the phone")
+        events = []
+        ipad.connection.send(.soundDefault(device: 1))
+        wait("the choice reaches the engine") { events.contains("want ipad") }
+        ipad.connection.send(.soundDefault(device: 2))
+        ipad.connection.send(.soundDefault(device: 77))
+        settle(0.2)
+        check(events == ["want ipad"], "outputs that do not exist are ignored: \(events)")
+        engine.guest.current = .ipad
+        engine.onSoundReport?()
+        wait("the new default is sent") { ipad.has(.soundDevices(devices: 0b0011, current: 1, helper: true)) }
+        let sentCount = ipad.received.with { $0.filter { if case .soundDevices = $0 { return true }; return false }.count }
+        engine.onSoundReport?()
+        settle(0.2)
+        check(ipad.received.with { $0.filter { if case .soundDevices = $0 { return true }; return false }.count } == sentCount, "no message without a change")
+        // The iPad reports a display: the guest may have the iPad display output.
+        events = []
+        ipad.connection.send(.displayAttached(true))
+        wait("the iPad display output exists") { engine.soundPlans.last?.present == 0b1011 }
+        check(engine.soundPlans.last?.destination(of: .ipadDisplay) == .padLink, "iPad display plays on the iPad")
+        ipad.connection.send(.displayAttached(false))
+        wait("and goes") { engine.soundPlans.last?.present == 0b0011 }
+        // The phone's route: one local output, and "iPhone" with a display connected forces the speaker.
+        engine.onSoundLocal?(.iphone)
+        wait("the system's choice for the iPhone card alone") { outputs.with { $0.last } == .system }
+        outputFails.with { $0 = 1 } // the next ask of the system fails once
+
         // A second hello changes the size and the scale of the running link, with no new connection.
         ipad.connection.send(.hello(version: LinkMessage.protocolVersion, width: 1032, height: 1376, scale: 1.5, hevc: true))
         wait("size and scale change") { display.externalScale == 1.5 }
@@ -478,6 +533,14 @@ struct ScreenLinkLoopbackTests {
         display.connect(monitorID, layer: monitorLayer, role: .external, screenPixels: CGSize(width: 1920, height: 1080))
         check(events.firstIndex(of: "stopMedia") != nil && events.firstIndex(of: "layer set") != nil
               && events.firstIndex(of: "stopMedia")! < events.firstIndex(of: "layer set")!, "sinks cleared before the layer is set: \(events)")
+        check(engine.soundPlans.last?.present == 0b0111, "a display on the iPhone: its sound output exists: \(String(describing: engine.soundPlans.last))")
+        settle(0.2)
+        check(outputs.with { $0.last } == .system, "the system refused the speaker: the route stays as it was")
+        engine.onSoundLocal?(nil)
+        engine.onSoundLocal?(.iphone)
+        wait("the next change tries again, and the iPhone card forces the speaker (a display is connected)") { outputs.with { $0.last } == .builtInSpeaker }
+        engine.onSoundLocal?(.iphoneDisplay)
+        wait("the iPhone display output takes the system's route") { outputs.with { $0.last } == .system }
         wait("iPad paused") { ipad.has(.state(.paused)) }
         check(!display.isRemote && display.externalPixels == CGSize(width: 1920, height: 1080), "the wired monitor's pixels win")
         check(link.tool == nil && link.screenName == "Test iPad", "no take-back tool while a wire has the picture")
@@ -485,9 +548,11 @@ struct ScreenLinkLoopbackTests {
         events = []
         let pausedCount = ipad.received.with { $0.filter { $0 == .state(.running) }.count }
         display.disconnect(monitorID)
+        wait("the iPhone display output goes") { engine.soundPlans.last?.present == 0b0011 }
         wait("iPad running again") { ipad.received.with { $0.filter { $0 == .state(.running) }.count } == pausedCount + 1 }
         check(display.isRemote && link.tool == .takeBack, "the iPad has the picture again")
-        check(events.contains("startMedia 20000000 60") && events.last == "keyframe", "media again with the iPad's bitrate, and a key frame: \(events)")
+        let noSound = events.filter { !$0.hasPrefix("applySound") }
+        check(noSound.contains("startMedia 20000000 60") && noSound.last == "keyframe", "media again with the iPad's bitrate, and a key frame: \(events)")
 
         // Take the picture back: the link closes, and nothing connects until it is sent again.
         events = []
@@ -495,6 +560,7 @@ struct ScreenLinkLoopbackTests {
         link.toggleTakeBack()
         wait("iPad link closed") { ipad.isClosed }
         check(link.padKeyboard == ScreenLink.PadKeyboard(), "the keyboard prefs reset when the link ends")
+        wait("the iPad's sound output goes with the link") { engine.soundPlans.last?.present == 0b0001 }
         check(link.tool == .send && link.ports.isEmpty, "send tool, no listener")
         check(events.contains("plug false") && events.contains("stopMedia"), "unplugged and media stopped: \(events)")
         let plugIndex = events.firstIndex(of: "plug false")!, stopIndex = events.firstIndex(of: "stopMedia")!

@@ -26,13 +26,18 @@ enum LinkMessage: Equatable {
     case videoChroma(mode: UInt8)
     /// The iPad's keyboard settings: wish 0 is the iPhone, 1 is this iPad. hardware: a hardware keyboard is on the iPad.
     case keyboardPrefs(wish: UInt8, hideWithHardware: Bool, hardware: Bool)
+    /// The guest sound output the iPad's "Play sound on" picked, as `SoundDevice.rawValue`: the guest makes it its default.
+    case soundDefault(device: UInt8)
+    /// A display is connected to the iPad, so the guest may have the "iPad display" sound output. Sent when it changes.
+    case displayAttached(Bool)
 
     // Phone to iPad
     /// parameterSets: HEVC VPS, SPS, PPS in this order.
     case videoFormat(width: UInt32, height: UInt32, parameterSets: [Data])
     /// data: NAL units, each with a 4-byte length prefix.
     case videoFrame(ptsNanos: UInt64, keyframe: Bool, data: Data)
-    case audioFormat(rate: UInt32, channels: UInt8)
+    /// device: the guest sound output the PCM that follows belongs to (`SoundDevice.rawValue`). Sent again when it changes.
+    case audioFormat(rate: UInt32, channels: UInt8, device: UInt8)
     /// Signed 16-bit little-endian PCM.
     case audio(Data)
     case state(LinkState)
@@ -42,6 +47,10 @@ enum LinkMessage: Equatable {
     case cursorMove(x: Int32, y: Int32, visible: Bool, serial: UInt32)
     /// The phone's keyboard state: a hardware keyboard is on the iPhone, and the guest wants text input.
     case keyboardState(hardware: Bool, textWanted: Bool)
+    /// The guest's sound outputs, for the iPad's "Play sound on". devices: the outputs the guest lists, bit n for
+    /// `SoundDevice` n. current: the guest's default output, or `soundNone`. helper: the guest can switch its output
+    /// (it has the Tuxedo sound helper); if not, `devices` is only what the phone plugged.
+    case soundDevices(devices: UInt8, current: UInt8, helper: Bool)
 
     // iPad to phone
     /// The iPad handled the video frame with this pts (it enqueued or dropped it). Covers every earlier frame too.
@@ -58,6 +67,7 @@ enum LinkMessage: Equatable {
     case ping(UInt32)
 
     static let pingReplyBit: UInt32 = 0x8000_0000
+    static let soundNone: UInt8 = 255
     static let maxCursorSide = 256
     static let fallbackKeyBytes = 32
 

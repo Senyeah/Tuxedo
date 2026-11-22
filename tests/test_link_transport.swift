@@ -34,7 +34,7 @@ struct LinkTransportTests {
         .key(usage: 4, down: true), .needKeyframe,
         .videoFormat(width: 100, height: 50, parameterSets: [Data([1]), Data([2, 3]), Data([4, 5, 6])]),
         .videoFrame(ptsNanos: 42, keyframe: true, data: Data(repeating: 3, count: 200_000)),
-        .audioFormat(rate: 48000, channels: 2), .audio(Data(repeating: 1, count: 1920)),
+        .audioFormat(rate: 48000, channels: 2, device: 1), .audio(Data(repeating: 1, count: 1920)),
         .state(.hidden), .ping(77),
     ]
 

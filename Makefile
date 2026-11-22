@@ -612,9 +612,9 @@ test-memory-amount: $(B)/test_memory_amount
 .PHONY: test-memory-amount
 
 LINK_SRC = ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Link/LinkKeyStore.swift ios/Link/LinkByteStream.swift ios/Link/LinkTransport.swift \
-  ios/Link/LinkBonjour.swift ios/Link/LinkNetRegistry.swift ios/Link/LinkAware.swift ios/Link/LinkKeyExchange.swift ios/Link/LinkTransportPolicy.swift
+  ios/Link/LinkBonjour.swift ios/Link/LinkNetRegistry.swift ios/Link/LinkAware.swift ios/Link/LinkKeyExchange.swift ios/Link/LinkTransportPolicy.swift ios/Link/SoundDevices.swift
 
-$(B)/test_link_codec: ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift tests/test_link_codec.swift | $(B)
+$(B)/test_link_codec: ios/Link/LinkMessage.swift ios/Link/LinkCodec.swift ios/Link/FrameQueue.swift ios/Link/SoundDevices.swift tests/test_link_codec.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 $(B)/test_link_transport: $(LINK_SRC) tests/test_link_transport.swift | $(B)
@@ -625,7 +625,7 @@ test-link-codec: $(B)/test_link_codec
 test-link-transport: $(B)/test_link_transport
 	$<
 # Tuxedo Screen (iPad app): picture and touch mapping, mouse coalescing, key state, scroll, sound queue.
-SCREEN_SRC = ios/TuxScreen/ScreenLogic.swift ios/TuxScreen/MouseLogic.swift ios/TuxScreen/SettingsLogic.swift ios/Shared/TouchMapping.swift ios/Link/LinkMessage.swift ios/Link/KeyboardPlacement.swift
+SCREEN_SRC = ios/TuxScreen/ScreenLogic.swift ios/TuxScreen/MouseLogic.swift ios/TuxScreen/SettingsLogic.swift ios/Shared/TouchMapping.swift ios/Link/LinkMessage.swift ios/Link/KeyboardPlacement.swift ios/Link/SoundDevices.swift
 
 $(B)/test_screen_logic: $(SCREEN_SRC) tests/test_screen_logic.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
@@ -642,8 +642,16 @@ test-audio-jitter: $(B)/test_audio_jitter
 	$<
 .PHONY: test-audio-jitter
 
+# Which guest sound outputs exist and where each plays (phone, iPad link, silent), the phone's route, the iPad's "Play sound on" list. Pure.
+$(B)/test_sound_route_policy: ios/Link/SoundDevices.swift ios/Link/LinkMessage.swift tests/test_sound_route_policy.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-sound-route-policy: $(B)/test_sound_route_policy
+	$<
+.PHONY: test-sound-route-policy
+
 # The phone's side of the screen link: what to do on each event. Pure, no network and no engine.
-$(B)/test_screen_link_policy: ios/Link/LinkMessage.swift ios/Tuxedo/ScreenLinkPolicy.swift tests/test_screen_link_policy.swift | $(B)
+$(B)/test_screen_link_policy: ios/Link/LinkMessage.swift ios/Link/SoundDevices.swift ios/Tuxedo/ScreenLinkPolicy.swift tests/test_screen_link_policy.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-screen-link-policy: $(B)/test_screen_link_policy

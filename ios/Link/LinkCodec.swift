@@ -18,10 +18,10 @@ enum LinkCodec {
     enum Kind {
         static let hello: UInt8 = 1, touch: UInt8 = 2, touchFrame: UInt8 = 3, touchCancel: UInt8 = 4
         static let mouse: UInt8 = 5, key: UInt8 = 6, needKeyframe: UInt8 = 7, videoBitrate: UInt8 = 8
-        static let videoChroma: UInt8 = 9, keyboardPrefs: UInt8 = 10
+        static let videoChroma: UInt8 = 9, keyboardPrefs: UInt8 = 10, soundDefault: UInt8 = 11, displayAttached: UInt8 = 12
         static let videoFormat: UInt8 = 16, videoFrame: UInt8 = 17, audioFormat: UInt8 = 18, audio: UInt8 = 19
         static let state: UInt8 = 20, videoAck: UInt8 = 21, cursorImage: UInt8 = 22, cursorMove: UInt8 = 23
-        static let peerIdentity: UInt8 = 24, fallbackKey: UInt8 = 25, keyboardState: UInt8 = 26, ping: UInt8 = 32
+        static let peerIdentity: UInt8 = 24, fallbackKey: UInt8 = 25, keyboardState: UInt8 = 26, soundDevices: UInt8 = 27, ping: UInt8 = 32
     }
 
     /// A device ID is a UUID text. Names are cut at a character boundary to fit.
@@ -30,9 +30,9 @@ enum LinkCodec {
 
     static func isKnown(_ type: UInt8) -> Bool {
         switch type {
-        case Kind.hello, Kind.touch, Kind.touchFrame, Kind.touchCancel, Kind.mouse, Kind.key, Kind.needKeyframe, Kind.videoBitrate, Kind.videoChroma, Kind.keyboardPrefs,
+        case Kind.hello, Kind.touch, Kind.touchFrame, Kind.touchCancel, Kind.mouse, Kind.key, Kind.needKeyframe, Kind.videoBitrate, Kind.videoChroma, Kind.keyboardPrefs, Kind.soundDefault, Kind.displayAttached,
              Kind.videoFormat, Kind.videoFrame, Kind.audioFormat, Kind.audio, Kind.state, Kind.videoAck, Kind.cursorImage, Kind.cursorMove,
-             Kind.peerIdentity, Kind.fallbackKey, Kind.keyboardState, Kind.ping: return true
+             Kind.peerIdentity, Kind.fallbackKey, Kind.keyboardState, Kind.soundDevices, Kind.ping: return true
         default: return false
         }
     }
@@ -69,6 +69,15 @@ enum LinkCodec {
         case let .keyboardState(hardware, wanted):
             type = Kind.keyboardState
             p.put(UInt8(hardware ? 1 : 0)); p.put(UInt8(wanted ? 1 : 0))
+        case let .soundDefault(device):
+            type = Kind.soundDefault
+            p.put(device)
+        case let .displayAttached(on):
+            type = Kind.displayAttached
+            p.put(UInt8(on ? 1 : 0))
+        case let .soundDevices(devices, current, helper):
+            type = Kind.soundDevices
+            p.put(devices); p.put(current); p.put(UInt8(helper ? 1 : 0))
         case let .videoFormat(width, height, sets):
             type = Kind.videoFormat
             p.put(width); p.put(height); p.put(UInt8(min(sets.count, 255)))
@@ -76,9 +85,9 @@ enum LinkCodec {
         case let .videoFrame(pts, keyframe, data):
             type = Kind.videoFrame
             p.put(pts); p.put(UInt8(keyframe ? 1 : 0)); p.append(data)
-        case let .audioFormat(rate, channels):
+        case let .audioFormat(rate, channels, device):
             type = Kind.audioFormat
-            p.put(rate); p.put(channels)
+            p.put(rate); p.put(channels); p.put(device)
         case let .audio(data):
             type = Kind.audio
             p.append(data)
@@ -143,6 +152,15 @@ enum LinkCodec {
         case Kind.keyboardState:
             try size(2)
             return .keyboardState(hardware: r.u8() != 0, textWanted: r.u8() != 0)
+        case Kind.soundDefault:
+            try size(1)
+            return .soundDefault(device: r.u8())
+        case Kind.displayAttached:
+            try size(1)
+            return .displayAttached(r.u8() != 0)
+        case Kind.soundDevices:
+            try size(3)
+            return .soundDevices(devices: r.u8(), current: r.u8(), helper: r.u8() != 0)
         case Kind.videoFormat:
             guard payload.count >= 9 else { throw LinkCodecError.badPayloadSize(type: type) }
             let w = r.u32(), h = r.u32(), count = Int(r.u8())
@@ -161,8 +179,10 @@ enum LinkCodec {
             let pts = r.u64(), key = r.u8() != 0
             return .videoFrame(ptsNanos: pts, keyframe: key, data: r.bytes(r.remaining))
         case Kind.audioFormat:
-            try size(5)
-            return .audioFormat(rate: r.u32(), channels: r.u8())
+            // A phone from before the sound devices sends 5 bytes: its one stream is the iPad's (device 1).
+            guard payload.count == 5 || payload.count == 6 else { throw LinkCodecError.badPayloadSize(type: type) }
+            let rate = r.u32(), channels = r.u8()
+            return .audioFormat(rate: rate, channels: channels, device: payload.count == 6 ? r.u8() : 1)
         case Kind.audio: return .audio(payload)
         case Kind.state:
             try size(1)

@@ -18,6 +18,8 @@ final class DisplayRouter: ObservableObject {
     @Published private(set) var isExternal = false
     /// A remote screen (an iPad) has the picture. The phone's behaviour is the same as for a wired monitor.
     @Published private(set) var isRemote = false
+    /// A display is connected to the phone (not an iPad): the guest may play sound on it.
+    @Published private(set) var hasPhoneDisplay = false
     /// The pixels of the external screen that shows the guest; nil on the phone or when the screen did not say.
     @Published private(set) var externalPixels: CGSize?
     /// The guest UI scale the remote screen asked for. nil: the phone's own rule, and always nil for a wired screen.
@@ -79,6 +81,7 @@ final class DisplayRouter: ObservableObject {
         }
         if isExternal != targets.isExternal { isExternal = targets.isExternal }
         if isRemote != targets.isRemote { isRemote = targets.isRemote }
+        if hasPhoneDisplay != targets.hasPhoneDisplay { hasPhoneDisplay = targets.hasPhoneDisplay }
         let pixels = targets.isExternal ? selected.flatMap { screens[$0] } : nil
         if externalPixels != pixels { externalPixels = pixels }
         let scale = targets.isRemote ? selected.flatMap { scales[$0] } : nil

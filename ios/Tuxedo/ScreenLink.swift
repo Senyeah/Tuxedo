@@ -7,13 +7,14 @@ import GameController
 #endif
 #if canImport(UIKit)
 import UIKit
+import AVFAudio
 #endif
 
 /// What the encoder and the sound tap give ScreenLink. Each closure runs on an engine thread.
 struct ScreenLinkMedia {
     var format: (_ width: UInt32, _ height: UInt32, _ parameterSets: [Data]) -> Void
     var frame: (_ data: Data, _ keyframe: Bool, _ ptsNanos: UInt64) -> Void
-    var audioFormat: (_ rate: UInt32, _ channels: UInt8) -> Void
+    var audioFormat: (_ rate: UInt32, _ channels: UInt8, _ device: UInt8) -> Void
     var audio: (Data) -> Void
     var cursorImage: (_ serial: UInt32, _ width: UInt16, _ height: UInt16, _ hotX: UInt16, _ hotY: UInt16, _ bgra: Data) -> Void
     var cursorMove: (_ x: Int32, _ y: Int32, _ visible: Bool, _ serial: UInt32) -> Void
@@ -84,6 +85,27 @@ protocol ScreenLinkEngine: AnyObject {
     func videoAck(pts: UInt64)
     func mediaStats() -> ScreenLinkMediaStats?
     func remoteCounts() -> ScreenLinkRemoteCounts?
+    /// The guest's sound outputs: which exist, and where each plays. The engine plugs the cards, sets the routes, and puts a sink
+    /// on each output that plays on the iPad while media runs.
+    func applySound(_ plan: SoundPlan)
+    /// What the guest's helper reported; nil with no machine.
+    func soundView() -> SoundGuestView?
+    /// Asks the guest to make this output its default; nil withdraws the wish.
+    func wantSoundDefault(_ device: SoundDevice?)
+    /// Called on the main actor after the helper's report changed what is known.
+    var onSoundReport: (() -> Void)? { get set }
+    /// Called on the main actor when the output that sounds on the phone changes (nil: none).
+    var onSoundLocal: ((SoundDevice?) -> Void)? { get set }
+}
+
+/// What the guest told the phone about its sound outputs (see tux_vm_sound_view).
+struct SoundGuestView: Equatable {
+    /// Bit n: the phone plugged device n.
+    var plugged: UInt8 = SoundDevice.iphone.bit
+    /// Bit n: the guest lists a sink for device n.
+    var guestHas: UInt8 = 0
+    var current: SoundDevice?
+    var helper = false
 }
 
 extension ScreenLinkEngine {
@@ -92,6 +114,11 @@ extension ScreenLinkEngine {
     func videoAck(pts: UInt64) {}
     func mediaStats() -> ScreenLinkMediaStats? { nil }
     func remoteCounts() -> ScreenLinkRemoteCounts? { nil }
+    func applySound(_ plan: SoundPlan) {}
+    func soundView() -> SoundGuestView? { nil }
+    func wantSoundDefault(_ device: SoundDevice?) {}
+    var onSoundReport: (() -> Void)? { get { nil } set {} }
+    var onSoundLocal: ((SoundDevice?) -> Void)? { get { nil } set {} }
 }
 
 /// Whether input may reach the engine, readable from the connection's queue. The main actor writes it.
@@ -202,6 +229,14 @@ final class ScreenLink: ObservableObject {
     private var loggedChroma: [Int] = []
     private let hardwareKeyboard: () -> Bool
     private var phoneTextWanted = false
+    private let setPhoneOutput: (PhoneOutput) -> String?
+    /// What decides the guest's sound outputs, the plan made from it, what the guest reported, and the output that sounds on the phone.
+    private var soundSituation = SoundSituation()
+    private var soundPlan: SoundPlan?
+    private var soundGuest = SoundGuestView()
+    private var soundLocal: SoundDevice?
+    private var phoneOutput: PhoneOutput?
+    private var soundSent: [UInt8]?
 
     /// Messages from the iPad, counted for each connection.
     private struct Received {
@@ -209,6 +244,20 @@ final class ScreenLink: ObservableObject {
         /// Input messages the policy dropped.
         var gated = 0
         var gateLogged = false
+    }
+
+    /// Makes the phone's audio session send sound to the system's choice, or to the built-in speaker. Returns an error text.
+    nonisolated static func applyPhoneOutput(_ output: PhoneOutput) -> String? {
+        #if canImport(UIKit)
+        do {
+            try AVAudioSession.sharedInstance().overrideOutputAudioPort(output == .builtInSpeaker ? .speaker : .none)
+            return nil
+        } catch {
+            return "\(error)"
+        }
+        #else
+        return nil
+        #endif
     }
 
     /// A hardware keyboard is attached to this device.
@@ -222,7 +271,9 @@ final class ScreenLink: ObservableObject {
 
     init(peers: ScreenPeers, engine: ScreenLinkEngine, advertise: Bool = true, transport: LinkTransportOverride = .current,
          hardwareKeyboard: @escaping () -> Bool = ScreenLink.keyboardAttached,
+         setPhoneOutput: @escaping (PhoneOutput) -> String? = ScreenLink.applyPhoneOutput,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.setPhoneOutput = setPhoneOutput
         self.hardwareKeyboard = hardwareKeyboard
         phoneHardware = hardwareKeyboard()
         self.transport = LinkTransportPolicy(role: .publisher, override: transport)
@@ -250,6 +301,12 @@ final class ScreenLink: ObservableObject {
         display.$guestHidden
             .sink { [weak self] hidden in MainActor.assumeIsolated { self?.guestHidden(hidden) } }
             .store(in: &cancellables)
+        display.$hasPhoneDisplay
+            .sink { [weak self] on in MainActor.assumeIsolated { self?.phoneDisplayChanged(on) } }
+            .store(in: &cancellables)
+        engine.onSoundReport = { [weak self] in self?.soundReported() }
+        engine.onSoundLocal = { [weak self] dev in self?.soundLocalChanged(dev) }
+        soundReported()
         // Paired devices and fallback keys both change what can link. `peersChanged` reads them again.
         Publishers.CombineLatest(peers.$peers, peers.$awareDevices)
             .sink { [weak self] list, devices in MainActor.assumeIsolated { self?.peersChanged(list, devices) } }
@@ -313,6 +370,8 @@ final class ScreenLink: ObservableObject {
         statsTask = nil
         display?.remoteSink = nil
         display = nil
+        engine.onSoundReport = nil
+        engine.onSoundLocal = nil
     }
 
     /// The toolbar item: take the picture back, or send it to the iPad again.
@@ -393,6 +452,9 @@ final class ScreenLink: ObservableObject {
         case let .plug(on):
             LinkLog.log("plug \(on ? "on" : "off") (call made now)")
             engine.plug(on)
+            soundSituation.padLinked = on
+            if !on { soundSituation.padDisplay = false; soundSent = nil }
+            soundSituationChanged("iPad \(on ? "linked" : "unlinked")")
         case .startMedia:
             LinkLog.log("media start bitrate=\(policy.bitrate) maxFPS=\(Self.maxFPS) chroma wish=\(policy.chroma)")
             if let conn = active?.connection {
@@ -447,7 +509,7 @@ final class ScreenLink: ObservableObject {
                 conn.send(.videoFormat(width: w, height: h, parameterSets: sets))
             },
             frame: { data, key, pts in conn.send(.videoFrame(ptsNanos: pts, keyframe: key, data: data)) },
-            audioFormat: { rate, channels in conn.send(.audioFormat(rate: rate, channels: channels)) },
+            audioFormat: { rate, channels, device in conn.send(.audioFormat(rate: rate, channels: channels, device: device)) },
             audio: { conn.send(.audio($0)) },
             cursorImage: { serial, w, h, hx, hy, px in conn.send(.cursorImage(serial: serial, width: w, height: h, hotX: hx, hotY: hy, bgra: px)) },
             cursorMove: { x, y, visible, serial in conn.send(.cursorMove(x: x, y: y, visible: visible, serial: serial)) },
@@ -638,7 +700,11 @@ final class ScreenLink: ObservableObject {
             LinkLog.log("hello version=\(version) size=\(width)x\(height) scale=\(scale) hevc=\(hevc)")
             cause = "hello refused (version \(version), hevc \(hevc), size \(width)x\(height))"
             dispatch { [now] p in p.hello(version: version, width: width, height: height, scale: scale, hevc: hevc, now: now()) }
-            if policy.phase == .active { sendKeyboardState("hello") }
+            if policy.phase == .active {
+                sendKeyboardState("hello")
+                soundSent = nil
+                sendSoundDevices("hello")
+            }
         case let .touch(slot, phase, x, y):
             rx.touch += 1
             noteInput("touch", rx.touch, "slot=\(slot) phase=\(phase) x=\(x) y=\(y)")
@@ -676,6 +742,13 @@ final class ScreenLink: ObservableObject {
                 LinkLog.log("keyboard prefs from the iPad wish=\(next.wish == .pad ? "ipad" : "iphone") hide=\(hide) padHardware=\(hardware)")
                 padKeyboard = next
             }
+        case let .soundDefault(device):
+            padChoseSound(device)
+        case let .displayAttached(on):
+            guard soundSituation.padDisplay != on else { break }
+            LinkLog.log("sound: the iPad says a display is \(on ? "connected to it" : "gone")")
+            soundSituation.padDisplay = on
+            soundSituationChanged("iPad display \(on ? "connected" : "gone")")
         case .needKeyframe:
             rx.needKey += 1
             LinkLog.log("keyframe requested source=ipad mediaOn=\(policy.mediaOn)")
@@ -757,6 +830,96 @@ final class ScreenLink: ObservableObject {
         guard let c = active?.connection else { return }
         LinkLog.log("keyboard state sent hardware=\(phoneHardware) textWanted=\(phoneTextWanted) (\(why))")
         c.send(.keyboardState(hardware: phoneHardware, textWanted: phoneTextWanted))
+    }
+
+    // MARK: sound outputs
+
+    /// The plan follows the situation: plug the cards, set the routes, and tell the iPad.
+    private func soundSituationChanged(_ why: String) {
+        let plan = SoundRoutePolicy.plan(soundSituation)
+        if plan != soundPlan {
+            soundPlan = plan
+            let names = SoundDevice.allCases.filter { plan.has($0) }.map { "\($0.id)->\(Self.name(plan.destination(of: $0)))" }
+            LinkLog.log("sound: \(why): outputs \(names.joined(separator: " "))\(soundSituation.helper ? "" : " (the guest has no sound helper)")")
+            engine.applySound(plan)
+        }
+        updatePhoneOutput()
+        sendSoundDevices(why)
+    }
+
+    private static func name(_ d: SoundDestination) -> String {
+        switch d {
+        case .phone: return "phone"
+        case .padLink: return "iPad"
+        case .silent: return "silent"
+        }
+    }
+
+    private func phoneDisplayChanged(_ on: Bool) {
+        guard soundSituation.phoneDisplay != on else { return }
+        LinkLog.log("sound: a display is \(on ? "connected to" : "gone from") the iPhone")
+        soundSituation.phoneDisplay = on
+        soundSituationChanged("iPhone display \(on ? "connected" : "gone")")
+    }
+
+    /// The guest's helper reported, or a machine started: read what it says.
+    private func soundReported() {
+        guard let v = engine.soundView() else { return }
+        let first = soundPlan == nil
+        if v != soundGuest {
+            LinkLog.log("sound: the guest lists \(SoundDevice.devices(in: v.guestHas).map(\.id).joined(separator: ",")), default \(v.current?.id ?? "none"), helper \(v.helper)")
+            soundGuest = v
+        }
+        if soundSituation.helper != v.helper {
+            soundSituation.helper = v.helper
+            soundSituationChanged(v.helper ? "the guest's sound helper reported" : "no sound helper in this machine")
+        } else if first {
+            soundSituationChanged("session start")
+        } else {
+            sendSoundDevices("the guest reported")
+        }
+    }
+
+    private func soundLocalChanged(_ dev: SoundDevice?) {
+        guard dev != soundLocal else { return }
+        soundLocal = dev
+        updatePhoneOutput()
+    }
+
+    /// One audio route for the app: "iPhone" with a display connected forces the speaker, and every other case takes the system's.
+    private func updatePhoneOutput() {
+        let out = SoundRoutePolicy.phoneOutput(local: soundLocal, phoneDisplay: soundSituation.phoneDisplay)
+        guard out != phoneOutput else { return }
+        if let why = setPhoneOutput(out) {
+            LinkLog.log("sound: phone output \(out) FAILED (\(why)); the sound stays on the system's route")
+            return
+        }
+        phoneOutput = out
+        LinkLog.log("sound: phone output \(out == .builtInSpeaker ? "built-in speaker" : "the system's choice") (sounding \(soundLocal?.id ?? "nothing"), display \(soundSituation.phoneDisplay))")
+    }
+
+    private func padChoseSound(_ wire: UInt8) {
+        guard let dev = SoundDevice(wire: wire), let plan = soundPlan, plan.has(dev) else {
+            LinkLog.log("sound: the iPad chose output \(wire), which does not exist; ignored")
+            return
+        }
+        guard soundGuest.helper else {
+            LinkLog.log("sound: the iPad chose \(dev.id), but the guest has no sound helper; nothing done")
+            return
+        }
+        LinkLog.log("sound: the iPad chose \(dev.id) as the default output")
+        engine.wantSoundDefault(dev)
+    }
+
+    /// The outputs the guest lists and its default, for the iPad's "Play sound on". Sent when they change, and at the link's start.
+    private func sendSoundDevices(_ why: String) {
+        guard policy.phase == .active, let c = active?.connection else { return }
+        let devices = soundGuest.helper ? soundGuest.guestHas : (soundPlan?.present ?? SoundDevice.iphone.bit)
+        let state = [devices, soundGuest.current.map { UInt8($0.rawValue) } ?? LinkMessage.soundNone, soundGuest.helper ? 1 : 0]
+        guard state != soundSent else { return }
+        soundSent = state
+        LinkLog.log("sound: devices sent to the iPad: \(SoundDevice.devices(in: devices).map(\.id).joined(separator: ",")), default \(soundGuest.current?.id ?? "none"), helper \(soundGuest.helper) (\(why))")
+        c.send(.soundDevices(devices: state[0], current: state[1], helper: soundGuest.helper))
     }
 
     // MARK: stats

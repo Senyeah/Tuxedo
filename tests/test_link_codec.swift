@@ -18,11 +18,14 @@ struct LinkCodecTests {
         .videoChroma(mode: 0), .videoChroma(mode: 1), .videoChroma(mode: 255),
         .keyboardPrefs(wish: 0, hideWithHardware: true, hardware: false), .keyboardPrefs(wish: 1, hideWithHardware: false, hardware: true),
         .keyboardState(hardware: true, textWanted: false), .keyboardState(hardware: false, textWanted: true),
+        .soundDefault(device: 0), .soundDefault(device: 3), .soundDefault(device: 255),
+        .displayAttached(true), .displayAttached(false),
+        .soundDevices(devices: 0b0011, current: 1, helper: true), .soundDevices(devices: 0, current: LinkMessage.soundNone, helper: false),
         .videoFormat(width: 1920, height: 1080, parameterSets: [Data([1, 2, 3]), Data([4]), Data(repeating: 9, count: 300)]),
         .videoFormat(width: 1, height: 1, parameterSets: []),
         .videoFrame(ptsNanos: UInt64.max - 5, keyframe: true, data: Data(repeating: 7, count: 5000)),
         .videoFrame(ptsNanos: 0, keyframe: false, data: Data()),
-        .audioFormat(rate: 48000, channels: 2),
+        .audioFormat(rate: 48000, channels: 2, device: 1), .audioFormat(rate: 44100, channels: 1, device: 3), .audioFormat(rate: 48000, channels: 2, device: 0),
         .audio(Data([0, 1, 0xFF, 0x80])), .audio(Data()),
         .state(.running), .state(.paused), .state(.hidden), .state(.stopped),
         .videoAck(ptsNanos: 0), .videoAck(ptsNanos: UInt64.max - 1),
@@ -71,6 +74,19 @@ struct LinkCodecTests {
         check(LinkCodec.encode(.keyboardState(hardware: true, textWanted: true)) == Data([26, 0, 0, 0, 2, 1, 1]), "keyboardState layout")
         check(throwsError(raw(26, [1])), "short keyboardState")
         check(throwsError(raw(26, [1, 0, 0])), "long keyboardState")
+        check(LinkCodec.encode(.soundDefault(device: 2)) == Data([11, 0, 0, 0, 1, 2]), "soundDefault layout")
+        check(throwsError(raw(11, [])), "short soundDefault")
+        check(throwsError(raw(11, [1, 1])), "long soundDefault")
+        check(LinkCodec.encode(.displayAttached(true)) == Data([12, 0, 0, 0, 1, 1]), "displayAttached layout")
+        check(throwsError(raw(12, [])), "short displayAttached")
+        check(throwsError(raw(12, [1, 1])), "long displayAttached")
+        check(LinkCodec.encode(.soundDevices(devices: 0b1011, current: 255, helper: true)) == Data([27, 0, 0, 0, 3, 11, 255, 1]), "soundDevices layout")
+        check(throwsError(raw(27, [1, 1])), "short soundDevices")
+        check(throwsError(raw(27, [1, 1, 1, 1])), "long soundDevices")
+        check(LinkCodec.encode(.audioFormat(rate: 48000, channels: 2, device: 3)) == Data([18, 0, 0, 0, 6, 0, 0, 0xBB, 0x80, 2, 3]), "audioFormat layout")
+        check(try decodeAll(raw(18, [0, 0, 0xBB, 0x80, 2])) == [.audioFormat(rate: 48000, channels: 2, device: 1)], "a phone from before the devices: the iPad's stream")
+        check(throwsError(raw(18, [0, 0, 0xBB, 0x80])), "short audioFormat")
+        check(throwsError(raw(18, [0, 0, 0xBB, 0x80, 2, 3, 4])), "long audioFormat")
         keyExchange()
 
         check(LinkCodec.encode(.cursorMove(x: 0x0102, y: -1, visible: true, serial: 3))
