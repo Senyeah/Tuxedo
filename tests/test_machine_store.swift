@@ -47,6 +47,7 @@ struct MachineStoreTests {
         try neverOverwritten()
         try locked()
         try lossRefused()
+        try review2()
         try unknownKeys()
         try rescan()
         try realList()
@@ -227,6 +228,112 @@ struct MachineStoreTests {
         s2.willRemove([c.id])
         check("a pending removal waits for a successful save", s2.save([a]).ok)
         check("added machines never count as a loss", s2.save([a, machine("D")]).ok)
+    }
+
+    static func review2() throws {
+        let garbage = Data("{{ damaged".utf8)
+        // 1 the file is damaged after a good load: it is copied aside, then the list is saved from memory
+        var root = try temp()
+        defer { try? fm.removeItem(at: root) }
+        var store = opened(root)
+        let a = machine("A"), b = machine("B")
+        store.save([a, b])
+        store = MachineListStore(root: root)
+        let loaded = store.load().read.machines
+        try garbage.write(to: store.listURL)
+        check("damaged after a good load: the save works", store.save(loaded).ok)
+        var copies = (try? fm.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix("machines.json.damaged") }) ?? []
+        check("the damaged file was copied aside first", copies.count == 1 && (try? Data(contentsOf: root.appendingPathComponent(copies[0]))) == garbage)
+        check("the list is good again", MachineListStore(root: root).load().read.machines == [a, b])
+        try garbage.write(to: store.listURL)
+        check("damaged after a good load and nothing in memory: refused", store.save([]) == .refusedUnread && (try? Data(contentsOf: store.listURL)) == garbage)
+        copies = (try? fm.contentsOfDirectory(atPath: root.path).filter { $0.hasPrefix("machines.json.damaged") }) ?? []
+        check("and no extra copy for a refused save", copies.count == 1)
+
+        // 2 a copy of the list as the earlier build left it, written once
+        root = try temp()
+        let old = Data(#"[{"id":"\#(UUID().uuidString)","name":"Old build","ramMB":1024,"diskBytes":1,"added":1}]"#.utf8)
+        try old.write(to: root.appendingPathComponent("machines.json"))
+        store = MachineListStore(root: root)
+        let read = store.load().read.machines
+        check("an old list loads", read.count == 1)
+        check("the first save", store.save(read + [machine("New")]).ok)
+        check("the old file is kept once", (try? Data(contentsOf: store.beforeFormat2URL)) == old)
+        store.save(read + [machine("New"), machine("Newer")])
+        store.save(read)
+        check("later saves do not touch it", (try? Data(contentsOf: store.beforeFormat2URL)) == old)
+        let none = try temp()
+        let fresh = opened(none)
+        fresh.save([machine("X")])
+        fresh.save([machine("X")])
+        check("no old file, no copy", !fm.fileExists(atPath: fresh.beforeFormat2URL.path))
+
+        // 3 a backup that cannot be written does not stop the save
+        root = try temp()
+        store = opened(root)
+        store.save([a])
+        try fm.createDirectory(at: store.backupURL, withIntermediateDirectories: true) // a directory is in the way
+        check("the main save goes through", store.save([a, b]).ok)
+        check("the failure is reported", store.backupFailed)
+        check("the list is written", MachineListStore(root: root).load().read.machines == [a, b])
+        try fm.removeItem(at: store.backupURL)
+        store.save([a, b])
+        check("a later good write clears it", !store.backupFailed)
+
+        // 4 a removal that failed is not pending any more
+        root = try temp()
+        store = opened(root)
+        store.save([a, b])
+        store.willRemove([b.id])
+        store.cancelRemoval([b.id])
+        check("after a cancelled removal the loss rule holds again", store.save([a]) == .refusedLoss([b.id]))
+        store.willRemove([b.id])
+        check("and a real removal still works", store.save([a]).ok)
+
+        // 6 the problem a screen may show
+        check("problems", MachineListStore.Saved.saved.problem == nil && MachineListStore.Saved.refusedUnread.problem == .listNotRead
+              && MachineListStore.Saved.refusedLoss([a.id, b.id]).problem == .wouldLoseRecords(2) && MachineListStore.Saved.failed.problem == .writeFailed)
+
+        // 8 an empty save on a list that came from the backup is refused
+        root = try temp()
+        store = opened(root)
+        store.save([a, b])
+        store.save([a, b])
+        try garbage.write(to: store.listURL)
+        store = MachineListStore(root: root)
+        check("the backup stands in", store.load().source == .backup)
+        check("an empty save is refused", store.save([]) == .refusedUnread)
+        check("the damaged file is untouched", (try? Data(contentsOf: store.listURL)) == garbage)
+        check("with a record it works", store.save([a]).ok)
+
+        // 9 the file was replaced from outside: its other records join memory
+        root = try temp()
+        store = opened(root)
+        let c = machine("C")
+        store.save([a])
+        let outside = MachineListStore(root: root)
+        _ = outside.load()
+        outside.save([a, b, c])
+        check("memory has only A: the save is refused", store.save([a]) == .refusedLoss([b.id, c.id].sorted { $0.uuidString < $1.uuidString }))
+        guard let merged = store.reconcile([a], keeping: []) else { return check("reconcile reads", false) }
+        check("A stays, B and C come from disk", Set(merged.machines.map(\.name)) == ["A", "B", "C"] && merged.machines.first?.name == "A")
+        check("the merged list saves", store.save(merged.machines, keeping: merged.unreadable).ok)
+        check("all three are on disk", MachineListStore(root: root).load().read.machines.count == 3)
+        // memory wins for a record in both
+        var edited = a
+        edited.name = "A edited"
+        let m2 = store.reconcile([edited], keeping: [])!
+        check("memory wins for a record in both", m2.machines.first { $0.id == a.id }?.name == "A edited" && m2.machines.count == 3)
+        // a removed record does not come back
+        store.willRemove([c.id])
+        check("a removal on purpose is not merged back", store.reconcile([a], keeping: [])!.machines.contains { $0.id == c.id } == false)
+        // an unparsable file is not merged
+        try garbage.write(to: store.listURL)
+        check("an unreadable file gives nothing to merge", store.reconcile([a], keeping: []) == nil)
+        // a disk-only bad record is kept
+        let badID = UUID()
+        try Data(#"[{"id":"\#(badID.uuidString)","ramMB":"x"}]"#.utf8).write(to: store.listURL)
+        check("a bad record only on disk is kept", store.reconcile([a], keeping: [])!.unreadable.first?.id == badID)
     }
 
     static func unknownKeys() throws {

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
+/// Why a save did not happen or did not whole. The screen writes the words.
+enum SaveProblem: Equatable {
+    case listNotRead, wouldLoseRecords(Int), writeFailed, backupFailed
+}
+
 /// A row at the top of Machines for one job or one problem that needs a person (2-control-centre 3.3).
 struct MachineNotice: Identifiable, Equatable {
     enum Kind: Equatable {
@@ -20,6 +25,8 @@ struct MachineNotice: Identifiable, Equatable {
     var count: Int?
     /// Free storage in bytes, for a failure for lack of space.
     var bytes: Int64?
+    /// For saveFailed.
+    var problem: SaveProblem?
     /// The full message for Details.
     var detail: String?
 

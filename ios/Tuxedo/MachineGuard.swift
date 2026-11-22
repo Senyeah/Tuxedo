@@ -87,3 +87,27 @@ enum ConfigPolicy {
     /// This machine's phase: the session's, when the session holds it.
     static func phase(of id: UUID, in core: SessionMachine) -> SessionPhase { core.machine == id ? core.phase : .off }
 }
+
+/// The jobs that hold machines. A cancel clears the hold at once; a late finish of a cancelled job is told so.
+struct JobBoard: Equatable {
+    private(set) var jobs: [UUID: MachineJob] = [:]
+    private var tokens: [UUID: [UUID]] = [:]
+
+    /// Holds these machines; the token names the job.
+    mutating func begin(_ machines: [UUID], _ job: MachineJob) -> UUID {
+        let token = UUID()
+        for id in machines { jobs[id] = job }
+        tokens[token] = machines
+        return token
+    }
+
+    func isLive(_ token: UUID) -> Bool { tokens[token] != nil }
+
+    /// True when the job was still live (its result counts); false after a cancel.
+    @discardableResult
+    mutating func end(_ token: UUID) -> Bool {
+        guard let machines = tokens.removeValue(forKey: token) else { return false }
+        for id in machines { jobs[id] = nil }
+        return true
+    }
+}
