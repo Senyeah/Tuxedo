@@ -632,7 +632,7 @@ $(B)/test_screen_logic: $(SCREEN_SRC) tests/test_screen_logic.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 # The relay to a display: the target, sizes, each target's settings, the displays, the dimming and the trackpad's gestures. Pure.
-$(B)/test_screen_relay: $(SCREEN_SRC) ios/TuxScreen/TrackpadGesture.swift ios/Shared/PadGestureTiming.swift tests/test_screen_relay.swift | $(B)
+$(B)/test_screen_relay: $(SCREEN_SRC) ios/TuxScreen/TrackpadGesture.swift ios/Shared/PadGestureTiming.swift ios/Tuxedo/DisplayModePolicy.swift tests/test_screen_relay.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-screen-logic: $(B)/test_screen_logic $(B)/test_screen_relay

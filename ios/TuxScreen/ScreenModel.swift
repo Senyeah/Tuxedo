@@ -153,6 +153,15 @@ final class ScreenModel: ObservableObject {
             ScreenLog.log("keyframe", "needKeyframe sent: \(why)")
             self?.send(.needKeyframe)
         }
+        #if DEBUG
+        // Simulator layout check: the link does not work there, so the trackpad screen is shown with no picture.
+        if UserDefaults.standard.bool(forKey: "screen.previewRelay") {
+            display = ExternalDisplayInfo(pixels: CGSize(width: 3840, height: 2160), nativeScale: 1, modes: [], hz: 60)
+            target = .externalDisplay
+            screen = .picture
+            controlsVisible = true
+        }
+        #endif
         ScreenLog.log("boot", "screen=\(screen) peers=\(known.map { "\($0.name)/\($0.id.prefix(8))" }) device=\(store.localDeviceID().prefix(8))")
         ScreenLog.log("aware", "capability supported=\(aware.supported) (\(aware.reason))")
         browser.onResults = { [weak self] results in

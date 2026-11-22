@@ -50,10 +50,14 @@ struct ScreenRelayTests {
         check(f(1919, 1079) == "1918x1078", "odd pixels become even")
         check(f(2, 2) == "2x2" && f(0, 0) == "2x2" && f(-5, 10) == "2x2", "tiny and bad sizes")
         check(f(1280, 720) == "1280x720", "720p")
-        for (w, h) in [(3841.0, 2161.0), (4097.0, 2305.0), (1366.0, 768.0), (2999.0, 1999.0)] {
+        for (w, h) in [(3841.0, 2161.0), (4097.0, 2305.0), (1366.0, 768.0), (2999.0, 1999.0), (5120.0, 2160.0), (3840.0, 2400.0), (8192.0, 4608.0)] {
             let r = RelayLogic.fitted(pixels: CGSize(width: w, height: h))
             check(r.width % 2 == 0 && r.height % 2 == 0 && r.width <= 3840 && r.height <= 2160, "even and inside the cap: \(w)x\(h)")
+            // The phone caps the guest at 4K and rounds down to 8: what the iPad asks for is never cut further than that.
+            let m = DisplayModePolicy.externalMode(pixels: CGSize(width: Int(r.width), height: Int(r.height)))
+            check(m.w <= Int(r.width) && Int(r.width) - m.w < 8 && m.h <= Int(r.height) && Int(r.height) - m.h < 8, "the phone keeps the size: \(w)x\(h) -> \(r.width)x\(r.height) -> \(m.w)x\(m.h)")
         }
+        check(DisplayModePolicy.externalCap == RelayLogic.cap, "the iPad's cap is the phone's")
     }
 
     static func hellos() {
