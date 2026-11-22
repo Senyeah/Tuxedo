@@ -18,10 +18,10 @@ struct ReadinessTests {
     // A phone with the built-in helper, paired, LocalDevVPN installed and connected.
     static func facts(paired: Bool = true, checked: Bool = false, vpnInstalled: Bool = true, vpnConnected: Bool = true,
                       ready: Bool = false, method: ConnectMethod = .builtIn, own: Bool = false,
-                      network: NetworkSituation = .wifi) -> ReadinessFacts {
+                      network: NetworkSituation = .wifi, debuggedOnly: Bool = false) -> ReadinessFacts {
         var f = ReadinessFacts()
         f.hasPairing = paired; f.checked = checked; f.vpnInstalled = vpnInstalled; f.vpnConnected = vpnConnected
-        f.launchReady = ready; f.method = method; f.canGrantOwnJIT = own; f.network = network
+        f.launchReady = ready || debuggedOnly; f.regionHeld = ready; f.method = method; f.canGrantOwnJIT = own; f.network = network
         return f
     }
 
@@ -52,6 +52,7 @@ struct ReadinessTests {
         vpnAndSetupDetails()
         resetAndPairAgain()
         pairingKinds()
+        reviewFindings()
         print("readiness: \(checks - failures) of \(checks) checks passed")
         if failures > 0 { exit(1) }
     }
@@ -252,7 +253,7 @@ struct ReadinessTests {
         eq(m.connect, .cancelled, "late helper failure")
         send(&m, .attachTimeout)
         eq(m.connect, .cancelled, "late timeout")
-        eq(send(&m, .retryConnect), [.enableHelper(attempt: 1)], "Start again after cancel")
+        eq(send(&m, .retryConnect), [.enableHelper(attempt: 1)], "Start again after the first request answered")
         eq(m.tries, 1)
 
         // Cancel during the retry wait: the timer must not start another helper.
@@ -539,6 +540,98 @@ struct ReadinessTests {
         m = ReadinessMachine(facts: facts(checked: true))
         send(&m, .pairingFinished)
         expect(!m.facts.checked, "new pairing, new check")
+    }
+
+    // MARK: Review findings
+
+    static func reviewFindings() {
+        // 1. CS_DEBUGGED only (before iOS 26): a debugger seen by any path leads to one claim.
+        var (m, e) = startMachine(facts(checked: true))
+        send(&m, .helperStarted)
+        eq(send(&m, .facts(facts(checked: true, debuggedOnly: true))), [.stopWatch, .cancelTimer(.retry), .claimRegion],
+           "debugged flag read by a refresh while the helper waits")
+        eq(m.connect, .claimingRegion)
+        eq(send(&m, .facts(facts(checked: true, debuggedOnly: true))), [], "no second claim")
+        send(&m, .debuggerSeen)
+        send(&m, .regionResult(held: true, failure: nil))
+        eq(m.connect, .ready)
+        (m, e) = startMachine(facts(checked: true, debuggedOnly: true))
+        eq(e, [.claimRegion], "begin with a debugger already there still claims")
+        eq(m.connect, .claimingRegion)
+        (m, e) = startMachine(facts(vpnConnected: false))
+        let seen = send(&m, .facts(facts(vpnConnected: false, debuggedOnly: true)))
+        eq(seen, [.claimRegion], "debugger seen while waiting for the VPN")
+        eq(send(&m, .facts(facts(vpnConnected: false, debuggedOnly: true))), [], "once")
+        // A held region is not claimed again.
+        (m, e) = startMachine(facts(ready: true))
+        eq(e, [])
+
+        // 3. A check and a connect do not run together; the check has its own retry timer.
+        m = ReadinessMachine(facts: facts(network: .cellularOnly))
+        send(&m, .runCheck(connectVPN: false))
+        eq(send(&m, .prepareDone(.failed(timeoutText))), [.startTimer(.checkRetry, seconds: 4)])
+        eq(send(&m, .beginConnect(ConnectOptions())), [], "no connect while the check works")
+        eq(m.connect, .idle)
+        eq(send(&m, .timerFired(.retry)), [], "the connect timer does not move the check")
+        eq(send(&m, .timerFired(.checkRetry)), [.prepare])
+        (m, e) = startMachine(facts(checked: true))
+        eq(send(&m, .runCheck(connectVPN: false)), [], "no check while a connect works")
+
+        // 4. A retry after a cancel waits for the first helper request.
+        (m, e) = startMachine(facts(checked: true))
+        send(&m, .helperStarted)
+        send(&m, .cancelConnect)
+        eq(send(&m, .retryConnect), [.watchAttach(seconds: 90)], "no second helper")
+        eq(m.connect, .waitingHelper)
+        send(&m, .attachTimeout)
+        eq(send(&m, .retryConnect), [.enableHelper(attempt: 1)], "after the wait the request is over")
+        // The first request answers: then a retry may start a new one.
+        (m, e) = startMachine(facts(checked: true))
+        send(&m, .helperStarted)
+        send(&m, .cancelConnect)
+        send(&m, .helperReply(success: false, message: timeoutText))
+        eq(send(&m, .retryConnect), [.enableHelper(attempt: 1)], "first request answered")
+        // The first request attaches while the retry waits: claimed.
+        (m, e) = startMachine(facts(checked: true))
+        send(&m, .cancelConnect)
+        send(&m, .retryConnect)
+        eq(send(&m, .debuggerSeen), [.stopWatch, .cancelTimer(.retry), .claimRegion])
+
+        // 5. A late check result for a file nobody checked is dropped.
+        m = ReadinessMachine(facts: facts(checked: false))
+        send(&m, .runCheck(connectVPN: false))
+        send(&m, .pairingFinished)
+        eq(send(&m, .prepareDone(.passed)), [], "late pass after a new pairing")
+        expect(!m.facts.checked, "not checked")
+
+        // 7. Leaving the VPN wait stops its poll and timer.
+        for event in [ReadinessEvent.pairAgain, .pairingFinished] {
+            m = ReadinessMachine(facts: facts(vpnConnected: false))
+            send(&m, .runCheck(connectVPN: true))
+            let out = send(&m, event)
+            expect(out.contains(.pollVPN(false)) && out.contains(.cancelTimer(.vpnConnect)), "poll and timer stop on \(event): \(out)")
+        }
+        m = ReadinessMachine(facts: facts(vpnConnected: false, network: .cellularOnly))
+        send(&m, .runCheck(connectVPN: false))
+        send(&m, .prepareDone(.failed(timeoutText)))
+        let r = send(&m, .pairAgain)
+        expect(r.contains(.cancelTimer(.checkRetry)), "check retry timer stops: \(r)")
+
+        // 12. A launch claim never starts while a connect works; a region failure counts only while claiming.
+        (m, e) = startMachine(facts(vpnConnected: false))
+        eq(send(&m, .launchClaim), [], "launch claim during a connect")
+        (m, e) = startMachine(facts(checked: true))
+        send(&m, .helperStarted)
+        eq(send(&m, .launchClaim), [], "launch claim while the helper waits")
+        eq(send(&m, .regionResult(held: false, failure: "x")), [], "failure with no claim running")
+        eq(m.connect, .waitingHelper)
+        (m, _) = startMachine(facts(checked: true))
+        send(&m, .cancelConnect)
+        send(&m, .regionResult(held: false, failure: "x"))
+        eq(m.connect, .cancelled, "failure after cancel")
+        var idle = ReadinessMachine(facts: facts())
+        send(&idle, .regionResult(held: false, failure: "x"))
+        eq(idle.connect, .idle, "failure at idle")
     }
 
     static func pairingKinds() {
