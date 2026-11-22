@@ -172,9 +172,11 @@ struct ExportSheet: View {
 struct RemoveSheet: View {
     let machine: VirtualMachine
     @ObservedObject private var c = MachinesController.shared
+    @Environment(\.dynamicTypeSize) private var type
     private var neverStarted: Bool { machine.lastUsed == nil }
 
     var body: some View {
+        ScrollView {
         VStack(spacing: 16) {
             VStack(spacing: 8) {
                 Text(MachineText.removeTitle(machine.name)).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
@@ -196,7 +198,8 @@ struct RemoveSheet: View {
         .padding(.horizontal, 20)
         .padding(.top, 24)
         .padding(.bottom, 12)
-        .presentationDetents([.medium, .large])
+        }
+        .presentationDetents(type.isAccessibilitySize ? [.large] : [.medium, .large])
     }
 }
 
