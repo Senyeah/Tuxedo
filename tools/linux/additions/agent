@@ -51,15 +51,23 @@ KEY_MAX = 4096
 PASSWORD_MAX = 128
 SCRUB_MIN = 4  # a shorter secret would damage every log line it matches
 DST_PREFIXES = ("/etc/", "/usr/local/bin/", "/usr/share/")
+APT_COMMON = ["-o", "Acquire::Retries=3", "-o", "DPkg::Lock::Timeout=120"]  # retry a slow mirror, wait for a held lock
 APT_OPTS = ["-y", "-o", "Dpkg::Use-Pty=0", "-o", "APT::Color=0", "-o", "Dpkg::Options::=--force-confdef",
-            "-o", "Dpkg::Options::=--force-confold"]
+            "-o", "Dpkg::Options::=--force-confold"] + APT_COMMON
 NETWORK_ACTIONS = ("desktop.install", "apps.install", "system.update")
+NET_WAIT = 180  # seconds to wait for the network before a step fails
+NET_PROBE = 5
+NET_EVENT = 10
 
-Planned = namedtuple("Planned", "i action clean error")
+Planned = namedtuple("Planned", "i action clean error code", defaults=(None,))
 
 
 class StepError(Exception):
-    """A step ends failed. The text is the one-line message of the event."""
+    """A step ends failed. The text is the one-line message of the event. code is the machine word of the event."""
+
+    def __init__(self, msg="", code=None):
+        super().__init__(msg)
+        self.code = code
 
 
 class Cancelled(Exception):
@@ -132,7 +140,7 @@ def validate_catalogue(cat):
 
 def check_name(name):
     if not isinstance(name, str) or not NAME_RE.match(name):
-        raise StepError("The user name is not valid")
+        raise StepError("The user name is not valid", "account_refused")
     return name
 
 
@@ -150,7 +158,7 @@ def check_port(port, lo=1, hi=65535):
 
 def check_password(pw):
     if not isinstance(pw, str) or len(pw) > PASSWORD_MAX or any(ord(c) < 32 or ord(c) == 127 for c in pw):
-        raise StepError("The password is not valid")
+        raise StepError("The password is not valid", "password_refused")
     return pw
 
 
@@ -274,9 +282,9 @@ def plan_job(raw_steps, cat):
     out = []
     for i, s in enumerate(raw_steps):
         try:
-            out.append(Planned(i, s.get("action") if isinstance(s, dict) else None, validate_step(s, cat), None))
+            out.append(Planned(i, s.get("action") if isinstance(s, dict) else None, validate_step(s, cat), None, None))
         except StepError as e:
-            out.append(Planned(i, s.get("action") if isinstance(s, dict) else None, None, str(e)))
+            out.append(Planned(i, s.get("action") if isinstance(s, dict) else None, None, str(e), e.code))
     return out
 
 
@@ -616,6 +624,7 @@ class Agent:
         self.after_done = []
         self.reboot = False
         self.reboot_after = False
+        self.step_i = 0
 
     def _tree_version(self):
         try:
@@ -656,8 +665,13 @@ class Agent:
         self.post(ev)
         return c
 
-    def step_event(self, i, status, msg=""):
-        self.post({"t": "step", "job": self.job_id, "i": i, "status": status, "msg": one_line(msg)})
+    def step_event(self, i, status, msg="", code=None, pct=None):
+        ev = {"t": "step", "job": self.job_id, "i": i, "status": status, "msg": one_line(scrub(msg, self.secrets))}
+        if code:
+            ev["code"] = code
+        if pct is not None:
+            ev["pct"] = pct
+        self.post(ev)
 
     # running programs for a step: the output goes to the log
     def run(self, argv, input=None, timeout=None, env=None, quiet=False):
@@ -725,13 +739,13 @@ class Agent:
         exists = name in passwd
         # refusals come first: they change nothing
         if exists and passwd[name]["uid"] != 1000:
-            raise StepError("%s is not a login account (its id is not 1000)" % name)
+            raise StepError("%s is not a login account (its id is not 1000)" % name, "account_refused")
         if exists and os.path.basename(passwd[name]["shell"]) in LOGIN_SHELLS_OFF:
-            raise StepError("%s has no login shell" % name)
+            raise StepError("%s has no login shell" % name, "account_refused")
         if c["lock_root"] and not c["sudo"]:
-            raise StepError("Root sign-in cannot end when the account has no sudo")
+            raise StepError("Root sign-in cannot end when the account has no sudo", "account_refused")
         if c["lock_root"] and "sudo" not in groups:
-            raise StepError("Root sign-in cannot end: the sudo group is missing")
+            raise StepError("Root sign-in cannot end: the sudo group is missing", "account_refused")
         notes = []
         want = ["audio", "video"] + (["sudo"] if c["sudo"] else [])
         have = [g for g in want if g in groups]
@@ -745,7 +759,7 @@ class Agent:
         if not exists:
             argv = useradd_argv(name, have, not any(u["uid"] == 1000 for u in passwd.values()))
             if self.run(argv).rc != 0:
-                raise StepError("The account was not created")
+                raise StepError("The account was not created", "account_refused")
         else:
             member = name in groups.get("sudo", set())
             if c["sudo"] and not member and "sudo" in groups:
@@ -758,7 +772,7 @@ class Agent:
             r = self.run(["chpasswd"], input="%s:%s\n" % (name, pw), quiet=True)
             pw = None
             if r.rc != 0:
-                raise StepError("The password was not set")
+                raise StepError("The password was not set", "password_refused")
         elif not exists and self.run(["passwd", "-d", name]).rc != 0:  # useradd leaves a locked password
             raise StepError("The account could not get an empty password")
         try:
@@ -876,13 +890,21 @@ class Agent:
         return "Host name is %s" % new
 
     def need_network(self):
-        if not caps_mod.have_network(self.root, self.connect):
-            raise StepError("No network")
+        start, said = self.clock(), None
+        while not caps_mod.have_network(self.root, self.connect):
+            waited = self.clock() - start
+            if waited >= NET_WAIT:
+                raise StepError("No network", "no_network")
+            if said is None or waited - said >= NET_EVENT:
+                said = waited
+                self.step_event(self.step_i, "running", "Waiting for the internet")
+            self.check_cancel()
+            self.sleep(NET_PROBE)
 
     def apt_update(self, force=False):
         if self.updated and not force:
             return
-        if self.apt(["apt-get", "update", "-o", "APT::Color=0"]).rc != 0:
+        if self.apt(["apt-get", "update", "-o", "APT::Color=0"] + APT_COMMON).rc != 0:
             raise StepError("apt-get update failed")
         self.updated = True
 
@@ -957,7 +979,7 @@ class Agent:
         self.fs.write(work + "/sources.list",
                       "deb [signed-by=%s] file:%s trixie main deps\n" % (KEYRING, repo))
         opts = ["-o", "Dir::Etc::sourcelist=" + work + "/sources.list", "-o", "Dir::Etc::sourceparts=-",
-                "-o", "Dir::State::lists=" + work + "/lists", "-o", "APT::Get::List-Cleanup=0", "-o", "APT::Color=0"]
+                "-o", "Dir::State::lists=" + work + "/lists", "-o", "APT::Get::List-Cleanup=0", "-o", "APT::Color=0"] + APT_COMMON
         made = False
         try:
             if self.apt(["apt-get"] + opts + ["update"]).rc != 0:
@@ -1068,6 +1090,16 @@ class Agent:
         "apps.install": "Installing applications", "ssh.configure": "Setting up SSH", "system.update": "Updating the system",
     }
 
+    # a step that needs the account is skipped when the account step failed; the other steps do not depend on each other
+    DEPENDS = {"desktop.install": "user.setup", "ssh.configure": "user.setup"}
+
+    def unmet(self, p, failed):
+        """The index of the failed step that p needs, or None."""
+        need = self.DEPENDS.get(p.action)
+        if p.action == "ssh.configure" and not (p.clean or {}).get("authorized_key"):
+            return None  # only an SSH key needs the account
+        return failed.get(need)
+
     # jobs
     def run_job(self, raw):
         self.busy = True
@@ -1096,30 +1128,41 @@ class Agent:
                 if isinstance(s, dict):
                     s.pop("password", None)
             ok = True
-            stop = None
+            cancelled = False
+            failed = {}  # action -> index of a step of that action that did not end ok
             for p in planned:
-                if stop:
-                    self.step_event(p.i, "skipped", stop)
+                if cancelled:
+                    self.step_event(p.i, "skipped", "Cancelled")
                     continue
                 try:
                     self.check_cancel()
                 except Cancelled:
-                    ok, stop = False, "Cancelled"
-                    self.step_event(p.i, "skipped", stop)
+                    ok, cancelled = False, True
+                    self.step_event(p.i, "skipped", "Cancelled")
                     continue
+                need = self.unmet(p, failed)
+                if need is not None:
+                    ok = False
+                    failed.setdefault(p.action, p.i)
+                    self.step_event(p.i, "skipped", "Skipped: it needs step %d, %s" % (
+                        need + 1, self.LABELS.get(self.DEPENDS[p.action], "an earlier step")))
+                    continue
+                self.step_i = p.i
                 self.step_event(p.i, "running", self.LABELS.get(p.action, "Checking the step"))
                 try:
                     if p.error:
-                        raise StepError(p.error)
+                        raise StepError(p.error, p.code)
                     self.step_event(p.i, "ok", self.HANDLERS[p.action](self, p.clean) or "Done")
                 except Cancelled:
-                    ok, stop = False, "Cancelled"
-                    self.step_event(p.i, "failed", "Cancelled")
+                    ok, cancelled = False, True
+                    self.step_event(p.i, "failed", "Cancelled", "cancelled")
                 except StepError as e:
-                    ok, stop = False, "Skipped: step %d failed" % (p.i + 1)
-                    self.step_event(p.i, "failed", str(e))
+                    ok = False
+                    failed.setdefault(p.action, p.i)
+                    self.step_event(p.i, "failed", str(e), e.code)
                 except Exception as e:  # a bug must end the step, not the agent
-                    ok, stop = False, "Skipped: step %d failed" % (p.i + 1)
+                    ok = False
+                    failed.setdefault(p.action, p.i)
                     self.sink.add("Internal error: %s: %s\n" % (type(e).__name__, e))
                     self.sink.flush()
                     self.step_event(p.i, "failed", "Internal error: %s" % type(e).__name__)

@@ -301,6 +301,21 @@ class FakeRunner:
         p.write_text("\n".join(lines) + "\n")
 
 
+class FakeClock:
+    """Time that moves only when the agent sleeps, so a wait of minutes takes no time."""
+
+    def __init__(self):
+        self.t = 1000.0
+        self.slept = []
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+
 class Case(unittest.TestCase):
     """One fake host, one fake root, one runner, and a way to run a job through a real agent."""
 
@@ -312,6 +327,7 @@ class Case(unittest.TestCase):
         self.runner = FakeRunner(self.root, self.host)
         self.runner.packages = {"tux-guest": "1.11.0", "python3": "3.13"}
         self.net = True
+        self.clk = FakeClock()
         os.environ["TUX_ADDITIONS_HOST"], os.environ["TUX_ADDITIONS_PORT"] = "127.0.0.1", str(self.host.port)
 
     def tearDown(self):
@@ -336,8 +352,11 @@ class Case(unittest.TestCase):
             (r / "home/tux").mkdir(parents=True, exist_ok=True)
 
     def agent(self, **kw):
-        a = agent.Agent(1, runner=self.runner, tree=str(ADD), root=str(self.root), sleep=lambda s: None, min_poll=0,
-                        connect=lambda h, p, t: self.net, version="1.11.0+1", **kw)
+        kw.setdefault("runner", self.runner)
+        kw.setdefault("sleep", self.clk.sleep)
+        kw.setdefault("clock", self.clk.now)
+        a = agent.Agent(1, tree=str(ADD), root=str(self.root), min_poll=0,
+                        connect=lambda h, p, t: self.net() if callable(self.net) else self.net, version="1.11.0+1", **kw)
         a.version = "1.11.0+1"
         return a
 
@@ -778,20 +797,18 @@ class Jobs(Case):
         self.run_job([{"action": "additions.install"}, {"action": "hostname.set", "name": "x"},
                       {"action": "apps.install", "ids": ["git"]}, {"action": "system.update"}])
         f = self.final()
-        self.assertEqual([f[i][0] for i in range(4)], ["ok", "failed", "skipped", "skipped"])
-        self.assertTrue(f[2][1].startswith("Skipped"))
+        self.assertEqual([f[i][0] for i in range(4)], ["ok", "failed", "ok", "ok"])  # the steps are independent
         self.assertFalse(self.host.of("done")[0]["ok"])
-        self.assertEqual(self.runner.called("apt-get"), [])
-        self.assertEqual([i for i, s, _ in self.steps() if s == "running"], [0, 1])
+        self.assertEqual(len(self.runner.called("apt-get", "install")), 1)
+        self.assertEqual([i for i, s, _ in self.steps() if s == "running"], [0, 1, 2, 3])
 
     def test_validation_reject_fails_that_step_and_skips_the_rest(self):
         self.make_root(tux_user=True)
         self.run_job([{"action": "hostname.set", "name": "good"}, {"action": "hostname.set", "name": "Bad_Name"},
                       {"action": "ssh.configure", "enabled": True, "port": 22}])
         f = self.final()
-        self.assertEqual([f[i][0] for i in range(3)], ["ok", "failed", "skipped"])
+        self.assertEqual([f[i][0] for i in range(3)], ["ok", "failed", "ok"])
         self.assertEqual(len(self.runner.called("hostnamectl")), 1)
-        self.assertEqual(self.runner.called("sshd"), [])
 
     def test_unknown_ids_and_actions_fail(self):
         for step, word in (({"action": "desktop.install", "id": "gnome"}, "unknown id"),
@@ -803,8 +820,8 @@ class Jobs(Case):
             f = self.final()
             self.assertEqual(f[0][0], "failed", step)
             self.assertIn(word, f[0][1].lower())
-            self.assertEqual(f[1][0], "skipped")
-            self.assertEqual(self.runner.called("apt-get"), [])
+            self.assertEqual(f[1][0], "ok")
+            self.assertEqual(len(self.runner.called("apt-get", "install")), 0)
 
     def test_bad_job_shape_ends_with_done_false(self):
         self.run_job("steps?", jid="j-bad")
@@ -819,11 +836,10 @@ class Jobs(Case):
                      {"action": "system.update"}):
             self.setUp_again()
             self.net = False
-            t0 = time.time()
             self.run_job([step])
             self.assertEqual(self.final()[0], ("failed", "No network"))
             self.assertEqual(self.runner.called("apt-get"), [])
-            self.assertLess(time.time() - t0, 5, "the step waited")
+            self.assertGreaterEqual(sum(self.clk.slept), 180)
 
     def test_steps_without_network_still_run(self):
         self.make_root(tux_user=True)
@@ -1299,7 +1315,7 @@ class Ssh(Case):
         self.run_job(self.step(port=2222, authorized_key=KEY) + [{"action": "system.update"}])
         self.assertEqual(self.conf.read_text(), "# the old file\nPort 2200\n")
         f = self.final()
-        self.assertEqual((f[0][0], f[1][0]), ("failed", "skipped"))
+        self.assertEqual((f[0][0], f[1][0]), ("failed", "ok"))
         self.assertIn("old file is back", f[0][1])
         self.assertFalse((self.root / "home/tux/.ssh/authorized_keys").exists())
         self.assertEqual(self.runner.called("systemctl", "restart", "ssh.service"), [])
