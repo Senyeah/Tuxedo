@@ -836,6 +836,9 @@ test-machine-model: $(B)/test_machine_model
 	$(B)/test_machine_model
 .PHONY: test-machine-model
 
+# StorageLayout (the folder names) and what it needs to compile
+STORAGE_LAYOUT = ios/Tuxedo/StorageReport.swift ios/Tuxedo/FreeUpPlan.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/LinuxDownload.swift ios/Tuxedo/RangedDownload.swift
+
 # Machines model (UX stage B): machine.json format 2, the list store, row states, guard and config policy,
 # memory rule, Keep Files and Delete Files, Duplicate. Pure Swift, no UIKit.
 $(B)/test_machine_file: ios/Tuxedo/MachineModel.swift ios/Tuxedo/LaunchCleanup.swift tests/test_machine_file.swift | $(B)
@@ -873,21 +876,21 @@ test-guest-memory-rule: $(B)/test_guest_memory_rule
 	$<
 .PHONY: test-guest-memory-rule
 
-$(B)/test_machine_removal: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift ios/Tuxedo/MachineRemoval.swift tests/test_machine_removal.swift | $(B)
+$(B)/test_machine_removal: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift ios/Tuxedo/MachineRemoval.swift $(STORAGE_LAYOUT) tests/test_machine_removal.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-machine-removal: $(B)/test_machine_removal
 	$<
 .PHONY: test-machine-removal
 
-$(B)/test_machine_duplicate: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineDuplicate.swift ios/Tuxedo/MachineListStore.swift tests/test_machine_duplicate.swift | $(B)
+$(B)/test_machine_duplicate: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineDuplicate.swift ios/Tuxedo/MachineListStore.swift $(STORAGE_LAYOUT) tests/test_machine_duplicate.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-machine-duplicate: $(B)/test_machine_duplicate
 	$<
 .PHONY: test-machine-duplicate
 
-$(B)/test_path_safety: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift tests/test_path_safety.swift | $(B)
+$(B)/test_path_safety: ios/Tuxedo/MachineModel.swift ios/Tuxedo/PathSafety.swift $(STORAGE_LAYOUT) tests/test_path_safety.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-path-safety: $(B)/test_path_safety

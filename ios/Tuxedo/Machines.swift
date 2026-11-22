@@ -340,7 +340,7 @@ final class Machines: ObservableObject {
 
     private func writeExport(_ machine: VirtualMachine) async throws -> URL {
         let fm = FileManager.default
-        let exports = Self.inbox.appendingPathComponent("Exports", isDirectory: true)
+        let exports = Self.inbox.appendingPathComponent(StorageLayout.exportsFolder, isDirectory: true)
         let (final, partial) = ExportFolder.paths(for: machine.name, in: exports)
         try fm.createDirectory(at: exports, withIntermediateDirectories: true)
         try PathGuard.remove(partial, inside: exports) // a cut-short export of this name; the earlier whole one stays until the new one is whole

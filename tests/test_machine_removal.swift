@@ -68,6 +68,14 @@ struct MachineRemovalTests {
         check("only those three files are kept", Set((try? fm.contentsOfDirectory(atPath: dest.path)) ?? []) == ["disk.img", "u-boot.bin", "machine.json"])
         check("the machine folder is gone with the picture, markers and temporary files", !fm.fileExists(atPath: dir.path))
         check("the kept folder can be added back", MachineFolder.read(dest) != .failure(.unreadable) && Set(MachineFolder.required).isSubset(of: Set((try? fm.contentsOfDirectory(atPath: dest.path)) ?? [])))
+        // the storage report reads the result as a kept machine
+        var unreadable = false
+        let docs = StorageWalk.tree(f.base, unreadable: &unreadable)
+        var input = StorageInput(machinesURL: f.machines, documentsURL: f.base)
+        input.documents = docs
+        let report = StorageReports.make(input)
+        check("the storage report lists it as a kept machine", report.kept.count == 1 && report.kept[0].name == "Work Debian" && report.kept[0].url.standardizedFileURL == dest.standardizedFileURL && report.kept[0].bytes > 0)
+        check("and in the folder the report names", dest.deletingLastPathComponent().lastPathComponent == StorageLayout.removedMachinesFolder)
         check("backup flag on the kept folder", BackupFlag.isExcluded(dest))
         check("backup flag on Removed Machines", BackupFlag.isExcluded(f.removed))
     }

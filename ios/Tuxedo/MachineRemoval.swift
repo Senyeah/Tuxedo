@@ -25,7 +25,7 @@ enum MachineRemoval {
         case moveFailed(String)
     }
 
-    static let removedFolder = "Removed Machines"
+    static let removedFolder = StorageLayout.removedMachinesFolder
 
     static func removedRoot() -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(removedFolder, isDirectory: true)

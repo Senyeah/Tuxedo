@@ -38,7 +38,7 @@ enum PathGuard {
 enum ExportFolder {
     static func paths(for name: String, in exports: URL) -> (final: URL, partial: URL) {
         let base = MachineName.folderName(for: name)
-        return (exports.appendingPathComponent(base, isDirectory: true), exports.appendingPathComponent(base + ".partial", isDirectory: true))
+        return (exports.appendingPathComponent(base, isDirectory: true), exports.appendingPathComponent(base + StorageLayout.partialSuffix, isDirectory: true))
     }
 
     /// `partial` becomes `final`. An older `final` goes aside first and comes back if the swap fails.
