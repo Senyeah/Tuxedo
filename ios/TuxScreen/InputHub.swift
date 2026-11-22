@@ -198,7 +198,7 @@ final class InputHub {
 
     private func scrolled(_ first: Float, _ second: Float) {
         guard attached else { return }
-        let (h, v) = scroll.hiRes(first, second)
+        let (h, v) = scroll.hiRes(first, second, reverse: true)
         scrolls += 1
         if scrolls <= 5 { ScreenLog.log("mouse", "scroll raw=(\(first),\(second)) sent wheel=\(v) pan=\(h)") }
         guard h != 0 || v != 0 else { return }
