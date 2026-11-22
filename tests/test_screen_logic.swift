@@ -22,6 +22,7 @@ struct ScreenLogicTests {
         keyframes()
         decodeBacklog()
         pictureChoices()
+        chromaChoice()
         cursor()
         print("screen logic: ok")
     }
@@ -173,6 +174,31 @@ struct ScreenLogicTests {
         check(decoded == [5], "only the key frame is decoded after the overflow: \(decoded)")
         check(asked == 1, "one key frame request for the whole overflow: \(asked)")
         check(!gate.isWaiting, "the key frame resumes the picture")
+    }
+
+    static func hex(_ h: String) -> Data {
+        var d = Data(), i = h.startIndex
+        while i < h.endIndex { let j = h.index(i, offsetBy: 2); d.append(UInt8(h[i..<j], radix: 16)!); i = j }
+        return d
+    }
+
+    static func chromaChoice() {
+        let d = UserDefaults(suiteName: "tuxscreen.test.\(UUID().uuidString)")!
+        check(!ChromaChoice.load(d) && ChromaChoice.defaultsKey == "screen.chroma422", "sharper colour is off by default")
+        ChromaChoice.save(true, d)
+        check(ChromaChoice.load(d) && d.bool(forKey: "screen.chroma422"), "stored and read")
+        ChromaChoice.save(false, d)
+        check(!ChromaChoice.load(d), "off again")
+        check(ChromaChoice.mode(true) == 1 && ChromaChoice.mode(false) == 0, "mode byte")
+        // SPS NAL units from the Mac's HEVC encoder (1280x800): Main 4:2:2 10 bit, and the usual Main 4:2:0.
+        let sps422 = hex("420101040800000300bd08000003000078b0028080321362057b916544")
+        let sps420 = hex("420103016000000300b000000300000300780000a002808032162033b914862e7e13d0bea1bd50feaa08f55413eaaa0af555417eaaaa0cf55554a6a04040407f080410")
+        let f422 = HEVCStreamFacts.parse(sps: sps422), f420 = HEVCStreamFacts.parse(sps: sps420)
+        check(f422 == HEVCStreamFacts(profile: 4, chromaFormat: 2, bitDepth: 10) && f422!.is422 && f422!.chromaText == "4:2:2", "4:2:2 SPS: \(String(describing: f422))")
+        check(f420 == HEVCStreamFacts(profile: 1, chromaFormat: 1, bitDepth: 8) && !f420!.is422 && f420!.chromaText == "4:2:0", "4:2:0 SPS: \(String(describing: f420))")
+        check(HEVCStreamFacts.parse(sps: Data()) == nil && HEVCStreamFacts.parse(sps: Data(repeating: 0, count: 40)) == nil, "no SPS, no facts")
+        check(HEVCStreamFacts.find(in: [Data([0x40, 1, 1]), sps422, Data([0x44, 1, 0xc0])]) == f422, "the SPS is found among the sets")
+        check(HEVCStreamFacts.find(in: [Data([0x40, 1, 1]), Data([0x44, 1, 0xc0])]) == nil, "no SPS among the sets")
     }
 
     static func pictureChoices() {

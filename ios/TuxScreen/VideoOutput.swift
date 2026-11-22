@@ -37,6 +37,10 @@ final class VideoOutput {
     }
 
     let usesDecoder = !UserDefaults.standard.bool(forKey: "screen.directDecode")
+    /// The stream is 4:2:2 and this iPad cannot decode it. Main thread. The owner's setting goes back to standard colour.
+    var onChromaFailure: ((Int32) -> Void)?
+    /// What the current format says about the stream, or nil.
+    private(set) var facts: HEVCStreamFacts?
     private let decoder: VideoDecoder
 
     private var format: CMVideoFormatDescription?
@@ -51,6 +55,9 @@ final class VideoOutput {
         layer.backgroundColor = UIColor.black.cgColor
         decoder.onFailure = { [weak self] why in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.decoderFailed(why) } }
+        }
+        decoder.onChromaFailure = { [weak self] status in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.onChromaFailure?(status) } }
         }
         ScreenLog.log("video", "path=\(usesDecoder ? "VTDecompressionSession" : "direct (screen.directDecode)")")
     }
@@ -72,6 +79,7 @@ final class VideoOutput {
         lastArrival = nil
         lastPts = nil
         decoder.setFormat(nil)
+        facts = nil
         guard sets.count >= 3 else {
             ScreenLog.log("video", "format FAILED: \(sets.count) parameter sets, 3 needed")
             return false
@@ -93,8 +101,10 @@ final class VideoOutput {
             return false
         }
         format = made
-        if usesDecoder { decoder.setFormat(made) }
-        ScreenLog.log("video", "format ok parameterSets=\(sets.count) controlTimebase=\(layer.controlTimebase == nil ? "none" : "set")")
+        facts = HEVCStreamFacts.find(in: sets)
+        if usesDecoder { decoder.setFormat(made, facts: facts) }
+        let factText = facts.map { "profile=\($0.profile) chroma=\($0.chromaText) bitDepth=\($0.bitDepth)" } ?? "unreadable SPS"
+        ScreenLog.log("video", "format ok parameterSets=\(sets.count) \(factText) controlTimebase=\(layer.controlTimebase == nil ? "none" : "set")")
         return true
     }
 
@@ -193,6 +203,7 @@ final class VideoOutput {
         layer.flushAndRemoveImage()
         decoder.setFormat(nil)
         format = nil
+        facts = nil
         gate.reset()
         lastArrival = nil
         lastPts = nil

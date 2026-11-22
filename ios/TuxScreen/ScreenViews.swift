@@ -212,6 +212,14 @@ struct BitratePicker: View {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
+            Toggle(isOn: Binding(get: { model.chroma422 }, set: { model.setChroma422($0) })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sharper colour").font(.system(size: 16, weight: .semibold)).foregroundStyle(Desk.text)
+                    Text("Uses 4:2:2 colour. Goes back to standard colour if this iPad cannot decode it.")
+                        .font(.system(size: 13)).foregroundStyle(Desk.dim)
+                }
+            }
+            .tint(Desk.accent)
         }
     }
 }

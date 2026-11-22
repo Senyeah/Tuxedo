@@ -27,6 +27,12 @@ final class VideoDecoder {
         get { locked { failureCallback } }
         set { locked { failureCallback = newValue } }
     }
+    /// The stream is 4:2:2 and this iPad failed to decode it: the status of the failure. Once for each format. Runs on the decode queue.
+    var onChromaFailure: ((Int32) -> Void)? {
+        get { locked { chromaFailureCallback } }
+        set { locked { chromaFailureCallback = newValue } }
+    }
+    private var chromaFailureCallback: ((Int32) -> Void)?
     private var handledCallback: ((UInt64) -> Void)?
     private var failureCallback: ((String) -> Void)?
 
@@ -41,6 +47,9 @@ final class VideoDecoder {
     private var session: VTDecompressionSession?
     private var outFormat: CMVideoFormatDescription?
     private var awaitingKey = true
+    private var is422 = false
+    private var chromaReported = false
+    private var factsText = "unknown"
 
     init(layer: AVSampleBufferDisplayLayer) { self.layer = layer }
 
@@ -63,12 +72,15 @@ final class VideoDecoder {
     }
 
     /// A new format (or none). The queued frames of the old one are dropped, and the session is made again.
-    func setFormat(_ f: CMVideoFormatDescription?) {
+    func setFormat(_ f: CMVideoFormatDescription?, facts: HEVCStreamFacts? = nil) {
         locked { epoch += 1; pending = 0 }
         queue.async { [self] in
             invalidate()
             format = f
             awaitingKey = true
+            is422 = facts?.is422 ?? false
+            chromaReported = false
+            factsText = facts.map { "profile=\($0.profile) chroma=\($0.chromaText) bitDepth=\($0.bitDepth)" } ?? "unknown"
         }
     }
 
@@ -106,6 +118,16 @@ final class VideoDecoder {
         onFailure?(why)
     }
 
+    /// A failure of a 4:2:2 stream goes to the owner's fallback, once. Any other failure is an ordinary one.
+    private func failStream(_ why: String, status: OSStatus) {
+        guard is422 else { fail(why); return }
+        locked { stats.errors += 1 }
+        ScreenLog.log("decode", "FAILED (4:2:2 stream) \(why)")
+        guard !chromaReported else { return }
+        chromaReported = true
+        onChromaFailure?(status)
+    }
+
     private func invalidate() {
         if let s = session {
             VTDecompressionSessionInvalidate(s)
@@ -122,7 +144,7 @@ final class VideoDecoder {
                                                   decoderSpecification: spec as CFDictionary, imageBufferAttributes: attrs as CFDictionary,
                                                   outputCallback: nil, decompressionSessionOut: &made)
         guard status == noErr, let made else {
-            fail("session create status=\(status)")
+            failStream("session create status=\(status)", status: status)
             return false
         }
         // Real time: the decoder favours delay over throughput. 1x playback is not set, it lets the decoder run slower to save power.
@@ -132,7 +154,8 @@ final class VideoDecoder {
         let hardware = raw.map { CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque($0).takeRetainedValue()) }
         session = made
         locked { stats.sessionsMade += 1 }
-        ScreenLog.log("decode", "session made hardware=\(hardware.map(String.init) ?? "unknown") sessions=\(locked { stats.sessionsMade })")
+        ScreenLog.log("decode", "session made hardware=\(hardware.map(String.init) ?? "unknown") \(factsText) sessions=\(locked { stats.sessionsMade })")
+        if is422, hardware == false { ScreenLog.log("decode", "4:2:2 is decoded in software on this iPad") }
         return true
     }
 
@@ -157,6 +180,15 @@ final class VideoDecoder {
         guard format != nil, !data.isEmpty else { handled(pts); return }
         if layer.status == .failed || layer.requiresFlushToResumeDecoding {
             ScreenLog.log("decode", "layer flush: status=\(layer.status.rawValue) requiresFlush=\(layer.requiresFlushToResumeDecoding) error=\(layer.error.map { "\($0)" } ?? "none")")
+            if is422, layer.status == .failed {
+                let code = Int32(truncatingIfNeeded: (layer.error as NSError?)?.code ?? -1)
+                layer.flush()
+                locked { stats.layerFlushes += 1 }
+                awaitingKey = true
+                failStream("layer failed: \(layer.error.map { "\($0)" } ?? "unknown")", status: code)
+                handled(pts)
+                return
+            }
             layer.flush()
             locked { stats.layerFlushes += 1 }
         }
@@ -185,7 +217,8 @@ final class VideoDecoder {
             // -12903 is an invalid session (background and back). Any error: new session, wait for a key frame.
             invalidate()
             awaitingKey = true
-            fail("decode status=\(status) output=\(outStatus) image=\(image == nil ? "none" : "ok") key=\(key)")
+            failStream("decode status=\(status) output=\(outStatus) image=\(image == nil ? "none" : "ok") key=\(key)",
+                       status: status != noErr ? status : (outStatus != noErr ? outStatus : -1))
             handled(pts)
             return
         }

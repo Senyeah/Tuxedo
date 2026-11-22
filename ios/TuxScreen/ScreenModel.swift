@@ -21,6 +21,8 @@ final class ScreenModel: ObservableObject {
     @Published private(set) var showsDisconnect = false
     /// The owner's picture quality in Mbit/s. The phone gets it after each hello and at each change.
     @Published private(set) var bitrateMbit = BitrateChoice.load()
+    /// "Sharper colour": the owner wants 4:2:2. The phone gets it after each hello and at each change. The decoder turns it off if this iPad cannot decode it.
+    @Published private(set) var chroma422 = ChromaChoice.load()
     /// The scene's window covers the whole screen. False when the owner shrank it.
     @Published private(set) var windowFillsScreen = true
     /// The system locked the orientation (only done for a centred, screen-sized scene). Needs `screen.lockOrientation`.
@@ -84,6 +86,7 @@ final class ScreenModel: ObservableObject {
         screen = .waiting
         input = InputHub { [weak self] m in self?.send(m) }
         ScreenLog.log("config", "bitrate target \(bitrateMbit) Mbit/s (stored \(UserDefaults.standard.object(forKey: BitrateChoice.defaultsKey) == nil ? "none, default" : "yes")) edgeInset=\(edgeInset)pt transport=\(transport.override.rawValue) decode=\(video.usesDecoder ? "VTDecompressionSession" : "direct")")
+        video.onChromaFailure = { [weak self] status in self?.chromaUndecodable(status: status) }
         video.onNeedKeyframe = { [weak self] why in
             ScreenLog.log("keyframe", "needKeyframe sent: \(why)")
             self?.send(.needKeyframe)
@@ -363,6 +366,7 @@ final class ScreenModel: ObservableObject {
         case let .videoFormat(width, height, sets):
             ScreenLog.log("video", "videoFormat received \(width)x\(height) parameterSets=\(sets.count)")
             guard video.setFormat(parameterSets: sets) else { return }
+            ScreenLog.log("video", "chroma wish=\(chroma422 ? "4:2:2" : "4:2:0") stream=\(video.facts.map { "\($0.chromaText) \($0.bitDepth) bit" } ?? "unknown")")
             videoSize = CGSize(width: Int(width), height: Int(height))
             if screen != .picture {
                 screen = .picture
@@ -546,6 +550,33 @@ final class ScreenModel: ObservableObject {
         ScreenLog.log("connect", "hello sent \(px.width)x\(px.height) scale=\(scale) window=\(Self.text(CGPoint(x: points.width, y: points.height))) picture=\(Self.text(area)) inset=\(edgeInset)pt")
         connection.send(.hello(version: LinkMessage.protocolVersion, width: px.width, height: px.height, scale: Float(scale), hevc: true))
         sendBitrate("after hello")
+        sendChroma("after hello")
+    }
+
+    private func sendChroma(_ why: String) {
+        guard let connection else { return }
+        ScreenLog.log("config", "chroma wish \(chroma422 ? "4:2:2" : "4:2:0") sent to the phone (\(why))")
+        connection.send(.videoChroma(mode: ChromaChoice.mode(chroma422)))
+    }
+
+    /// The owner turns "Sharper colour" on or off. It is kept, and sent at once when linked.
+    func setChroma422(_ on: Bool) {
+        guard on != chroma422 else { return }
+        ChromaChoice.save(on)
+        chroma422 = on
+        ScreenLog.log("config", "sharper colour \(on ? "on" : "off") (changed by the owner, screen=\(screen))")
+        sendChroma("changed")
+        if showsDisconnect { revealDisconnect() }
+    }
+
+    /// The decoder cannot do a 4:2:2 stream: back to standard colour, and a key frame of the new stream.
+    private func chromaUndecodable(status: Int32) {
+        ScreenLog.log("video", "4:2:2 not decodable here (status \(status)): back to 4:2:0")
+        ChromaChoice.save(false)
+        chroma422 = false
+        sendChroma("decoder fallback")
+        ScreenLog.log("keyframe", "needKeyframe sent: 4:2:2 not decodable")
+        send(.needKeyframe)
     }
 
     private func sendBitrate(_ why: String) {

@@ -90,6 +90,75 @@ enum BitrateChoice {
     static func bps(_ mbit: Int) -> UInt32 { UInt32(clamp(mbit)) * 1_000_000 }
 }
 
+/// The owner's "Sharper colour" pick: 4:2:2 colour, off until the owner turns it on.
+enum ChromaChoice {
+    static let defaultsKey = "screen.chroma422"
+
+    static func load(_ d: UserDefaults = .standard) -> Bool { d.bool(forKey: defaultsKey) }
+    static func save(_ on: Bool, _ d: UserDefaults = .standard) { d.set(on, forKey: defaultsKey) }
+    /// The mode byte of `videoChroma`.
+    static func mode(_ on: Bool) -> UInt8 { on ? 1 : 0 }
+}
+
+/// Profile, chroma format and bit depth, read from an HEVC SPS. The decoder needs them to tell a 4:2:2 stream.
+struct HEVCStreamFacts: Equatable {
+    var profile: Int
+    /// chroma_format_idc: 0 mono, 1 is 4:2:0, 2 is 4:2:2, 3 is 4:4:4.
+    var chromaFormat: Int
+    var bitDepth: Int
+
+    var is422: Bool { chromaFormat == 2 }
+    var chromaText: String { ["4:0:0", "4:2:0", "4:2:2", "4:4:4"][min(max(chromaFormat, 0), 3)] }
+
+    /// The first SPS (NAL type 33) of the parameter sets, if it parses.
+    static func find(in sets: [Data]) -> HEVCStreamFacts? {
+        for s in sets where s.count > 2 && (s[s.startIndex] >> 1) & 0x3f == 33 {
+            if let f = parse(sps: s) { return f }
+        }
+        return nil
+    }
+
+    /// `sps`: the NAL unit with its 2-byte header.
+    static func parse(sps: Data) -> HEVCStreamFacts? {
+        var rbsp: [UInt8] = []
+        let b = Array(sps)
+        guard b.count >= 16 else { return nil }
+        for i in 2..<min(b.count, 258) {
+            if i >= 4, b[i] == 3, b[i - 1] == 0, b[i - 2] == 0 { continue } // emulation prevention
+            rbsp.append(b[i])
+        }
+        var at = 0
+        func bit() -> Int {
+            defer { at += 1 }
+            return at >> 3 < rbsp.count ? Int(rbsp[at >> 3] >> (7 - UInt8(at & 7))) & 1 : 0
+        }
+        func bits(_ n: Int) -> Int { var v = 0; for _ in 0..<n { v = v << 1 | bit() }; return v }
+        func ue() -> Int {
+            var z = 0
+            while z < 32, bit() == 0, at < rbsp.count * 8 { z += 1 }
+            return z == 0 ? 0 : (1 << z) - 1 + bits(z)
+        }
+        _ = bits(4)
+        let sub = bits(3)
+        _ = bits(1)
+        _ = bits(3)
+        let profile = bits(5)
+        at += 32 + 4 + 43 + 1 + 8 // compatibility flags, constraint flags, level
+        var profilePresent = 0, levelPresent = 0
+        for i in 0..<sub { profilePresent |= bit() << i; levelPresent |= bit() << i }
+        if sub > 0 { at += (8 - sub) * 2 }
+        for i in 0..<sub { at += (profilePresent >> i & 1) * 88 + (levelPresent >> i & 1) * 8 }
+        _ = ue()
+        let chroma = ue()
+        if chroma == 3 { _ = bit() }
+        _ = ue(); _ = ue()
+        if bit() == 1 { _ = ue(); _ = ue(); _ = ue(); _ = ue() }
+        let depth = ue() + 8
+        guard at <= rbsp.count * 8, chroma <= 3, depth <= 16 else { return nil }
+        return HEVCStreamFacts(profile: profile, chromaFormat: chroma, bitDepth: depth)
+    }
+}
+
 /// An optional margin around the picture. Off by default: it did not fix corner touches.
 enum PictureInset {
     static let defaultsKey = "screen.edgeInset"
