@@ -184,6 +184,26 @@ void tux_vm_set_cursor_sink(HvVgpuCursorSink sink, void *opaque);
 uint64_t tux_vm_gpu_frames(void);
 /// The guest sound as s16 PCM to a sink, 10 ms at a time on its own thread; the speaker is silent (audio_mac.h). NULL: back to the speaker. Any time.
 void tux_vm_set_audio_sink(HvAudioSink sink, void *opaque);
+/* The guest's sound devices (virtio_snd.h): 0 iPhone, 1 iPad, 2 iPhone display, 3 iPad display. The first is always there;
+   the others show in the guest when plugged (its tux-sound helper finds them). Plug state, routes, sinks and the wished
+   default are kept for the next machine. Any time. */
+void tux_vm_sound_set_present(int dev, int on);
+/* Where a device's sound goes without a sink: 0 the phone's output, 1 nowhere (it runs silent at its rate). */
+void tux_vm_audio_set_route(int dev, int route);
+void tux_vm_audio_set_dev_sink(int dev, HvAudioSink sink, void *opaque);
+/* Sinks of devices in one non-zero group share a destination: only the one that started last gets PCM. */
+void tux_vm_audio_set_group(int dev, int group);
+/* Ask the guest to make this device its default sink; -1 withdraws the wish. */
+void tux_vm_sound_want_default(int dev);
+/* What the guest's helper reported: bit n of guest_has is set when the guest has a sink for device n; guest_default is the
+   device that is its default sink or -1; helper is 1 once a helper has reported in this machine; plugged is the host's plug state. */
+void tux_vm_sound_view(uint8_t *plugged, uint8_t *guest_has, int *guest_default, int *helper);
+/* Called (on any thread) after the helper's report changed what is known. */
+void tux_vm_sound_set_hook(void (*hook)(void *user), void *user);
+/* Called when the device that sounds on the phone's output changes (dev -1: none). Any thread; must only note it. */
+void tux_vm_audio_set_local_hook(void (*hook)(int dev));
+/* Called with a line about each routing decision. Any thread. */
+void tux_vm_audio_set_log(void (*log)(const char *line));
 /* The largest single mapping the address space takes right now, in MB (the
    increased virtual addressing entitlement raises it). */
 uint64_t tux_largest_reservation_gb(void); /* measuring: the biggest PROT_NONE reservation, in GB */

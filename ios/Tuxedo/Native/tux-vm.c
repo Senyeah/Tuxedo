@@ -21,6 +21,7 @@
 #include "fs_server.h"
 #include "vcodec.h"
 #include "audio_mac.h"
+#include "sound.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -600,6 +601,21 @@ void tux_vm_set_cursor_sink(HvVgpuCursorSink sink, void *opaque) {
     hv_vm_set_cursor_sink(sink, opaque); /* as the display sink */
 }
 void tux_vm_set_audio_sink(HvAudioSink sink, void *opaque) { hv_audio_set_sink(sink, opaque); }
+void tux_vm_sound_set_present(int dev, int on) { hv_vm_sound_set_present(dev, on); }
+void tux_vm_audio_set_route(int dev, int route) { hv_audio_set_route(dev, route == 0 ? HV_AUDIO_LOCAL : HV_AUDIO_SILENT); }
+void tux_vm_audio_set_dev_sink(int dev, HvAudioSink sink, void *opaque) { hv_audio_set_dev_sink(dev, sink, opaque); }
+void tux_vm_audio_set_group(int dev, int group) { hv_audio_set_group(dev, group); }
+void tux_vm_sound_want_default(int dev) { hv_sound_want_default(dev); }
+void tux_vm_sound_view(uint8_t *plugged, uint8_t *guest_has, int *guest_default, int *helper) {
+    HvSoundView v;
+    hv_sound_get(&v);
+    uint8_t p = 0, g = 0;
+    for (int i = 0; i < HV_SND_DEVICES; i++) p |= (uint8_t)(v.present[i] << i), g |= (uint8_t)(v.guest_has[i] << i);
+    *plugged = p, *guest_has = g, *guest_default = v.guest_default, *helper = v.helper;
+}
+void tux_vm_sound_set_hook(void (*hook)(void *user), void *user) { hv_sound_set_hook(hook, user); }
+void tux_vm_audio_set_local_hook(void (*hook)(int dev)) { hv_audio_local_changed = hook; }
+void tux_vm_audio_set_log(void (*log)(const char *line)) { hv_audio_log = log; }
 uint64_t tux_vm_gpu_frames(void) {
     if (!lock_running()) return 0;
     uint64_t result = hv_vm_gpu_frames();
