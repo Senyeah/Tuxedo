@@ -6,6 +6,7 @@ import SwiftUI
 /// The simulator has no helper, pairing or LocalDevVPN, so each state is the real `ReadinessMachine` driven by the events
 /// the engine would send; only those events are made up.
 ///   TUX_SETUP=NAME   opens the page in the state NAME (below). Not set: the page shows the real device state.
+///   TUX_SETUP_REFUSE=1  Start finds Linux not set up (use with TUX_UI_DRIVE="start NAME"): the refused-Start path
 ///   TUX_SETUP_DELAY=SECONDS  waits that long before opening (default 1.5), so Settings can be up first
 ///   TUX_SETUP_LIVE=1  opens the page on the real device state
 ///   TUX_SETUP_ROUTE=other|file|stik|troll|jail   push that page on top
@@ -32,6 +33,13 @@ enum SetUpLinuxDebug {
 
     /// Opens the page; called from `ScreensDebug.start`.
     static func start() {
+        // The simulator has its own JIT region, so Start never refuses there: this makes the probe say "not set up".
+        if env["TUX_SETUP_REFUSE"] != nil {
+            Task { @MainActor in
+                MachinesController.shared.probe.isLive = { false }
+                MachinesController.shared.probe.needsSetup = { true }
+            }
+        }
         guard name != nil || env["TUX_SETUP_ROUTE"] != nil || env["TUX_SETUP_LIVE"] != nil else { return }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64((Double(env["TUX_SETUP_DELAY"] ?? "") ?? 1.5) * 1e9))
