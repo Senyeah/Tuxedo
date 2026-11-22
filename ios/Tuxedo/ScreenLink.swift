@@ -247,10 +247,21 @@ final class ScreenLink: ObservableObject {
     }
 
     /// Makes the phone's audio session send sound to the system's choice, or to the built-in speaker. Returns an error text.
+    /// iOS accepts `overrideOutputAudioPort` only in the playAndRecord category, so the speaker moves the app there and the
+    /// system's choice moves it back to playback (the category TuxApp sets).
     nonisolated static func applyPhoneOutput(_ output: PhoneOutput) -> String? {
         #if canImport(UIKit)
+        let session = AVAudioSession.sharedInstance()
         do {
-            try AVAudioSession.sharedInstance().overrideOutputAudioPort(output == .builtInSpeaker ? .speaker : .none)
+            if output == .builtInSpeaker {
+                if session.category != .playAndRecord {
+                    try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker])
+                }
+                try session.overrideOutputAudioPort(.speaker)
+            } else if session.category == .playAndRecord {
+                try session.overrideOutputAudioPort(.none)
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
             return nil
         } catch {
             return "\(error)"
