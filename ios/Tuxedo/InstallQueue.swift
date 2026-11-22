@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// What the network allows for a download.
 enum InstallNetwork: Equatable {
     case ok, needsWiFi, offline
 
-    /// Low Data Mode and expensive paths count as "no Wi-Fi" only when the person chose Wi-Fi only.
+    /// Expensive or constrained paths count as no Wi-Fi only with Wi-Fi only on.
     static func from(satisfied: Bool, expensive: Bool, constrained: Bool, wifiOnly: Bool) -> InstallNetwork {
         guard satisfied else { return .offline }
         return wifiOnly && (expensive || constrained) ? .needsWiFi : .ok
@@ -16,9 +15,7 @@ enum InstallError: Error, Equatable {
     case unknownMachine(UUID)
     case alreadyQueued(UUID)
     case wrongOrder(String)
-    /// Finishing and the end states have no cancel.
     case notOffered
-    /// A retry that fetches the file again, while another machine still uses it.
     case fileInUse
 }
 
@@ -31,15 +28,14 @@ enum InstallEvent {
     case forget(UUID)
     case network(InstallNetwork)
     case appActive(Bool)
-    /// The storage check before a start or a resume found too little room.
     case storageShort(UUID, shortBy: Int64)
-    /// A failure of one machine (its disk, its space, its app version).
     case fail(UUID, InstallFailure)
     case transferProgress(image: String, received: Int64)
     case transferChecking(image: String, done: Int64, total: Int64)
     case transferReady(image: String)
     case transferFailed(image: String, InstallFailure)
     case transferStopped(image: String)
+    case transferNeedsApp(image: String)
     case prepareProgress(UUID, PreparePart, done: Int64, total: Int64)
     case prepareDone(UUID)
     case prepareStopped(UUID)
@@ -47,15 +43,13 @@ enum InstallEvent {
     case cleanedUp(UUID)
 }
 
-/// What the outside has to do. The queue never touches files or the network itself.
+/// What the outside has to do; the queue touches no files.
 enum InstallCommand: Equatable {
     case startTransfer(image: String)
-    /// The system still runs the transfer from before a relaunch: take it over.
+    /// Takes over a transfer the system kept through a relaunch.
     case reattachTransfer(image: String)
-    /// Keeps the bytes already fetched.
     case stopTransfer(image: String)
     case deleteDownload(image: String)
-    /// Removes a half-made machine folder; the record stays.
     case removeFolder(UUID)
     case startPrepare(UUID)
     case abortPrepare(UUID)
@@ -66,21 +60,16 @@ enum InstallCommand: Equatable {
         var removeFolder = true
         var removeKeychain = true
         var removeRecord = true
-        /// The image whose files go.
         var deleteDownload: String?
     }
 }
 
 struct InstallCancelInfo: Equatable {
-    /// False in Finishing and in the end states.
     var offered: Bool
-    /// The alert adds "and its half-made disk".
     var halfMadeDisk: Bool
-    /// False while another machine needs the file.
     var canDeleteFile: Bool
 }
 
-/// The row states of SHARED 3.1 that an install can be in.
 enum InstallRow: Equatable {
     case waitingWiFi, waitingInternet
     case waitingStorage(shortBy: Int64)
@@ -99,28 +88,43 @@ enum InstallRow: Equatable {
 enum InstallSpace {
     static let margin: Int64 = 1 << 30
 
-    /// One install's peak: what is left to download, the decoded file and the disk (both exist for a while), and the margin.
+    /// Download left, the decoded file and the disk (both exist together), and the margin.
     static func peak(unpacked: Int64, downloadLeft: Int64) -> Int64 {
         max(downloadLeft, 0) + 2 * unpacked + margin
     }
 
-    /// The whole queue: downloads left once for each image, a disk for each machine, one decoded file at a time, one margin.
+    /// Bytes still to write for the queue; what is on disk is already gone from the free figure.
+    static func queueNeeded(downloadsLeft: [Int64], diskRemaining: [Int64], decodedRemaining: Int64) -> Int64 {
+        let total = downloadsLeft.reduce(0) { $0 + max($1, 0) } + diskRemaining.reduce(0) { $0 + max($1, 0) } + max(decodedRemaining, 0)
+        return total == 0 ? 0 : total + margin
+    }
+
     static func queueNeeded(downloadsLeft: [Int64], unpackedForEachMachine: [Int64]) -> Int64 {
-        guard let biggest = unpackedForEachMachine.max() else { return downloadsLeft.reduce(0) { $0 + max($1, 0) } }
-        return downloadsLeft.reduce(0) { $0 + max($1, 0) } + unpackedForEachMachine.reduce(0, +) + biggest + margin
+        queueNeeded(downloadsLeft: downloadsLeft, diskRemaining: unpackedForEachMachine, decodedRemaining: unpackedForEachMachine.max() ?? 0)
+    }
+
+    enum Verdict: Equatable {
+        case fits
+        case short(by: Int64)
+        /// No figure: the install goes on; a write that fails for space ends it as lowStorage.
+        case unknown
+    }
+
+    static func verdict(needed: Int64, free: Int64) -> Verdict {
+        if free <= 0 { return .unknown }
+        return free < needed ? .short(by: needed - free) : .fits
     }
 
     static func shortBy(needed: Int64, free: Int64) -> Int64? {
-        free > 0 && free < needed ? needed - free : nil
+        if case .short(let n) = verdict(needed: needed, free: free) { return n }
+        return nil
     }
 }
 
-/// The install queue and the state of each machine's install: pure. Events go in, commands come out.
-/// `apply` changes nothing when it throws.
+/// The install queue: pure; events in, commands out; `apply` changes nothing when it throws.
 struct InstallQueue {
-    enum JobPhase: Equatable { case idle, downloading, checking, stopping, ready }
+    enum JobPhase: Equatable { case idle, downloading, checking, needsApp, stopping, ready }
 
-    /// One transfer for each image, shared by every machine that needs the image.
     struct Job: Equatable {
         var image: InstallImage
         var phase: JobPhase
@@ -134,12 +138,11 @@ struct InstallQueue {
     struct Entry: Equatable {
         var id: UUID
         var order: Int
-        /// Fetch the image and stop: no machine.
         var downloadOnly: Bool
         var state: InstallState
         var prepareDone: Int64 = 0
         var prepareTotal: Int64 = 0
-        /// A cancel waits for this to stop before it cleans up.
+        /// A cancel waits for this stop before it cleans up.
         var pending: Pending?
         var cleanupSent = false
     }
@@ -151,7 +154,6 @@ struct InstallQueue {
     private(set) var network = InstallNetwork.ok
     private(set) var appActive = true
     private(set) var preparer: UUID?
-    /// Downloads at the same time across images (SHARED 3.5c: one).
     var maxDownloads = 1
     private var nextOrder = 0
 
@@ -159,27 +161,24 @@ struct InstallQueue {
 
     // MARK: Reading
 
-    /// Entries in the order they were queued.
     var ordered: [Entry] { entries.values.sorted { $0.order < $1.order } }
 
     var states: [UUID: InstallState] { entries.mapValues(\.state) }
 
-    /// An install that still moves or can be moved: not done, not cancelled, not failed.
     func isActive(_ id: UUID) -> Bool {
         guard let p = entries[id]?.state.phase else { return false }
         return ![.done, .cancelled, .failed].contains(p)
     }
 
-    /// Some install that can still go on needs this image's files.
     func isImageNeeded(_ image: String) -> Bool {
-        entries.values.contains { $0.state.image.id == image && needsFile($0) }
+        entries.values.contains { $0.state.image.key == image && needsFile($0) }
     }
 
     func phase(_ id: UUID) -> InstallPhase? { entries[id]?.state.phase }
 
     func wait(_ id: UUID) -> InstallWait? { entries[id]?.state.wait }
 
-    func job(for id: UUID) -> Job? { entries[id].flatMap { jobs[$0.state.image.id] } }
+    func job(for id: UUID) -> Job? { entries[id].flatMap { jobs[$0.state.image.key] } }
 
     func cancelInfo(_ id: UUID) -> InstallCancelInfo? {
         guard let e = entries[id] else { return nil }
@@ -189,28 +188,26 @@ struct InstallQueue {
                                  canDeleteFile: !othersNeedFile(of: e))
     }
 
-    /// Checking, preparing and finishing run only in the front app.
     func needsApp(_ id: UUID) -> Bool {
         guard let p = entries[id]?.state.phase else { return false }
         return !appActive && [.checking, .preparing, .finishing].contains(p)
     }
 
-    /// Bytes of the download that are in, for the "On hold" line.
     func received(_ id: UUID) -> Int64 { job(for: id)?.received ?? (entries[id]?.state.image.downloadBytes ?? 0) }
 
-    /// The whole install, 0 to 1, with the weights of the design: download 60, check 5, disk 30, finish 5.
+    /// 0 to 1, weights download 60, check 5, disk 30, finish 5.
     func fraction(_ id: UUID) -> Double {
         guard let e = entries[id] else { return 0 }
         let w = Self.weights
         let phase = e.state.phase
         if phase == .done { return 1 }
-        let job = jobs[e.state.image.id]
+        let job = jobs[e.state.image.key]
         let reachedDisk = [.preparing, .finishing].contains(phase) || job == nil || job?.phase == .ready
         var f: Double
         if reachedDisk {
             f = w.download + w.check
         } else if let job {
-            let dl = job.phase == .checking ? 1 : Self.clamp(job.received, job.image.downloadBytes)
+            let dl = [.checking, .needsApp].contains(job.phase) ? 1 : Self.clamp(job.received, job.image.downloadBytes)
             f = w.download * dl + (job.phase == .checking ? w.check * Self.clamp(job.checkDone, job.checkTotal) : 0)
         } else {
             f = 0
@@ -223,11 +220,10 @@ struct InstallQueue {
         return min(f, 1)
     }
 
-    /// The fraction inside the stage the row shows: the download's, or the disk's.
     func stageFraction(_ id: UUID) -> Double {
         guard let e = entries[id] else { return 0 }
         if e.state.phase == .preparing { return Self.prepareFraction(e) }
-        guard let job = jobs[e.state.image.id] else { return 1 }
+        guard let job = jobs[e.state.image.key] else { return 1 }
         return job.phase == .checking ? Self.clamp(job.checkDone, job.checkTotal) : Self.clamp(job.received, job.image.downloadBytes)
     }
 
@@ -247,6 +243,7 @@ struct InstallQueue {
             case .storage(let n): return .waitingStorage(shortBy: n)
             case .otherMachine(let other): return .waitingOther(other)
             case .diskPreparation: return .waitingDisk
+            case .openApp: return .openApp
             }
         case .preparing: return .preparing(percent: percent(Self.prepareFraction(e)))
         case .finishing: return .finishing
@@ -256,25 +253,38 @@ struct InstallQueue {
         }
     }
 
-    /// Bytes the queue still needs on top of what is free now.
     var spaceStillNeeded: Int64 { space(adding: nil) }
 
-    /// The same with one more install: an image that is already in the queue counts its download once.
-    func spaceIfAdding(_ image: InstallImage, received: Int64) -> Int64 { space(adding: (image, received)) }
+    /// With one more install; a shared image counts its download once.
+    func spaceIfAdding(_ image: InstallImage, received: Int64, downloadOnly: Bool = false) -> Int64 {
+        space(adding: (image, received, downloadOnly))
+    }
 
-    private func space(adding extra: (image: InstallImage, received: Int64)?) -> Int64 {
-        let live = ordered.filter { isActive($0.id) && !$0.downloadOnly && $0.state.phase != .finishing }
+    private func space(adding extra: (image: InstallImage, received: Int64, downloadOnly: Bool)?) -> Int64 {
         var left: [String: Int64] = [:]
-        for e in live {
+        var disks: [Int64] = []
+        var decoded: Int64 = 0
+        for e in ordered where isActive(e.id) && e.state.phase != .finishing {
             let image = e.state.image
-            left[image.id] = max(image.downloadBytes - (jobs[image.id]?.received ?? 0), 0)
+            left[image.key] = max(image.downloadBytes - (jobs[image.key]?.received ?? image.downloadBytes), 0)
+            if e.downloadOnly { continue }
+            let u = image.unpackedBytes
+            if e.state.phase == .preparing {
+                let rest = Int64(Double(u) * (1 - Self.clamp(e.prepareDone, e.prepareTotal)))
+                if e.state.part == .unpack { disks.append(rest) } else { disks.append(u); decoded = max(decoded, rest) }
+            } else {
+                disks.append(u)
+                decoded = max(decoded, u)
+            }
         }
-        var unpacked = live.map { $0.state.image.unpackedBytes }
         if let extra {
-            if left[extra.image.id] == nil { left[extra.image.id] = max(extra.image.downloadBytes - extra.received, 0) }
-            unpacked.append(extra.image.unpackedBytes)
+            if left[extra.image.key] == nil { left[extra.image.key] = max(extra.image.downloadBytes - extra.received, 0) }
+            if !extra.downloadOnly {
+                disks.append(extra.image.unpackedBytes)
+                decoded = max(decoded, extra.image.unpackedBytes)
+            }
         }
-        return InstallSpace.queueNeeded(downloadsLeft: Array(left.values), unpackedForEachMachine: unpacked)
+        return InstallSpace.queueNeeded(downloadsLeft: Array(left.values), diskRemaining: disks, decodedRemaining: decoded)
     }
 
     private static func clamp(_ done: Int64, _ total: Int64) -> Double {
@@ -299,13 +309,9 @@ struct InstallQueue {
         return cmds
     }
 
-    /// What the files and the system say after a relaunch.
     struct RestoreFacts {
-        /// Images whose files are all there and checked.
         var filesPresent: Set<String> = []
-        /// Bytes of each image already in part files.
         var received: [String: Int64] = [:]
-        /// Images the system still transfers for the app.
         var liveTransfers: Set<String> = []
         enum Folder { case none, partial, complete }
         var folder: [UUID: Folder] = [:]
@@ -313,9 +319,8 @@ struct InstallQueue {
         init() {}
     }
 
-    /// Rebuilds the queue from the saved states, oldest first. Each stage starts again from its start; the transfer
-    /// the system kept is taken over. A half-made machine folder is removed first.
-    static func restore(_ saved: [(id: UUID, state: InstallState)], facts: RestoreFacts, network: InstallNetwork = .ok,
+    /// Rebuilds from saved states; each stage starts again, a half-made folder goes first.
+    static func restore(_ saved: [(id: UUID, state: InstallState)], downloadOnly: Set<UUID> = [], facts: RestoreFacts, network: InstallNetwork = .ok,
                         appActive: Bool = true) -> (queue: InstallQueue, commands: [InstallCommand]) {
         var q = InstallQueue()
         q.network = network
@@ -341,17 +346,17 @@ struct InstallQueue {
                 if case .storage = saved.wait {} else { state.phase = .queued; state.wait = nil }
             case .paused, .failed, .cancelled, .done: break
             }
-            q.entries[id] = Entry(id: id, order: q.nextOrder, downloadOnly: false, state: state)
+            q.entries[id] = Entry(id: id, order: q.nextOrder, downloadOnly: downloadOnly.contains(id), state: state)
             q.nextOrder += 1
             let image = state.image
-            if q.jobs[image.id] == nil {
-                let present = facts.filesPresent.contains(image.id)
-                q.jobs[image.id] = Job(image: image, phase: present ? .ready : .idle,
-                                       received: present ? image.downloadBytes : min(facts.received[image.id] ?? 0, image.downloadBytes))
+            if q.jobs[image.key] == nil {
+                let present = facts.filesPresent.contains(image.key)
+                q.jobs[image.key] = Job(image: image, phase: present ? .ready : .idle,
+                                       received: present ? image.downloadBytes : min(facts.received[image.key] ?? 0, image.downloadBytes))
             }
         }
         for image in q.jobs.keys.sorted() where facts.liveTransfers.contains(image) && q.jobs[image]!.phase == .idle {
-            let wanted = q.entries.values.contains { $0.state.image.id == image && q.wantsJob($0) }
+            let wanted = q.entries.values.contains { $0.state.image.key == image && q.wantsJob($0) }
             if wanted && network == .ok {
                 q.jobs[image]!.phase = .downloading
                 cmds.append(.reattachTransfer(image: image))
@@ -379,13 +384,13 @@ struct InstallQueue {
             guard entries[id] == nil else { throw InstallError.alreadyQueued(id) }
             entries[id] = Entry(id: id, order: nextOrder, downloadOnly: downloadOnly, state: InstallState(image: image, keepDownload: keep))
             nextOrder += 1
-            if jobs[image.id] == nil {
-                jobs[image.id] = Job(image: image, phase: present ? .ready : .idle, received: present ? image.downloadBytes : received)
+            if jobs[image.key] == nil {
+                jobs[image.key] = Job(image: image, phase: present ? .ready : .idle, received: present ? image.downloadBytes : received)
             }
 
         case .pause(let id):
             var e = try entry(id)
-            guard e.state.phase == .downloading, jobs[e.state.image.id]?.phase != .checking else { throw wrong("pause", e) }
+            guard e.state.phase == .downloading, jobs[e.state.image.key]?.phase != .checking else { throw wrong("pause", e) }
             e.state.phase = .paused
             e.state.wait = nil
             entries[id] = e
@@ -401,9 +406,9 @@ struct InstallQueue {
         case .retry(let id):
             var e = try entry(id)
             guard e.state.phase == .failed, let failure = e.state.failure, failure.retryable else { throw wrong("retry", e) }
-            let image = e.state.image.id
+            let image = e.state.image.key
             if failure.redownloads {
-                let busy = entries.values.contains { $0.id != id && $0.state.image.id == image && [.preparing, .finishing].contains($0.state.phase) }
+                let busy = entries.values.contains { $0.id != id && $0.state.image.key == image && [.preparing, .finishing].contains($0.state.phase) }
                 if busy { throw InstallError.fileInUse }
                 if var job = jobs[image], ![.downloading, .checking, .stopping].contains(job.phase) {
                     job.phase = .idle
@@ -462,11 +467,20 @@ struct InstallQueue {
                 return
             }
             guard [.queued, .waiting, .downloading, .paused, .checking, .preparing, .finishing].contains(e.state.phase) else { throw wrong("fail", e) }
+            let wasPreparing = e.state.phase == .preparing
             if preparer == id { preparer = nil }
             e.state.phase = .failed
             e.state.failure = failure
             e.state.wait = nil
             entries[id] = e
+            let key = e.state.image.key
+            if failure.redownloads, wasPreparing, var job = jobs[key], job.phase == .ready {
+                job.phase = .idle // the file failed its use: the next install fetches it again
+                job.received = 0
+                job.checkDone = 0
+                jobs[key] = job
+                cmds.append(.deleteDownload(image: key))
+            }
 
         case .transferProgress(let image, let received):
             guard var job = jobs[image] else { throw InstallError.wrongOrder("progress for an image no machine holds") }
@@ -486,7 +500,7 @@ struct InstallQueue {
         case .transferReady(let image):
             guard var job = jobs[image] else { throw InstallError.wrongOrder("transfer ready for an image no machine holds") }
             switch job.phase {
-            case .downloading, .checking, .stopping: // a stop that came too late still leaves good files
+            case .downloading, .checking, .needsApp, .stopping: // a stop that came too late still leaves good files
                 job.phase = .ready
                 job.received = job.image.downloadBytes
                 jobs[image] = job
@@ -497,10 +511,10 @@ struct InstallQueue {
         case .transferFailed(let image, let failure):
             guard var job = jobs[image] else { throw InstallError.wrongOrder("transfer failed for an image no machine holds") }
             switch job.phase {
-            case .downloading, .checking:
+            case .downloading, .checking, .needsApp:
                 job.phase = .idle
                 jobs[image] = job
-                for (id, var e) in entries where e.state.image.id == image && wantsJob(e) {
+                for (id, var e) in entries where e.state.image.key == image && wantsJob(e) {
                     e.state.phase = .failed
                     e.state.failure = failure
                     e.state.wait = nil
@@ -511,11 +525,15 @@ struct InstallQueue {
             }
 
         case .transferStopped(let image):
-            guard var job = jobs[image] else { throw InstallError.wrongOrder("stop of an image no machine holds") }
-            guard job.phase == .stopping else { throw InstallError.wrongOrder("stop while the job is \(job.phase)") }
+            guard var job = jobs[image], job.phase == .stopping else { return } // a late answer
             job.phase = .idle
             jobs[image] = job
             resolveTransferWaits(image, &cmds)
+
+        case .transferNeedsApp(let image):
+            guard var job = jobs[image], job.phase == .downloading || job.phase == .checking else { return }
+            job.phase = .needsApp
+            jobs[image] = job
 
         case .prepareProgress(let id, let part, let done, let total):
             var e = try entry(id)
@@ -555,8 +573,8 @@ struct InstallQueue {
             guard e.state.phase == .finishing else { throw wrong("finish done", e) }
             e.state.phase = .done
             entries[id] = e
-            let image = e.state.image.id
-            if !e.state.keepDownload, !entries.values.contains(where: { $0.id != id && $0.state.image.id == image && needsFile($0) }) {
+            let image = e.state.image.key
+            if !e.state.keepDownload, !entries.values.contains(where: { $0.id != id && $0.state.image.key == image && needsFile($0) }) {
                 cmds.append(.deleteDownload(image: image))
                 jobs[image] = nil
             }
@@ -570,7 +588,6 @@ struct InstallQueue {
 
     // MARK: Rules
 
-    /// Waits for a transfer, or a slot: the states that depend on the job.
     private func wantsJob(_ e: Entry) -> Bool {
         switch e.state.phase {
         case .queued, .downloading, .checking: return true
@@ -581,7 +598,7 @@ struct InstallQueue {
         }
     }
 
-    /// Needs the files of its image, now or after a Resume or a Try Again.
+    /// Needs the image files now or after a Resume or Try Again.
     private func needsFile(_ e: Entry) -> Bool {
         switch e.state.phase {
         case .queued, .downloading, .paused, .waiting, .checking, .preparing: return true
@@ -591,10 +608,10 @@ struct InstallQueue {
     }
 
     private func othersNeedFile(of e: Entry) -> Bool {
-        entries.values.contains { $0.id != e.id && $0.state.image.id == e.state.image.id && needsFile($0) }
+        entries.values.contains { $0.id != e.id && $0.state.image.key == e.state.image.key && needsFile($0) }
     }
 
-    /// A stop (or a finish) of a transfer has landed: the cancels that waited for it can clean up.
+    /// A transfer stopped: the cancels that waited for it clean up.
     private mutating func resolveTransferWaits(_ image: String, _ cmds: inout [InstallCommand]) {
         for (id, var e) in entries where e.pending == .transfer(image) {
             e.pending = nil
@@ -611,30 +628,30 @@ struct InstallQueue {
             c.removeKeychain = false
             c.removeRecord = false
         }
-        if e.state.deleteFile == true { c.deleteDownload = e.state.image.id }
+        if e.state.deleteFile == true, !othersNeedFile(of: e) { c.deleteDownload = e.state.image.key } // not while another machine needs it
         return c
     }
 
-    /// The one pass that decides everything: stops, starts, the reason each machine shows, and who prepares.
+    /// The one pass: stops, starts, wait reasons, who prepares.
     private mutating func reschedule(_ cmds: inout [InstallCommand]) {
         // 1. stop what nobody wants or the network does not allow; drop jobs nobody holds
         for image in jobs.keys.sorted() {
             guard var job = jobs[image] else { continue }
-            let wanted = entries.values.contains { $0.state.image.id == image && wantsJob($0) }
-            if job.phase == .downloading || job.phase == .checking,
+            let wanted = entries.values.contains { $0.state.image.key == image && wantsJob($0) }
+            if job.phase == .downloading || job.phase == .checking || job.phase == .needsApp,
                !wanted || (job.phase == .downloading && network == .needsWiFi) {
                 job.phase = .stopping
                 jobs[image] = job
                 cmds.append(.stopTransfer(image: image))
             }
-            let held = entries.values.contains { $0.state.image.id == image && needsFile($0) }
+            let held = entries.values.contains { $0.state.image.key == image && needsFile($0) }
             if !held && (job.phase == .idle || job.phase == .ready) { jobs[image] = nil }
         }
 
         // cancelled machines: clean up now, or once their transfer has stopped
         for e in ordered where e.state.phase == .cancelled && e.pending == nil && !e.cleanupSent {
-            if jobs[e.state.image.id]?.phase == .stopping {
-                entries[e.id]?.pending = .transfer(e.state.image.id)
+            if jobs[e.state.image.key]?.phase == .stopping {
+                entries[e.id]?.pending = .transfer(e.state.image.key)
             } else {
                 entries[e.id]?.cleanupSent = true
                 cmds.append(.cleanup(e.id, cleanup(for: e)))
@@ -642,10 +659,10 @@ struct InstallQueue {
         }
 
         // 2. start jobs, earliest machine first, up to the limit
-        var running = jobs.values.filter { [.downloading, .checking, .stopping].contains($0.phase) }.count
+        var running = jobs.values.filter { [.downloading, .checking, .needsApp, .stopping].contains($0.phase) }.count
         if network != .needsWiFi { // offline still starts: the transfer waits for the network by itself
             let starts = jobs.keys.filter { image in
-                jobs[image]!.phase == .idle && entries.values.contains { $0.state.image.id == image && wantsJob($0) }
+                jobs[image]!.phase == .idle && entries.values.contains { $0.state.image.key == image && wantsJob($0) }
             }.sorted { firstOrder($0) < firstOrder($1) }
             for image in starts where running < maxDownloads {
                 jobs[image]!.phase = .downloading
@@ -654,18 +671,26 @@ struct InstallQueue {
             }
         }
 
+        if appActive {
+            for image in jobs.keys.sorted() where jobs[image]!.phase == .needsApp {
+                jobs[image]!.phase = .downloading
+                cmds.append(.startTransfer(image: image))
+            }
+        }
+
         // 3. what each waiting machine shows
         for e in ordered where wantsJob(e) {
-            guard let job = jobs[e.state.image.id] else { continue }
+            guard let job = jobs[e.state.image.key] else { continue }
             switch job.phase {
             case .downloading:
                 if network == .offline { set(e.id, .waiting, wait: .internet) } else { set(e.id, .downloading) }
             case .checking: set(e.id, .checking) // the check needs no network
+            case .needsApp: set(e.id, .waiting, wait: .openApp)
             case .ready: break
             case .idle, .stopping:
                 if network == .needsWiFi {
                     set(e.id, .waiting, wait: .wifi)
-                } else if let other = owner(otherThan: e.state.image.id) {
+                } else if let other = owner(otherThan: e.state.image.key) {
                     set(e.id, .waiting, wait: .otherMachine(other))
                 } else if network == .offline {
                     set(e.id, .waiting, wait: .internet)
@@ -678,9 +703,11 @@ struct InstallQueue {
         }
 
         // 4. one disk preparation at a time
-        for e in ordered where wantsJob(e) && jobs[e.state.image.id]?.phase == .ready {
+        for e in ordered where wantsJob(e) && jobs[e.state.image.key]?.phase == .ready {
             if e.downloadOnly {
                 set(e.id, .done)
+            } else if !appActive {
+                set(e.id, .waiting, wait: .openApp) // the disk is made in the front app
             } else if preparer == nil {
                 preparer = e.id
                 entries[e.id]?.state.phase = .preparing
@@ -696,13 +723,12 @@ struct InstallQueue {
     }
 
     private func firstOrder(_ image: String) -> Int {
-        entries.values.filter { $0.state.image.id == image && wantsJob($0) }.map(\.order).min() ?? Int.max
+        entries.values.filter { $0.state.image.key == image && wantsJob($0) }.map(\.order).min() ?? Int.max
     }
 
-    /// The machine a waiting one is named after: the earliest one on a transfer of another image.
     private func owner(otherThan image: String) -> UUID? {
         entries.values
-            .filter { $0.state.image.id != image && jobs[$0.state.image.id].map { [.downloading, .checking].contains($0.phase) } == true && wantsJob($0) }
+            .filter { $0.state.image.key != image && jobs[$0.state.image.key].map { [.downloading, .checking, .needsApp].contains($0.phase) } == true && wantsJob($0) }
             .min { $0.order < $1.order }?.id
     }
 

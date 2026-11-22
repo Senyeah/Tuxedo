@@ -74,7 +74,12 @@ struct LinuxUnpackTests {
         let want = Int64(logical) + (24 << 20)
         let dir = tmp.appendingPathComponent("machine")
         var stages = Set<String>()
-        try LinuxUnpack.make(img, files: files, into: dir, machine: machine(img, disk: want), diskBytes: want) { s, _, _ in stages.insert("\(s)") }
+        var finalNameEarly = false
+        try LinuxUnpack.make(img, files: files, into: dir, machine: machine(img, disk: want), diskBytes: want) { s, _, _ in
+            stages.insert("\(s)")
+            if fm.fileExists(atPath: dir.appendingPathComponent("disk.img").path) { finalNameEarly = true } // an older app would list the machine
+        }
+        precondition(!finalNameEarly && !fm.fileExists(atPath: dir.appendingPathComponent("disk.img.making").path), "the disk gets the name disk.img only when whole")
         precondition(stages == ["decode", "unpack"])
         let made = dir.appendingPathComponent("disk.img")
         try check(size(made) == want)

@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// The rules for fetching a file in parts with HTTP range requests (#58): pure, so a Mac test can run them.
-/// A download that stops for any reason (no network, Tuxedo closed or killed) goes on from where its part file ends.
-/// LinuxTransfer asks for one part at a time (a background session cannot use data tasks, and a download task
-/// hands over its bytes only when it ends) and appends each part after checking the answer.
+/// Rules for fetching a file in range parts: pure, so a Mac test runs them.
 enum RangedDownload {
-    /// Bytes already in a part file, or 0.
     static func size(of part: URL) -> Int64 {
         ((try? FileManager.default.attributesOfItem(atPath: part.path)[.size]) as? NSNumber)?.int64Value ?? 0
     }
 
-    /// The bytes from `start` to `end`, both included.
     struct Request: Equatable {
         var start: Int64
         var end: Int64
@@ -20,22 +15,20 @@ enum RangedDownload {
         var length: Int64 { end - start + 1 }
     }
 
-    /// nil when the file is whole.
     static func nextRequest(have: Int64, total: Int64, segment: Int64) -> Request? {
         guard total > 0, segment > 0, have >= 0, have < total else { return nil }
         return Request(start: have, end: min(have + segment, total) - 1)
     }
 
     enum Verdict: Equatable {
-        /// The body is the part that was asked for (or a shorter one from its start): add it.
         case append
-        /// The server ignored the range and sent the whole file: the part file starts again with it.
         case replace
+        case retry(String)
         case refused(InstallFailure)
     }
 
-    /// What to do with the answer to `request`. `total` is the size the catalogue lists.
-    static func judge(status: Int, contentRange: String?, bodyBytes: Int64, request: Request, total: Int64) -> Verdict {
+    /// `hadValidator`: the request carried If-Range, so a whole file for a later part means the file changed.
+    static func judge(status: Int, contentRange: String?, bodyBytes: Int64, request: Request, total: Int64, hadValidator: Bool = false) -> Verdict {
         switch status {
         case 206:
             // "bytes start-end/total"
@@ -49,26 +42,26 @@ enum RangedDownload {
                 return .refused(InstallFailure(.serverStopped, detail: "The server sent the wrong part of the file."))
             }
             if span[1] != "*", Int64(span[1]) != total {
-                return .refused(InstallFailure(.other, detail: "The file on the server is not the one the catalogue lists."))
+                return .refused(InstallFailure(.damaged, detail: "The file on the server is not the one the catalogue lists."))
             }
-            guard bodyBytes == end - start + 1 else {
-                return .refused(InstallFailure(.serverStopped, detail: "The download ended early (\(bodyBytes) of \(end - start + 1) bytes)."))
-            }
+            guard bodyBytes == end - start + 1 else { return .retry("The download ended early (\(bodyBytes) of \(end - start + 1) bytes).") }
             return .append
         case 200:
+            if hadValidator && request.start > 0 { return .refused(InstallFailure(.damaged, detail: "The file on the server changed.")) }
             guard bodyBytes == total else {
-                return .refused(InstallFailure(.other, detail: "The file on the server is not the one the catalogue lists."))
+                return .refused(InstallFailure(.damaged, detail: "The file on the server is not the one the catalogue lists."))
             }
             return .replace
         case 404, 410:
             return .refused(InstallFailure(.notFound))
+        case 408, 429, 500...599:
+            return .retry("The server answered \(status).")
         default:
             return .refused(InstallFailure(.serverStopped, detail: "The server answered \(status)."))
         }
     }
 
-    /// Puts the bytes of `body` into `part` from offset `at` (the part is cut to `at` first, so a part is never added twice).
-    /// Returns the part's new size. A full disk is a lowStorage failure.
+    /// Cuts `part` to `at` first, so a part is never added twice; a full disk is lowStorage.
     static func append(_ body: URL, to part: URL, at: Int64) throws -> Int64 {
         let fm = FileManager.default
         if !fm.fileExists(atPath: part.path), !fm.createFile(atPath: part.path, contents: nil) {
@@ -93,16 +86,22 @@ enum RangedDownload {
 }
 
 extension InstallFailure: LocalizedError {
-    var errorDescription: String? {
+    var errorDescription: String? { message(name: "This system", total: 0, device: "device") }
+
+    func message(name: String, total: Int64, device: String) -> String {
         switch kind {
-        case .serverStopped: return detail ?? "The server stopped."
-        case .notFound: return "The system file is not on the server now."
-        case .damaged: return "The downloaded file is damaged."
-        case .lowStorage: return "There is not enough space."
-        case .needsNewerApp: return "This system needs a newer Tuxedo."
-        case .prepareFailed: return "Tuxedo could not prepare the disk."
-        case .wrongSize: return "The disk decoded to the wrong size."
-        case .other: return detail ?? "The install stopped."
+        case .serverStopped:
+            guard let done = bytes, total > 0 else { return "The server stopped. Try again later." }
+            return "The server stopped at \(done / 1_000_000) of \(total / 1_000_000) MB. Try again later."
+        case .notFound: return "The system file is not on the server now. Try again later."
+        case .damaged: return "The downloaded file is damaged. Download it again."
+        case .lowStorage:
+            guard let missing = bytes, missing > 0 else { return "There is not enough space. Free some in Settings, General, \(device) Storage, then tap Resume." }
+            let gb = (Double(missing) / 1e8).rounded(.up) / 10
+            return "Free \(String(format: "%.1f", gb)) GB in Settings, General, \(device) Storage, then tap Resume."
+        case .needsNewerApp: return "“\(name)” needs a newer Tuxedo. Update Tuxedo in the App Store."
+        case .prepareFailed, .wrongSize: return "Tuxedo could not prepare the disk. Download it again."
+        case .other: return detail ?? "The install stopped. Try again."
         }
     }
 }

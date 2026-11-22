@@ -103,14 +103,13 @@ enum LinuxUnpack {
         }
     }
 
-    /// Passes Swift closures through the C callbacks.
     private final class Box {
         let call: (Int64, Int64) -> Void
         let cancelled: () -> Bool
         init(_ c: @escaping (Int64, Int64) -> Void, _ x: @escaping () -> Bool) { call = c; cancelled = x }
     }
 
-    /// Throws CancellationError when `cancelled` answers true; the partial `dst` stays for the caller to remove.
+    /// A cancel throws CancellationError and leaves a partial `dst` for the caller to remove.
     static func sparseUnpack(_ src: URL, to dst: URL, cancelled: @escaping () -> Bool = { false },
                              progress: @escaping (Int64, Int64) -> Void) throws {
         let box = Box(progress, cancelled)
@@ -135,7 +134,8 @@ enum LinuxUnpack {
             let installing = dir.appendingPathComponent(MachinePaths.installingMarker)
             try Data().write(to: installing)
             let packed = dir.appendingPathComponent("disk.img.hvsparse")
-            let disk = dir.appendingPathComponent("disk.img")
+            let disk = dir.appendingPathComponent("disk.img.making") // an older app must not take a half-made disk for disk.img
+            let final = dir.appendingPathComponent("disk.img")
             let decoded = try decode(files.disk, to: packed, progress: { progress(.decode, $0, $1) }, cancelled: cancelled)
             if image.unpackedBytes > 0 && decoded != image.unpackedBytes {
                 throw LinuxError.text(wrongSizeText)
@@ -144,6 +144,7 @@ enum LinuxUnpack {
             try? fm.removeItem(at: packed)
             let now = (try fm.attributesOfItem(atPath: disk.path)[.size] as? Int64) ?? 0
             if diskBytes > now { try DiskGrowth.grow(disk, toBytes: diskBytes) }
+            try fm.moveItem(at: disk, to: final)
             try fm.copyItem(at: files.firmware, to: dir.appendingPathComponent("u-boot.bin"))
             try JSONSerialization.data(withJSONObject: MachineFolder.exportInfo(machine)).write(to: dir.appendingPathComponent("machine.json"))
             // Last: the list is rebuilt from folders with this marker after a crash

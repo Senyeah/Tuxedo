@@ -25,6 +25,7 @@ struct LinuxImage: Codable, Identifiable, Hashable {
     var guestUser: String?
 
     var downloadBytes: Int64 { diskBytes + firmwareBytes }
+    var key: String { "\(id)@\(version)" }
 
     /// Free space an install takes: what is left to download, the decoded file, and 1 GB of margin.
     func spaceNeeded(alreadyDownloaded: Int64 = 0) -> Int64 {
@@ -144,7 +145,6 @@ struct LinuxError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// A stop request that another thread can set and a loop can read.
 final class CancelFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var set = false

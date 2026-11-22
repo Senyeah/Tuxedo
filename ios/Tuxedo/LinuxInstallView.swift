@@ -247,7 +247,7 @@ struct LinuxInstallView: View {
         cancelControl
     }
 
-    /// One button for the cancel of SHARED 3.2: not in Finishing, and only for an install that makes a machine.
+    /// SHARED 3.2: not in Finishing, and only for an install that makes a machine.
     @ViewBuilder private var cancelControl: some View {
         if let name = linux.followedName, let info = linux.followedCancelInfo, info.offered {
             Button("Cancel Installation", role: .destructive) { confirmCancel = true }

@@ -132,6 +132,20 @@ struct LinuxCatalogueTests {
         LinuxDownload.delete(a, in: dir)
         precondition(!fm.fileExists(atPath: f.firmware.path))
 
+        // With no catalogue loaded (others is empty) another disk download in the folder still keeps the shared firmware.
+        let aDisk = LinuxDownload.files(a, in: dir), bDisk = LinuxDownload.files(b, in: dir)
+        try Data(count: 5).write(to: aDisk.firmware)
+        try Data(count: 7).write(to: bDisk.disk.appendingPathExtension("part"))
+        try Data(count: 9).write(to: aDisk.disk.appendingPathExtension("part.validator"))
+        try Data(count: 9).write(to: aDisk.disk.appendingPathExtension("part.next.0"))
+        LinuxDownload.delete(a, in: dir)
+        precondition(fm.fileExists(atPath: aDisk.firmware.path), "firmware stays while another disk download is there")
+        precondition(!fm.fileExists(atPath: aDisk.disk.appendingPathExtension("part.validator").path)
+                     && !fm.fileExists(atPath: aDisk.disk.appendingPathExtension("part.next.0").path), "the validator and a parked part go with the download")
+        precondition(fm.fileExists(atPath: bDisk.disk.appendingPathExtension("part").path), "the other download is untouched")
+        LinuxDownload.delete(b, in: dir)
+        precondition(!fm.fileExists(atPath: aDisk.firmware.path), "the last one takes the firmware")
+
         // The fetch itself (ranges, resume, stop) is tests/test_linux_transfer.swift.
         print("test_linux_catalogue: ok")
     }

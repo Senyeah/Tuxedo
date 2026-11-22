@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// Where a catalogue entry's firmware and disk sit in one folder (LinuxTransfer fetches them and checks each against the catalogue's SHA-256).
+/// Where an entry's firmware and disk sit in one folder.
 enum LinuxDownload {
     struct Files { var disk: URL; var firmware: URL }
 
@@ -30,13 +30,16 @@ enum LinuxDownload {
         return have(f.disk, image.diskBytes) + have(f.firmware, image.firmwareBytes)
     }
 
-    /// `others` are the other entries: firmware another one still uses stays.
+    /// Firmware stays while another entry uses it, or another disk download is in the folder (the catalogue may not be loaded).
     static func delete(_ image: LinuxImage, in dir: URL, others: [LinuxImage] = []) {
+        let fm = FileManager.default
         let f = files(image, in: dir)
-        let shared = others.contains { $0.id != image.id && files($0, in: dir).firmware == f.firmware }
-        for u in shared ? [f.disk] : [f.disk, f.firmware] {
-            try? FileManager.default.removeItem(at: u)
-            try? FileManager.default.removeItem(at: u.appendingPathExtension("part"))
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        let sharedKnown = others.contains { $0.key != image.key && files($0, in: dir).firmware == f.firmware }
+        let otherDisk = names.contains { $0.contains(".hvsparse.lzfse") && !$0.hasPrefix(f.disk.lastPathComponent) }
+        for u in sharedKnown || otherDisk ? [f.disk] : [f.disk, f.firmware] {
+            try? fm.removeItem(at: u)
+            for name in names where name.hasPrefix(u.lastPathComponent + ".part") { try? fm.removeItem(at: dir.appendingPathComponent(name)) } // part, validator, parked
         }
     }
 

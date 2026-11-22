@@ -31,7 +31,7 @@ enum GuestMemory {
 final class Machines: ObservableObject {
     static let shared = Machines()
 
-    /// Whole machines. A machine that is still installing is in `installing` until its disk is ready.
+    /// Whole machines; one that still installs is in `installing`.
     @Published private(set) var all: [VirtualMachine] = []
     @Published private(set) var installing: [VirtualMachine] = []
     @Published private(set) var importing: String?
@@ -279,21 +279,18 @@ final class Machines: ObservableObject {
         save()
     }
 
-    /// A machine the installer has started: listed apart from the whole ones, kept across a relaunch.
     func addInstalling(_ machine: VirtualMachine) {
         installing.removeAll { $0.id == machine.id }
         installing.append(machine)
         save()
     }
 
-    /// The installer's state for a machine that is still installing.
     func setInstall(_ id: UUID, _ state: InstallState) {
         guard let i = installing.firstIndex(where: { $0.id == id }), installing[i].install != state else { return }
         installing[i].install = state
         save()
     }
 
-    /// The install is done: the machine is whole and joins the list.
     func finishInstall(_ id: UUID) {
         guard let i = installing.firstIndex(where: { $0.id == id }) else { return }
         var machine = installing.remove(at: i)

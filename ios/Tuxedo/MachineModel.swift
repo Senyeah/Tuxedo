@@ -58,7 +58,7 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var additionsReport: AdditionsReport?
     /// Linux: the person chose Not now on the account prompt (docs/guest-additions-design.md, section 8). Missing: no.
     var additionsPromptDismissed: Bool?
-    /// Linux: the install that is still running or stopped (InstallQueue). Missing: the machine is whole.
+    /// Linux: install state (InstallQueue); missing means whole.
     var install: InstallState?
 
     var directory: URL { MachinePaths.directory(for: id) }
@@ -74,7 +74,7 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     }
 }
 
-/// The catalogue entry an install works from, saved with the machine so a relaunch needs no catalogue (same fields as LinuxImage).
+/// The catalogue entry, saved so a relaunch needs no catalogue (LinuxImage's fields).
 struct InstallImage: Codable, Hashable {
     var id: String
     var name: String
@@ -94,22 +94,24 @@ struct InstallImage: Codable, Hashable {
     var guestUser: String?
 
     var downloadBytes: Int64 { diskBytes + firmwareBytes }
+    /// A new version is another download.
+    var key: String { "\(id)@\(version)" }
 }
 
 enum InstallPhase: String, Codable {
     case queued, downloading, paused, waiting, checking, preparing, finishing, failed, cancelled, done
 }
 
-/// Which half of "Preparing the disk" runs.
 enum PreparePart: String, Codable { case decode, unpack }
 
-/// Why an install waits. The reason is saved, so a relaunch can show it before the queue has run.
+/// Why an install waits; saved so a relaunch shows it before the queue runs.
 enum InstallWait: Codable, Equatable, Hashable {
     case wifi
     case internet
     case storage(shortBy: Int64)
     case otherMachine(UUID)
     case diskPreparation
+    case openApp
 }
 
 struct InstallFailure: Codable, Equatable, Hashable {
@@ -117,9 +119,7 @@ struct InstallFailure: Codable, Equatable, Hashable {
         case serverStopped, notFound, damaged, lowStorage, needsNewerApp, prepareFailed, wrongSize, other
     }
     var kind: Kind
-    /// lowStorage: how many bytes are missing.
     var bytes: Int64?
-    /// The system's own words, for a kind the texts do not cover.
     var detail: String?
 
     init(_ kind: Kind, bytes: Int64? = nil, detail: String? = nil) {
@@ -128,22 +128,18 @@ struct InstallFailure: Codable, Equatable, Hashable {
         self.detail = detail
     }
 
-    /// Needs a newer app: no retry helps.
     var retryable: Bool { kind != .needsNewerApp }
-    /// The file on disk is bad or unusable: a retry fetches it again.
     var redownloads: Bool { [.damaged, .prepareFailed, .wrongSize].contains(kind) }
 }
 
-/// What the installer keeps on a machine record while it installs (additive: a record without it is a whole machine).
+/// Install state on a machine record; a record without it is a whole machine.
 struct InstallState: Codable, Equatable, Hashable {
     var image: InstallImage
     var phase: InstallPhase = .queued
     var wait: InstallWait?
     var failure: InstallFailure?
     var part: PreparePart?
-    /// The download stays after the install.
     var keepDownload = true
-    /// Cancelled: the person chose to delete the download too.
     var deleteFile: Bool?
 
     init(image: InstallImage, keepDownload: Bool = true) {
@@ -374,7 +370,7 @@ enum PreviewShape {
 }
 
 enum MachineList {
-    /// nil when the list is damaged or from a newer Tuxedo. A machine whose disk is gone is dropped (one still installing has none yet).
+    /// nil when the list is damaged or from a newer Tuxedo. A machine whose disk is gone is dropped, unless it still installs.
     static func decode(_ data: Data, diskExists: (VirtualMachine) -> Bool = { FileManager.default.fileExists(atPath: $0.disk.path) }) -> [VirtualMachine]? {
         guard let list = try? JSONDecoder().decode([VirtualMachine].self, from: data) else { return nil }
         return list.filter { $0.install != nil || diskExists($0) } // an install has no disk yet
