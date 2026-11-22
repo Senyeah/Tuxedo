@@ -32,14 +32,15 @@ final class FakeEngine: ScreenLinkEngine {
     nonisolated func touchCancel() { record("touchCancel") }
     nonisolated func mouse(dx: Int, dy: Int, buttons: UInt, wheel: Int, pan: Int) { record("mouse \(dx) \(dy) \(buttons) \(wheel) \(pan)") }
     nonisolated func key(usage: UInt8, down: Bool) { record("key \(usage) \(down)") }
-    func startMedia(bitrate: UInt32, maxFPS: UInt32, output: ScreenLinkMedia) {
-        record("startMedia \(bitrate) \(maxFPS)")
+    func startMedia(bitrate: UInt32, maxFPS: UInt32, chroma: UInt8, output: ScreenLinkMedia) {
+        record("startMedia \(bitrate) \(maxFPS)" + (chroma != 0 ? " chroma \(chroma)" : ""))
         self.output = output
     }
     func stopMedia() { record("stopMedia"); output = nil; sending = false }
     func setSending(_ on: Bool) { sending = on; record("sending \(on)") }
     func requestKeyframe() { keyframes += 1; record("keyframe") }
     func setBitrate(_ bps: UInt32) { record("setBitrate \(bps)") }
+    func setChroma(_ mode: UInt8) { record("setChroma \(mode)") }
     func videoAck(pts: UInt64) { onAck?(pts) }
 }
 
@@ -406,6 +407,15 @@ struct ScreenLinkLoopbackTests {
         wait("needKeyframe reaches the encoder") { engine.keyframes == before + 1 }
 
         congestion(link: link, engine: engine, ipad: ipad)
+
+        // The iPad asks for 4:2:2: it reaches the encoder once per change.
+        events = []
+        ipad.connection.send(.videoChroma(mode: 1))
+        wait("chroma set") { events.contains("setChroma 1") }
+        ipad.connection.send(.videoChroma(mode: 9))
+        ipad.connection.send(.videoChroma(mode: 0))
+        wait("chroma back") { events.contains("setChroma 0") }
+        check(events.filter { $0.hasPrefix("setChroma") } == ["setChroma 1", "setChroma 0"], "one call per change: \(events)")
 
         // Input reaches the engine, and is released when the guest is hidden.
         events = []

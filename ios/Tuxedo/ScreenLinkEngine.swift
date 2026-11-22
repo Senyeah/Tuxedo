@@ -51,6 +51,7 @@ final class TuxScreenEngine: ScreenLinkEngine {
         // Main actor only.
         var hardware: Int32 = -1
         var lowLatency: Int32 = -1
+        var chroma: Int32 = -1
 
         init(_ output: ScreenLinkMedia) { self.output = output }
 
@@ -136,7 +137,13 @@ final class TuxScreenEngine: ScreenLinkEngine {
         }
     }
 
-    func startMedia(bitrate: UInt32, maxFPS: UInt32, output: ScreenLinkMedia) {
+    func setChroma(_ mode: UInt8) {
+        media?.state.flow.withLock { f in
+            if let e = f.encoder, !f.closed { hv_screen_encoder_set_chroma(e, Int32(mode)) }
+        }
+    }
+
+    func startMedia(bitrate: UInt32, maxFPS: UInt32, chroma: UInt8, output: ScreenLinkMedia) {
         stopMedia()
         let state = Media(output)
         let ref = Unmanaged.passRetained(state).toOpaque()
@@ -180,7 +187,8 @@ final class TuxScreenEngine: ScreenLinkEngine {
             Unmanaged<Media>.fromOpaque(ref).release()
             return
         }
-        LinkLog.log("encoder created bitrate=\(bitrate) maxFPS=\(maxFPS) (hardware and low-latency are known after the first frame)")
+        if chroma != 0 { hv_screen_encoder_set_chroma(encoder, Int32(chroma)) }
+        LinkLog.log("encoder created bitrate=\(bitrate) maxFPS=\(maxFPS) chroma wish=\(chroma) (hardware and low-latency are known after the first frame)")
         state.flow.withLock { $0.encoder = encoder }
         media = (state, ref)
         output.setOnFree { [weak state] in state?.pump() }
@@ -323,10 +331,17 @@ final class TuxScreenEngine: ScreenLinkEngine {
             // These wait for the encoder's queue, so ask until the first answer only.
             if state.hardware < 0 { state.hardware = hv_screen_encoder_hardware(e) }
             if state.lowLatency < 0 { state.lowLatency = hv_screen_encoder_low_latency(e) }
+            // A 4:2:2 session may run without low-latency rate control: ask again when the colour mode changes.
+            let chroma = hv_screen_encoder_chroma(e)
+            if chroma != state.chroma, state.chroma != -2 {
+                if state.chroma >= 0 || chroma >= 0 { state.hardware = hv_screen_encoder_hardware(e); state.lowLatency = hv_screen_encoder_low_latency(e) }
+                state.chroma = chroma
+            }
         }
         state.cursor.withLock { s.cursorImages = $0.images; s.cursorMoves = $0.moves }
         s.hardware = Int(state.hardware)
         s.lowLatency = Int(state.lowLatency)
+        s.chroma = Int(state.chroma)
         return s
     }
 

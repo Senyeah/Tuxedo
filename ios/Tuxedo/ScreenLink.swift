@@ -39,6 +39,8 @@ struct ScreenLinkMediaStats {
     var acksWork = true
     var hardware = -1
     var lowLatency = -1
+    /// The stream's colour: 1 is 4:2:2, 0 is 4:2:0, -1 before the first session.
+    var chroma = -1
     var sinkToOutput = DelayStats()
     var ackDelay = DelayStats()
     /// `skipped` by reason (see VideoFlow).
@@ -65,7 +67,7 @@ protocol ScreenLinkEngine: AnyObject {
     nonisolated func mouse(dx: Int, dy: Int, buttons: UInt, wheel: Int, pan: Int)
     nonisolated func key(usage: UInt8, down: Bool)
     /// Makes the encoder and sets both sinks. A second call replaces the first.
-    func startMedia(bitrate: UInt32, maxFPS: UInt32, output: ScreenLinkMedia)
+    func startMedia(bitrate: UInt32, maxFPS: UInt32, chroma: UInt8, output: ScreenLinkMedia)
     /// Clears both sinks first (no call after that), then destroys the encoder.
     func stopMedia()
     /// Frames and sound pass (true) or are dropped (false).
@@ -73,6 +75,8 @@ protocol ScreenLinkEngine: AnyObject {
     func requestKeyframe()
     /// Applies a new bitrate to the running encoder, if there is one.
     func setBitrate(_ bps: UInt32)
+    /// Applies a colour mode (0 is 4:2:0, 1 is 4:2:2) to the running encoder, if there is one.
+    func setChroma(_ mode: UInt8)
     /// The iPad handled the video frame with this pts and every one before it.
     func videoAck(pts: UInt64)
     func mediaStats() -> ScreenLinkMediaStats?
@@ -81,6 +85,7 @@ protocol ScreenLinkEngine: AnyObject {
 
 extension ScreenLinkEngine {
     func setBitrate(_ bps: UInt32) {}
+    func setChroma(_ mode: UInt8) {}
     func videoAck(pts: UInt64) {}
     func mediaStats() -> ScreenLinkMediaStats? { nil }
     func remoteCounts() -> ScreenLinkRemoteCounts? { nil }
@@ -180,6 +185,7 @@ final class ScreenLink: ObservableObject {
     private var statsAt: TimeInterval = 0
     private var statsVideoBytes: UInt64 = 0
     private var statsLoggedEncoder = false
+    private var loggedChroma: [Int] = []
 
     /// Messages from the iPad, counted for each connection.
     private struct Received {
@@ -349,13 +355,16 @@ final class ScreenLink: ObservableObject {
             LinkLog.log("plug \(on ? "on" : "off") (call made now)")
             engine.plug(on)
         case .startMedia:
-            LinkLog.log("media start bitrate=\(policy.bitrate) maxFPS=\(Self.maxFPS)")
+            LinkLog.log("media start bitrate=\(policy.bitrate) maxFPS=\(Self.maxFPS) chroma wish=\(policy.chroma)")
             if let conn = active?.connection {
-                engine.startMedia(bitrate: policy.bitrate, maxFPS: Self.maxFPS, output: Self.media(for: conn))
+                engine.startMedia(bitrate: policy.bitrate, maxFPS: Self.maxFPS, chroma: policy.chroma, output: Self.media(for: conn))
             }
         case let .setBitrate(bps):
             LinkLog.log("bitrate set \(bps) source=ipad")
             engine.setBitrate(bps)
+        case let .setChroma(mode):
+            LinkLog.log("chroma wish=\(mode) source=ipad")
+            engine.setChroma(mode)
         case .stopMedia:
             LinkLog.log("media stop")
             engine.stopMedia()
@@ -618,6 +627,8 @@ final class ScreenLink: ObservableObject {
             settle()
         case let .videoBitrate(bps):
             dispatch { p in p.videoBitrate(bps) }
+        case let .videoChroma(mode):
+            dispatch { p in p.videoChroma(mode) }
         case .needKeyframe:
             rx.needKey += 1
             LinkLog.log("keyframe requested source=ipad mediaOn=\(policy.mediaOn)")
@@ -679,6 +690,7 @@ final class ScreenLink: ObservableObject {
         statsAt = now()
         statsVideoBytes = 0
         statsLoggedEncoder = false
+        loggedChroma = []
         _ = conn.statsSnapshot(resetWindow: true)
         statsTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -718,6 +730,11 @@ final class ScreenLink: ObservableObject {
                 statsLoggedEncoder = true
                 LinkLog.log("encoder session hardware=\(m.hardware) lowLatency=\(m.lowLatency) bitrate=\(policy.bitrate)")
             }
+            if loggedChroma != [Int(policy.chroma), m.chroma] {
+                loggedChroma = [Int(policy.chroma), m.chroma]
+                LinkLog.log("chroma wish=\(policy.chroma) in use=\(m.chroma) hardware=\(m.hardware) lowLatency=\(m.lowLatency)")
+            }
+            line += " | chroma wish=\(policy.chroma) in use=\(m.chroma)"
         } else {
             line += " | no media"
         }

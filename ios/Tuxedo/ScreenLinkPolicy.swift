@@ -47,6 +47,8 @@ struct ScreenLinkPolicy {
         case keyframe
         /// Set the running encoder's bitrate, in bit/s.
         case setBitrate(UInt32)
+        /// Set the running encoder's colour mode: 0 is 4:2:0, 1 is 4:2:2.
+        case setChroma(UInt8)
         case send(LinkMessage)
         /// flush: let a message just sent leave first.
         case closeConnection(flush: Bool)
@@ -72,6 +74,8 @@ struct ScreenLinkPolicy {
     private(set) var buttons: UInt8 = 0
     /// The bitrate for this link: what the iPad asked for, else the default. `startMedia` uses it.
     private(set) var bitrate = ScreenLinkPolicy.defaultBitrate
+    /// The colour mode for this link: what the iPad asked for, else 0 (4:2:0).
+    private(set) var chroma: UInt8 = 0
     private(set) var contacts = Set<UInt8>()
     private var targetAdded = false
     private var sentState: LinkState?
@@ -193,6 +197,15 @@ struct ScreenLinkPolicy {
         guard v != bitrate else { return [] }
         bitrate = v
         return [.setBitrate(v)]
+    }
+
+    /// The iPad asks for a colour mode: 0 is 4:2:0, anything else is 4:2:2.
+    mutating func videoChroma(_ mode: UInt8) -> [Command] {
+        guard phase != .idle else { return [] }
+        let v: UInt8 = mode == 0 ? 0 : 1
+        guard v != chroma else { return [] }
+        chroma = v
+        return [.setChroma(v)]
     }
 
     mutating func hello(version: UInt16, width: UInt32, height: UInt32, hevc: Bool, now: TimeInterval) -> [Command] {
@@ -331,6 +344,7 @@ struct ScreenLinkPolicy {
         sentState = nil
         inactiveSince = nil
         bitrate = Self.defaultBitrate
+        chroma = 0
         return c + listenChange()
     }
 }

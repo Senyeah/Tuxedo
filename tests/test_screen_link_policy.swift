@@ -117,6 +117,24 @@ struct ScreenLinkPolicyTests {
             check(p.bitrate == 12_000_000, "the next link starts at the default")
         }
 
+        // The colour mode: 4:2:0 until the iPad asks, any non-zero value is 4:2:2, for this link only.
+        do {
+            var p = P()
+            check(p.chroma == 0, "default 4:2:0")
+            _ = p.machine(running: true, now: 0); _ = p.peers(count: 1)
+            check(p.videoChroma(1).isEmpty && p.chroma == 0, "no link, no command")
+            _ = p.incoming(); _ = p.listenCommands()
+            _ = p.hello(version: v, width: 1000, height: 800, hevc: true, now: 1)
+            check(p.videoChroma(0).isEmpty, "same mode: no command")
+            check(p.videoChroma(1) == [.setChroma(1)] && p.chroma == 1, "4:2:2")
+            check(p.videoChroma(1).isEmpty, "same mode again: no command")
+            check(p.videoChroma(7).isEmpty && p.chroma == 1, "any non-zero value is 4:2:2")
+            check(p.videoChroma(0) == [.setChroma(0)] && p.chroma == 0, "back to 4:2:0")
+            _ = p.videoChroma(1)
+            _ = p.closed(now: 2)
+            check(p.chroma == 0, "the next link starts at 4:2:0")
+        }
+
         // The fast input path: tracking only, and the same gate.
         do {
             var p = linked()
