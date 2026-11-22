@@ -287,7 +287,7 @@ struct SetUpLinuxRowView: View {
     private func codeBlock(_ code: String) -> some View {
         Text(code)
             .font(.system(.largeTitle, design: .monospaced).weight(.bold))
-            .kerning(6)
+            .kerning(type.isAccessibilitySize ? 0 : 6)
             .minimumScaleFactor(0.5)
             .lineLimit(1)
             .textSelection(.enabled)
