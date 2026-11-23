@@ -91,6 +91,7 @@ enum FirstStartText {
     static let changeAccount = "Change Account Details"
     static let skipSteps = "Skip These Steps"
     static let showDetails = "Show Details"
+    static let hideDetails = "Hide Details"
     static let copy = "Copy"
     static let noDetails = "There is nothing in the log yet."
     static let skipTitle = "Skip the Unfinished Steps?"

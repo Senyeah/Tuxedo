@@ -58,7 +58,7 @@ struct FirstStartRunner {
     static let networkWaitMax: TimeInterval = 180
     /// A stop that the guest does not answer ends here.
     static let stopGrace: TimeInterval = 30
-    static let detailLines = 20
+    static let detailLines = 200
 
     // MARK: Effects
 

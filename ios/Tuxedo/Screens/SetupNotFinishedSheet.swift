@@ -45,14 +45,7 @@ struct SetupNotFinishedSheet: View {
                         }
                     }
                     Section {
-                        DisclosureGroup(FirstStartText.showDetails, isExpanded: $showDetails) {
-                            Text(details.isEmpty ? FirstStartText.noDetails : details.joined(separator: "\n"))
-                                .font(.system(.footnote, design: .monospaced))
-                                .textSelection(.enabled)
-                            if !details.isEmpty {
-                                Button(FirstStartText.copy) { UIPasteboard.general.string = details.joined(separator: "\n") }
-                            }
-                        }
+                        FirstStartDetails(lines: details, open: $showDetails)
                     }
                     Section {
                         if sheet.canChangeAccount && sheet.primary != .changeAccount { Button(FirstStartText.changeAccount, action: changeAccount) }

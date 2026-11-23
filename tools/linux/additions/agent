@@ -642,6 +642,10 @@ class LogSink:
         self.buf = ""
         self.last = self.clock()
 
+    def tick(self):
+        if self.buf and self.clock() - self.last >= self.interval:
+            self.send()
+
     def flush(self):
         self.buf += self.tail
         self.tail = ""
@@ -813,6 +817,8 @@ class Agent:
     def cancel_requested(self):
         if self.stopping:
             return True
+        if self.sink is not None:
+            self.sink.tick()  # a quiet program must not hold its last lines back
         try:
             state, _ = self.link.get(None, timeout=CANCEL_POLL)
         except (OSError, http.client.HTTPException):

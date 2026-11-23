@@ -68,7 +68,11 @@ extension FirstStartDebug {
         case "account-desktop": toJob(report(image: "desktop")); step(0, .running); tick(3)
         case "tools-update": toJob(tools: true); step(0, .running, "Installing"); tick(30)
         case "network": toJob(); okThroughHost(); step(2, .running, "Waiting for the internet"); tick(40)
-        case "install-pct": toJob(); okThroughHost(); step(2, .running, "Installing", pct: 42); tick(300)
+        case "install-pct":
+            toJob(); okThroughHost(); step(2, .running, "Installing", pct: 42)
+            send(.log(job: "j-debug", text: "$ apt-get install --no-install-recommends -y plasma-desktop\nNeed to get 412 MB of archives.\n"))
+            for i in 1...40 { send(.log(job: "j-debug", text: "Get:\(i) https://deb.debian.org/debian trixie/main arm64 libkf6-\(i) arm64 6.13.0-2 [\(i * 37) kB]\n")) }
+            tick(300)
         case "install-min": toJob(); okThroughHost(); step(2, .running, "Installing"); tick(250)
         case "slow-step": toJob(); okThroughHost(); step(2, .running, "Installing"); tick(660)
         case "ready":

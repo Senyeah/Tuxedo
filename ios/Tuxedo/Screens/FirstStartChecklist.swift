@@ -55,6 +55,28 @@ struct FirstStartBar<Content: View>: View {
     }
 }
 
+/// The output of the job behind "Show Details": a pane of a fixed height that stays on the newest line.
+struct FirstStartDetails: View {
+    let lines: [String]
+    @Binding var open: Bool
+
+    var body: some View {
+        DisclosureGroup(open ? FirstStartText.hideDetails : FirstStartText.showDetails, isExpanded: $open) {
+            ScrollView {
+                Text(lines.isEmpty ? FirstStartText.noDetails : lines.joined(separator: "\n"))
+                    .font(.system(.caption2, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .defaultScrollAnchor(.bottom)
+            .frame(height: 220)
+            if !lines.isEmpty {
+                Button(FirstStartText.copy) { UIPasteboard.general.string = lines.joined(separator: "\n") }
+            }
+        }
+    }
+}
+
 /// The checklist of first-start setup: rows, one counter, the time line, Stop Setup.
 struct FirstStartChecklist: View {
     let runner: FirstStartRunner
@@ -63,6 +85,7 @@ struct FirstStartChecklist: View {
     var showConsole: () -> Void = {}
     var forceStop: () -> Void = {}
     @State private var confirmStop = FirstStartDebug.opens("stop")
+    @State private var showDetails = FirstStartDebug.opens("details")
 
     private var stalled: Bool { runner.stall == .linuxSlow || runner.stall == .linuxNoAnswer || runner.stall == .linuxInstallingTools }
 
@@ -80,6 +103,7 @@ struct FirstStartChecklist: View {
                             if runner.isActive { Text(FirstStartText.keepOpen) }
                         }
                     }
+                    Section { FirstStartDetails(lines: runner.detailLines, open: $showDetails) }
                 }
                 if runner.isActive {
                     FirstStartBar {

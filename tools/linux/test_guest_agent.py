@@ -681,6 +681,18 @@ class Scrub(ProcCase):
         text = "".join(out)
         self.assertEqual(text, "pre *** post\n")
 
+    def test_a_tick_sends_the_text_that_waits_when_the_interval_is_over(self):
+        out, now = [], [0.0]
+        sink = agent.LogSink(out.append, [], interval=1.0, clock=lambda: now[0])
+        sink.add("Need to get 300 MB\n")
+        sink.tick()
+        self.assertEqual(out, [])  # the interval is not over
+        now[0] = 1.5
+        sink.tick()
+        self.assertEqual(out, ["Need to get 300 MB\n"])
+        sink.tick()
+        self.assertEqual(len(out), 1)  # nothing new
+
     def test_a_password_of_3_characters_is_not_a_secret_and_4_is(self):
         self.assertEqual(agent.secrets_of([{"password": "abc"}, {"password": "abcd"}]), ["abcd"])
         self.assertEqual(agent.scrub("a abcd b", ["abcd"]), "a *** b")

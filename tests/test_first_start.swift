@@ -779,11 +779,11 @@ struct FirstStartTests {
         let c = Rig(plan())!
         c.toJob(); c.ack(); c.step(0, .running)
         check("console image: no restart line", c.row("user.setup")?.line == nil)
-        // the log keeps the last 20 lines
-        for i in 0..<30 { c.apply(c.runner.event(.log(job: c.sent[0].id, text: "line \(i)\n"), agentReady: true, now: 0)) }
-        check("details: the last 20 lines", c.runner.detailLines.count == 20 && c.runner.detailLines.last == "line 29" && c.runner.detailLines.first == "line 10")
+        // the log keeps the last 200 lines
+        for i in 0..<230 { c.apply(c.runner.event(.log(job: c.sent[0].id, text: "line \(i)\n"), agentReady: true, now: 0)) }
+        check("details: the last 200 lines", c.runner.detailLines.count == 200 && c.runner.detailLines.last == "line 229" && c.runner.detailLines.first == "line 30")
         c.apply(c.runner.event(.log(job: c.sent[0].id, text: "part"), agentReady: true, now: 0))
-        check("details: a half line counts", c.runner.detailLines.last == "part" && c.runner.detailLines.count == 20)
+        check("details: a half line counts", c.runner.detailLines.last == "part" && c.runner.detailLines.count == 200)
     }
 
     static func tools() {

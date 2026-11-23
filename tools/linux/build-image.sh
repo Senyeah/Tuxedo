@@ -84,6 +84,22 @@ if [ "$DESKTOP" = 1 ]; then
         --customize-hook='cp /tools/customize-desktop.sh "$1/tmp/customize-desktop.sh" && chroot "$1" sh -e /tmp/customize-desktop.sh && rm -f "$1/tmp/customize-desktop.sh"'
 fi
 
+# The build uses the snapshot, but the machine gets the live Debian servers: fast, and with security updates
+cat > /tmp/debian.sources <<EOF
+Types: deb
+URIs: https://deb.debian.org/debian
+Suites: $DEBIAN_SUITE $DEBIAN_SUITE-updates
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: https://security.debian.org/debian-security
+Suites: $DEBIAN_SUITE-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+set -- "$@" --customize-hook='rm -f "$1/etc/apt/sources.list" "$1/etc/apt/apt.conf.d/99mmdebstrap" && cp /tmp/debian.sources "$1/etc/apt/sources.list.d/debian.sources"'
+
 # Snapshot Release files carry an old Valid-Until date
 mmdebstrap --mode=root --variant=minbase --arch=arm64 \
     --aptopt='Acquire::Check-Valid-Until "false"' \
