@@ -254,6 +254,7 @@ final class TuxAdditions: ObservableObject {
         state.apply(feed)
         if wasRunning, state.job?.stopped != nil { hv_additions_job_clear() } // the launcher refused the media: no agent has the job
         if state.report != before, let report = state.report { save(report) }
+        if before == nil, let report = state.report { TuxLog.log("additions", "first report: n=\(report.n), account \(report.caps.account?.configured == true ? "set" : "not set")") }
         saveGuestUser()
         evaluatePrompt()
         let fresh = feed.events.filter { $0.k > known }.map(\.event)

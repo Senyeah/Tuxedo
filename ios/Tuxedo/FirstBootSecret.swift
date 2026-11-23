@@ -54,7 +54,11 @@ enum FirstBootSecret {
         }
         q[kSecUseAuthenticationContext] = ctx
         var result: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            TuxLog.log("firstboot", "read: keychain status \(status)\(silent ? " (silent)" : "")")
+            return nil
+        }
         return String(data: data, encoding: .utf8)
     }
 

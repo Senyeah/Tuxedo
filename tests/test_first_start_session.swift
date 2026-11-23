@@ -156,6 +156,7 @@ struct FirstStartSessionTests {
         await readResults()
         await automaticRetry()
         await lateReads()
+        await waitingPrompt()
         await stops()
         await closeAndReopen()
         await wipes()
@@ -267,6 +268,26 @@ struct FirstStartSessionTests {
 
     // MARK: A late read lands nowhere
 
+    /// A password prompt that waits must not hold the phases: the device showed "Starting Linux" for ever.
+    static func waitingPrompt() async {
+        let id = UUID()
+        let r = rig(id: id)
+        r.secrets.delay[id] = 0.5
+        _ = r.session.begin(machine: r.machine, guest: r.guest)
+        await readStarted(r.secrets)
+        check("the runner started before the read ended", r.session.runner?.phase == .startingLinux && r.log.awake.contains(true))
+        r.guest.eventSink?([.report(report(n: 0))])
+        check("the first report moves on while the prompt waits", r.session.runner?.phase == .preparingTools && r.guest.inserted == 1)
+        r.guest.agentReady = true
+        r.guest.guestVersions = versions
+        r.guest.guestReport = report(n: 1)
+        r.guest.eventSink?([.report(report(n: 1))])
+        check("no job goes out before the read ends", r.guest.jobs.isEmpty && r.session.runner?.phase == .preparingTools)
+        await r.session.settle()
+        check("the job goes out when the read ends", r.guest.jobs.count == 1)
+        r.session.end()
+    }
+
     static func lateReads() async {
         let id = UUID()
         let slow = rig(id: id)
@@ -276,7 +297,7 @@ struct FirstStartSessionTests {
         slow.session.end() // the session ends while the read is out
         await slow.session.settle()
         check("a read that returns after the end is dropped", !slow.session.holdsPassword && slow.session.runner == nil)
-        check("nothing was set up for it", !slow.log.awake.contains(true) && slow.guest.jobs.isEmpty)
+        check("no job was set up for it, and the screen may sleep again", slow.log.awake.last != true && slow.guest.jobs.isEmpty)
 
         // machine B starts while machine A's read is out
         let secrets = FakeSecrets()

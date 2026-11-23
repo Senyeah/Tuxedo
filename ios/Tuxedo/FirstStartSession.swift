@@ -35,6 +35,7 @@ struct FirstStartHooks {
     var keepAwake: @MainActor (Bool) -> Void = { _ in }
     /// The context of a Face ID check that is still good, or nil. Asked at every read, never kept.
     var context: () -> AnyObject? = { nil }
+    var log: (String) -> Void = { _ in }
 }
 
 /// Runs first-start setup for the running machine: carries out what FirstStartRunner asks for. The owner of the
@@ -58,6 +59,8 @@ final class FirstStartSession: ObservableObject {
     /// In memory from the read until the job is set; never saved, never logged.
     private var password: String?
     private var started = false
+    /// The password read has ended (or none is needed): the job may be built.
+    private var secretKnown = false
     private var backlog: [AdditionsEvent] = []
     private var tickTask: Task<Void, Never>?
     private var finishTask: Task<Void, Never>?
@@ -99,23 +102,26 @@ final class FirstStartSession: ObservableObject {
         runner = fresh
         guest.eventSink = { [weak self] events in self?.receive(events) }
         let needsSecret = fresh.needsSecret
-        track { [self] in
-            var state = FirstStartRunner.SecretState.unknown
-            if needsSecret {
-                switch await readSecret(silent: false) {
-                case .found(let word): state = .found; if live(mine) { password = word }
+        secretKnown = !needsSecret
+        hooks.log("begin: \(fresh.rows.count) rows, password \(needsSecret ? "needed" : "not needed")")
+        // The runner starts at once: a password prompt that waits must not stop the phases and their limits.
+        run { $0.start(now: self.hooks.now()) }
+        started = true
+        if needsSecret {
+            track { [self] in
+                let read = await readSecret(silent: false)
+                guard live(mine) else { return }
+                var state = FirstStartRunner.SecretState.notRead
+                switch read {
+                case .found(let word): state = .found; password = word
                 case .absent: state = .absent
                 case .notRead: state = .notRead
                 }
+                hooks.log("password read: \(state)")
+                run { $0.secret(state); return [] }
+                secretKnown = true
+                tryAgentReady()
             }
-            guard live(mine) else { return }
-            run { $0.start(now: self.hooks.now()) }
-            if needsSecret { run { $0.secret(state); return [] } }
-            started = true
-            let early = backlog
-            backlog = []
-            if !early.isEmpty { receive(early) }
-            tryAgentReady()
         }
         if autoTick {
             tickTask = Task { [weak self] in
@@ -163,6 +169,7 @@ final class FirstStartSession: ObservableObject {
         hidden = nil
         machine = nil
         started = false
+        secretKnown = false
         backlog = []
         changingAccount = false
         restartRefused = false
@@ -187,7 +194,7 @@ final class FirstStartSession: ObservableObject {
     }
 
     private func tryAgentReady() {
-        guard started, runner?.phase == .preparingTools, guest?.agentReady == true, let report = guest?.guestReport else { return }
+        guard started, secretKnown, runner?.phase == .preparingTools, guest?.agentReady == true, let report = guest?.guestReport else { return }
         let versions = guest?.guestVersions
         run { $0.agentReady(report: report, versions: versions, now: self.hooks.now()) }
     }
@@ -195,8 +202,10 @@ final class FirstStartSession: ObservableObject {
     private func run(_ body: (inout FirstStartRunner) -> [FirstStartRunner.Effect]) {
         guard var r = runner else { return }
         r.setSheetOpen((r.panel == .failure && hidden != .failure) || changingAccount)
+        let before = r.phase
         let effects = body(&r)
         let phase = r.phase
+        if phase != before { hooks.log("phase \(before) -> \(phase)") }
         runner = r
         if hidden != r.panel { hidden = nil } // a new kind of panel shows by itself
         apply(effects)

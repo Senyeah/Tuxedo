@@ -74,7 +74,9 @@ struct MachineGuardTests {
             }
             var pendingSetup = whole()
             pendingSetup.additionsReport = unconfigured()
-            check("pending setup: refused (\(op))", G.refusal(for: pendingSetup, session: .off, operation: op) == .firstStartPending)
+            // Remove must work for a machine whose setup cannot finish; a copy of it must not be made.
+            check("pending setup: \(op == .remove ? "allowed" : "refused") (\(op))",
+                  G.refusal(for: pendingSetup, session: .off, operation: op) == (op == .remove ? nil : .firstStartPending))
             check("a job on the machine: refused (\(op))", G.refusal(for: whole(), session: .off, jobRunning: true, operation: op) == .busy)
         }
         var installing = whole()

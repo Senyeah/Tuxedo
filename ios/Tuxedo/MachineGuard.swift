@@ -37,7 +37,8 @@ enum MachineGuard {
         if machine.install != nil { return .installing }
         if session != .off { return .sessionNotOff }
         if jobRunning { return .busy }
-        if machine.firstStartPending { return .firstStartPending }
+        // Remove is always possible for a machine that is off: a setup that cannot finish must not lock the machine in.
+        if operation != .remove, machine.firstStartPending { return .firstStartPending }
         return nil
     }
 }
