@@ -677,6 +677,7 @@ class Agent:
         self.stopping = False
         self.job_id = ""
         self.sink = None
+        self.tty1_stopped = False
         self.secrets = []
         self.updated = False
         self.after_done = []
@@ -918,7 +919,7 @@ class Agent:
         self.after_done.append(["systemctl", "restart", "serial-getty@ttyAMA0.service"])
         # tty1 is the console the app shows. A desktop image's own tty1 login names an account: it follows this one
         moved = self._follow_tty1(name, c["autologin"])
-        if moved or not any(self.fs.exists(b) for b in ("/usr/bin/labwc", "/usr/bin/plasmashell", "/usr/bin/xfce4-session")):
+        if moved or self.tty1_stopped or not any(self.fs.exists(b) for b in ("/usr/bin/labwc", "/usr/bin/plasmashell", "/usr/bin/xfce4-session")):
             self.after_done.append(["systemctl", "restart", "getty@tty1.service"])
         if stock and self._disable_stock_sudoers():
             notes.append("the stock sudo file was moved aside")
@@ -956,6 +957,8 @@ class Agent:
         for unit in ("home-tux-Tux.automount", "home-tux-Tux.mount"):
             self.run(["systemctl", "stop", unit], quiet=True)
         self.run(["umount", "-l", "/home/tux/Tux"], quiet=True)
+        # a desktop image signs tux in on tty1 again at once, and usermod then refuses
+        self.tty1_stopped = self.run(["systemctl", "stop", "getty@tty1.service"], quiet=True).rc == 0
         self.run(["loginctl", "terminate-user", "tux"], quiet=True)
         self.run(["pkill", "-KILL", "-u", "tux"], quiet=True)
         for _ in range(20):  # usermod refuses while the account has a process
@@ -963,6 +966,9 @@ class Agent:
                 break
             self.sleep(0.25)
         if self.run(["usermod", "-l", name, "-d", "/home/" + name, "-m", "tux"]).rc != 0:
+            if self.tty1_stopped:
+                self.run(["systemctl", "start", "--no-block", "getty@tty1.service"], quiet=True)
+                self.tty1_stopped = False
             raise StepError("The stock account tux was not renamed")
         if "tux" in self.group() and self.run(["groupmod", "-n", name, "tux"]).rc != 0:
             raise StepError("The group of the stock account was not renamed")
