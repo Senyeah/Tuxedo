@@ -14,6 +14,8 @@ protocol FirstStartGuest: AnyObject {
     var eventSink: (([AdditionsEvent]) -> Void)? { get set }
     func insertMedia() -> Bool
     func askAgain()
+    /// Types the install command of the media on the guest's console (a guest with old tools sends no report).
+    func typeBootstrap()
     func sendJob(_ job: AdditionsJob) -> Bool
     func cancelJob()
 }
@@ -249,6 +251,10 @@ final class FirstStartSession: ObservableObject {
             case .setIssue(let reason, let detail): hooks.setIssue(id, reason, detail)
             case .keepAwake(let on): awake(on)
             case .dismissAccountPrompt: hooks.dismissPrompt(id)
+            case .typeBootstrap:
+                let media = guest?.insertMedia() == true // the command installs from the media
+                hooks.log("no report yet: \(media ? "typing the install command" : "no media to install from")")
+                if media { guest?.typeBootstrap() }
             }
         }
     }

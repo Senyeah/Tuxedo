@@ -9,6 +9,8 @@ extension TuxAdditions: FirstStartGuest {
     func insertMedia() -> Bool { insert() }
     func sendJob(_ job: AdditionsJob) -> Bool { start(job: job, armTimer: false) } // the runner has its own limit for the first answer
     func cancelJob() { cancel() }
+    // Control-U first: a retry must not join text that is still on the line.
+    func typeBootstrap() { Sharing.paste("\u{15}" + AdditionsPolicy.bootstrapCommand + "\r", console: true) }
 }
 
 struct KeychainSecrets: FirstStartSecrets {

@@ -240,6 +240,7 @@ final class FakeGuest: FirstStartGuest {
     }
 
     func askAgain() { log("asked the agent again") }
+    func typeBootstrap() { log("typed the install command") }
     private var cancelled = false
     func cancelJob() { cancelled = true; log("job cancelled") }
 

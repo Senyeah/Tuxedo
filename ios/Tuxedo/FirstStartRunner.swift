@@ -38,7 +38,7 @@ struct FirstStartRunner {
 
     /// Where a wait is still open but long: the cover says so.
     enum Stall: Equatable {
-        case linuxSlow, linuxNoAnswer, toolsSlow
+        case linuxSlow, linuxNoAnswer, toolsSlow, linuxInstallingTools
     }
 
     struct Limit: Equatable {
@@ -47,6 +47,10 @@ struct FirstStartRunner {
     }
 
     static let startingLimit = Limit(slow: 60, stuck: 150)
+    /// Seconds with no report before each try of the install command. An image with old tools never reports by itself.
+    static let bootstrapTimes: [TimeInterval] = [10, 45, 90]
+    /// The install from the media takes time: the wait for the report is longer once a try went out.
+    static let bootstrapStuck: TimeInterval = 300
     static let toolsLimit = Limit(slow: 60, stuck: 120)
     static let ackLimit = Limit(slow: nil, stuck: 90)
     /// No event for this long on a running step.
@@ -69,10 +73,13 @@ struct FirstStartRunner {
         case keepAwake(Bool)
         /// Skip These Steps: the old account prompt must not come back for this machine.
         case dismissAccountPrompt
+        /// No report came: the guest may have old tools. The adapter puts the media in and types the install command.
+        case typeBootstrap
 
         var description: String {
             switch self {
             case .save: return "save"
+            case .typeBootstrap: return "typeBootstrap"
             case .deleteSecret: return "deleteSecret"
             case .insertMedia: return "insertMedia"
             case .sendJob(let spec, let silent): return "sendJob(\(spec.steps.count) steps, silent \(silent))"
@@ -149,6 +156,7 @@ struct FirstStartRunner {
     private var lastTick: TimeInterval?
     private var background = false
     private(set) var secretState = SecretState.unknown
+    private(set) var bootstrapTries = 0
     /// The failure sheet or the account sheet is on screen: a job must not start under it.
     private(set) var sheetOpen = false
     /// A report with a network came while a sheet was open: Try Again offers it.
@@ -239,6 +247,7 @@ struct FirstStartRunner {
         startRetryLeft = 1
         networkRetryLeft = 1
         secretState = .unknown
+        bootstrapTries = 0
         networkRetryQueued = false
         skippedNeeds = [:]
         toolsStatus = nil
@@ -510,6 +519,10 @@ struct FirstStartRunner {
     mutating func tick(now: TimeInterval) -> [Effect] {
         advance(now)
         guard !background else { return [] }
+        if phase == .startingLinux, bootstrapTries < Self.bootstrapTimes.count, inPhase >= Self.bootstrapTimes[bootstrapTries] {
+            bootstrapTries += 1
+            return [.typeBootstrap]
+        }
         switch phase {
         case .preparingTools where inPhase >= Self.toolsLimit.stuck:
             return attention(.toolsNotReady, issue: .setupNeedsAttention)
@@ -530,7 +543,8 @@ struct FirstStartRunner {
     var stall: Stall? {
         switch phase {
         case .startingLinux:
-            if inPhase >= Self.startingLimit.stuck { return .linuxNoAnswer }
+            if inPhase >= (bootstrapTries > 0 ? Self.bootstrapStuck : Self.startingLimit.stuck) { return .linuxNoAnswer }
+            if bootstrapTries > 0 { return .linuxInstallingTools }
             if inPhase >= Self.startingLimit.slow ?? .infinity { return .linuxSlow }
         case .preparingTools:
             if inPhase >= Self.toolsLimit.slow ?? .infinity { return .toolsSlow }
@@ -628,6 +642,7 @@ struct FirstStartRunner {
         var start = Row(id: "start", title: FirstStartText.startingLinux, state: reachedTools ? .done : (phase == .startingLinux ? .running : .pending))
         if phase == .startingLinux {
             if stall == .linuxSlow { start.line = FirstStartText.linuxSlow }
+            if stall == .linuxInstallingTools { start.line = FirstStartText.linuxInstallingTools }
             if stall == .linuxNoAnswer { start.line = FirstStartText.linuxNoAnswer }
         }
         rows.append(start)

@@ -48,6 +48,7 @@ enum FirstStartText {
     // MARK: Waits that run long
 
     static let linuxSlow = "Linux is still starting."
+    static let linuxInstallingTools = "Installing Tuxedo Additions in Linux."
     static let linuxNoAnswer = "Linux has not answered and may have no Tuxedo Additions."
     static let toolsSlow = "This takes longer than usual."
     static let noAnswerAfterJob = "Linux did not answer."

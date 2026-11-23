@@ -67,6 +67,8 @@ struct FirstStartTests {
             saved = plan ?? FirstStartPlan(userName: "x", hostName: "x")
         }
 
+        var typed = 0
+
         func apply(_ effects: [Effect]) {
             all += effects
             for e in effects {
@@ -80,6 +82,7 @@ struct FirstStartTests {
                 case .setIssue(let r, let d): issue = .some(r); detail = d
                 case .keepAwake(let on): awake = on
                 case .dismissAccountPrompt: dismissed += 1
+                case .typeBootstrap: typed += 1
                 }
             }
         }
@@ -228,16 +231,31 @@ struct FirstStartTests {
         check("limits as data", Runner.startingLimit == .init(slow: 60, stuck: 150) && Runner.toolsLimit == .init(slow: 60, stuck: 120) && Runner.ackLimit.stuck == 90)
         let a = Rig(plan())!
         a.start()
-        a.tick(59)
-        check("starting: nothing at 59 s", a.runner.stall == nil && a.row("start")?.line == nil)
-        a.tick(60)
-        check("starting: slow line at 60 s", a.runner.stall == .linuxSlow && a.row("start")?.line == "Linux is still starting.")
-        a.tick(149)
-        check("starting: still slow at 149 s", a.runner.stall == .linuxSlow)
-        a.tick(150)
-        check("starting: no answer at 150 s", a.runner.stall == .linuxNoAnswer && a.row("start")?.line == "Linux has not answered and may have no Tuxedo Additions." && a.runner.phase == .startingLinux)
+        a.tick(9)
+        check("starting: nothing at 9 s", a.runner.stall == nil && a.row("start")?.line == nil && a.typed == 0)
+        a.tick(10)
+        check("no report at 10 s: the install command is typed", a.typed == 1 && a.row("start")?.line == "Installing Tuxedo Additions in Linux.")
+        a.tick(11); a.tick(44)
+        check("no second try before 45 s", a.typed == 1)
+        a.tick(45)
+        check("a second try at 45 s", a.typed == 2)
+        a.tick(90)
+        check("a third try at 90 s", a.typed == 3)
+        a.tick(200)
+        check("no fourth try", a.typed == 3 && a.runner.stall == .linuxInstallingTools)
+        a.tick(299)
+        check("the install has time until 300 s", a.runner.stall == .linuxInstallingTools)
+        a.tick(300)
+        check("starting: no answer at 300 s", a.runner.stall == .linuxNoAnswer && a.row("start")?.line == "Linux has not answered and may have no Tuxedo Additions." && a.runner.phase == .startingLinux)
         a.report(report())
         check("a late report still moves on", a.runner.phase == .preparingTools && a.runner.stall == nil)
+
+        let quick = Rig(plan())!
+        quick.start(); quick.tick(5); quick.report(report()); quick.tick(10); quick.tick(60)
+        check("a guest that reports is never typed at", quick.typed == 0)
+        let away = Rig(plan())!
+        away.start(); away.runner.setBackground(true, now: 1); away.tick(30)
+        check("nothing is typed while the app is in the background", away.typed == 0)
 
         let b = Rig(plan())!
         b.start(); b.report(report())

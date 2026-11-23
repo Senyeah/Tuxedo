@@ -18,6 +18,8 @@ final class FakeGuest: FirstStartGuest {
 
     func insertMedia() -> Bool { inserted += 1; return hasMedia }
     func askAgain() { asked += 1 }
+    var typed = 0
+    func typeBootstrap() { typed += 1 }
     func sendJob(_ job: AdditionsJob) -> Bool { jobs.append(job); return accepts }
     func cancelJob() { cancels += 1 }
 }

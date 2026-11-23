@@ -64,7 +64,7 @@ struct FirstStartChecklist: View {
     var forceStop: () -> Void = {}
     @State private var confirmStop = FirstStartDebug.opens("stop")
 
-    private var stalled: Bool { runner.stall == .linuxSlow || runner.stall == .linuxNoAnswer }
+    private var stalled: Bool { runner.stall == .linuxSlow || runner.stall == .linuxNoAnswer || runner.stall == .linuxInstallingTools }
 
     var body: some View {
         NavigationStack {
