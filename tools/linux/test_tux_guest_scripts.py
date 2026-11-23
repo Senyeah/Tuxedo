@@ -605,7 +605,7 @@ class Files(unittest.TestCase):
     def test_control_and_conffiles(self):
         pkg = os.path.join(HERE, "tux-guest", "DEBIAN")
         with open(os.path.join(pkg, "control")) as f:
-            self.assertIn("Version: 1.12.0\n", f.read())
+            self.assertIn("Version: 1.12.1\n", f.read())
         with open(os.path.join(pkg, "conffiles")) as f:
             self.assertIn("/etc/apt/apt.conf.d/50tux-additions", f.read().split("\n"))
         self.assertTrue(os.path.isfile(os.path.join(HERE, "tux-guest", "etc", "apt", "apt.conf.d", "50tux-additions")))

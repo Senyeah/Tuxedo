@@ -12,7 +12,9 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "${1:-}" != "--inner" ]; then
-    exec "$HERE/run.sh" sh /tools/package-source.sh --inner
+    # The container starts with no environment of the caller: these three settings must go in by name
+    exec "$HERE/run.sh" env TUX_SOURCE_SUFFIX="${TUX_SOURCE_SUFFIX:-}" TUX_SOURCE_CONTACT="${TUX_SOURCE_CONTACT:-}" \
+        TUX_APT_URL="${TUX_APT_URL:-https://walkies.site/tux-linux-catalogue}" sh /tools/package-source.sh --inner
 fi
 
 . /tools/versions.env
