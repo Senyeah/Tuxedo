@@ -27,7 +27,7 @@ fi
 
 MIRROR=${DEBIAN_MIRROR:-https://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT/}
 SIZE_MB=3072
-PKGS="linux-image-arm64-16k,systemd-sysv,udev,dbus,kmod,initramfs-tools,u-boot-menu,zstd,iproute2,iputils-ping,systemd-resolved,systemd-timesyncd,ca-certificates,sudo,less,nano,procps,cloud-guest-utils,e2fsprogs,gdisk,davfs2,alsa-utils,python3,tzdata,python3-jeepney,nftables"
+PKGS="gpgv,linux-image-arm64-16k,systemd-sysv,udev,dbus,kmod,initramfs-tools,u-boot-menu,zstd,iproute2,iputils-ping,systemd-resolved,systemd-timesyncd,ca-certificates,sudo,less,nano,procps,cloud-guest-utils,e2fsprogs,gdisk,davfs2,alsa-utils,python3,tzdata,python3-jeepney,nftables"
 
 # Fixed IDs keep the image and extlinux.conf the same between builds
 if [ "$DESKTOP" = 1 ]; then
@@ -74,14 +74,14 @@ fi
 
 # The desktop files are copied after the packages, so they replace the packages' own defaults.
 # apt brings tux-ffmpeg's Debian libraries; man-db (its Recommends) lets man ffmpeg-tux open.
-set -- --customize-hook='cp "'"$GUEST_DEB"'" "$1/tmp/tux-guest.deb"; chroot "$1" dpkg -i /tmp/tux-guest.deb; rm -f "$1/tmp/tux-guest.deb"' \
-    --customize-hook='cp "'"$FFMPEG_DEB"'" "$1/tmp/tux-ffmpeg.deb"; chroot "$1" env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends /tmp/tux-ffmpeg.deb man-db; rm -f "$1/tmp/tux-ffmpeg.deb"' \
-    --customize-hook='cp "'"$VA_DEB"'" "$1/tmp/tux-va.deb"; chroot "$1" dpkg -i /tmp/tux-va.deb; rm -f "$1/tmp/tux-va.deb"' \
-    --customize-hook='cp /tools/customize.sh "$1/tmp/customize.sh"; chroot "$1" sh -e /tmp/customize.sh; rm -f "$1/tmp/customize.sh"'
+set -- --customize-hook='cp "'"$GUEST_DEB"'" "$1/tmp/tux-guest.deb" && chroot "$1" dpkg -i /tmp/tux-guest.deb && rm -f "$1/tmp/tux-guest.deb"' \
+    --customize-hook='cp "'"$FFMPEG_DEB"'" "$1/tmp/tux-ffmpeg.deb" && chroot "$1" env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends /tmp/tux-ffmpeg.deb man-db && rm -f "$1/tmp/tux-ffmpeg.deb"' \
+    --customize-hook='cp "'"$VA_DEB"'" "$1/tmp/tux-va.deb" && chroot "$1" dpkg -i /tmp/tux-va.deb && rm -f "$1/tmp/tux-va.deb"' \
+    --customize-hook='cp /tools/customize.sh "$1/tmp/customize.sh" && chroot "$1" sh -e /tmp/customize.sh && rm -f "$1/tmp/customize.sh"'
 if [ "$DESKTOP" = 1 ]; then
     set -- "$@" \
         --customize-hook='cp -a /tools/rootfs-desktop/. "$1"/' \
-        --customize-hook='cp /tools/customize-desktop.sh "$1/tmp/customize-desktop.sh"; chroot "$1" sh -e /tmp/customize-desktop.sh; rm -f "$1/tmp/customize-desktop.sh"'
+        --customize-hook='cp /tools/customize-desktop.sh "$1/tmp/customize-desktop.sh" && chroot "$1" sh -e /tmp/customize-desktop.sh && rm -f "$1/tmp/customize-desktop.sh"'
 fi
 
 # Snapshot Release files carry an old Valid-Until date

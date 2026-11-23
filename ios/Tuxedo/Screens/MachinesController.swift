@@ -456,8 +456,10 @@ final class MachinesController: ObservableObject {
             say(mode == .keepFiles ? MachineText.keptToast(m.name) : MachineText.deletedToast(m.name), showFiles: mode == .keepFiles ? kept : nil)
             refreshFiles()
         } catch let refusal as MachineGuard.Refusal {
+            TuxLog.log("machines", "remove of \(m.name) refused: \(refusal)")
             say(refusal.message)
         } catch {
+            TuxLog.log("machines", "remove of \(m.name) failed: \(error)")
             say(MachineText.removeFailed(m.name))
         }
     }
