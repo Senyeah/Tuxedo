@@ -47,7 +47,7 @@ struct SoundSituation: Equatable {
 }
 
 enum SoundDestination: Equatable {
-    /// The phone's audio output (its speaker, headphones or the display it is connected to).
+    /// The phone's audio output: the route the system chose (speaker, headphones, Bluetooth, USB or a display).
     case phone
     /// The link to the iPad, which plays it.
     case padLink
@@ -72,18 +72,11 @@ struct SoundDevicesState: Equatable {
     var helper = false
 }
 
-enum PhoneOutput: Equatable {
-    /// Whatever the system picks: headphones, a connected display, else the speaker.
-    case system
-    /// The built-in speaker, whatever is connected (`overrideOutputAudioPort(.speaker)`).
-    case builtInSpeaker
-}
-
 enum SoundRoutePolicy {
     static func plan(_ s: SoundSituation) -> SoundPlan {
         var present: UInt8 = SoundDevice.iphone.bit
         if s.padLinked { present |= SoundDevice.ipad.bit }
-        if s.phoneDisplay { present |= SoundDevice.iphoneDisplay.bit }
+        // No "iPhone display" output: "iPhone" follows the system's route, and that covers a display, Bluetooth and USB
         if s.padLinked && s.padDisplay { present |= SoundDevice.ipadDisplay.bit }
         var dest = [SoundDestination](repeating: .silent, count: SoundDevice.allCases.count)
         // A guest with no helper has the one card and never lists the iPad's: its sound follows the iPad, as it always did.
@@ -92,12 +85,6 @@ enum SoundRoutePolicy {
         dest[SoundDevice.iphoneDisplay.rawValue] = .phone
         dest[SoundDevice.ipadDisplay.rawValue] = .padLink
         return SoundPlan(present: present, destination: dest)
-    }
-
-    /// The phone has one audio route, so one local output sounds at a time (the engine lets the latest start win). With a
-    /// display connected the system sends sound to the display, so "iPhone" has to force the speaker.
-    static func phoneOutput(local: SoundDevice?, phoneDisplay: Bool) -> PhoneOutput {
-        local == .iphone && phoneDisplay ? .builtInSpeaker : .system
     }
 
     /// The outputs the iPad's "Play sound on" lists and what it shows as the choice.

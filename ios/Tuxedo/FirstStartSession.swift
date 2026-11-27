@@ -80,7 +80,6 @@ final class FirstStartSession: ObservableObject {
     // MARK: What the screens read
 
     var isActive: Bool { runner?.isActive == true }
-    var keepsAwake: Bool { isActive }
     var holdsPassword: Bool { password != nil }
     var panel: FirstStartRunner.PanelKind? { runner?.panel }
     /// The sheet is up: there is a panel and the person has not closed it.

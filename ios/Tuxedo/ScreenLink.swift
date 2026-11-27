@@ -229,13 +229,10 @@ final class ScreenLink: ObservableObject {
     private var loggedChroma: [Int] = []
     private let hardwareKeyboard: () -> Bool
     private var phoneTextWanted = false
-    private let setPhoneOutput: (PhoneOutput) -> String?
     /// What decides the guest's sound outputs, the plan made from it, what the guest reported, and the output that sounds on the phone.
     private var soundSituation = SoundSituation()
     private var soundPlan: SoundPlan?
     private var soundGuest = SoundGuestView()
-    private var soundLocal: SoundDevice?
-    private var phoneOutput: PhoneOutput?
     private var soundSent: [UInt8]?
 
     /// Messages from the iPad, counted for each connection.
@@ -244,31 +241,6 @@ final class ScreenLink: ObservableObject {
         /// Input messages the policy dropped.
         var gated = 0
         var gateLogged = false
-    }
-
-    /// Makes the phone's audio session send sound to the system's choice, or to the built-in speaker. Returns an error text.
-    /// iOS accepts `overrideOutputAudioPort` only in the playAndRecord category, so the speaker moves the app there and the
-    /// system's choice moves it back to playback (the category TuxApp sets).
-    nonisolated static func applyPhoneOutput(_ output: PhoneOutput) -> String? {
-        #if canImport(UIKit)
-        let session = AVAudioSession.sharedInstance()
-        do {
-            if output == .builtInSpeaker {
-                if session.category != .playAndRecord {
-                    try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker])
-                }
-                try session.overrideOutputAudioPort(.speaker)
-            } else if session.category == .playAndRecord {
-                try session.overrideOutputAudioPort(.none)
-                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            }
-            return nil
-        } catch {
-            return "\(error)"
-        }
-        #else
-        return nil
-        #endif
     }
 
     /// A hardware keyboard is attached to this device.
@@ -282,9 +254,7 @@ final class ScreenLink: ObservableObject {
 
     init(peers: ScreenPeers, engine: ScreenLinkEngine, advertise: Bool = true, transport: LinkTransportOverride = .current,
          hardwareKeyboard: @escaping () -> Bool = ScreenLink.keyboardAttached,
-         setPhoneOutput: @escaping (PhoneOutput) -> String? = ScreenLink.applyPhoneOutput,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.setPhoneOutput = setPhoneOutput
         self.hardwareKeyboard = hardwareKeyboard
         phoneHardware = hardwareKeyboard()
         self.transport = LinkTransportPolicy(role: .publisher, override: transport)
@@ -316,7 +286,6 @@ final class ScreenLink: ObservableObject {
             .sink { [weak self] on in MainActor.assumeIsolated { self?.phoneDisplayChanged(on) } }
             .store(in: &cancellables)
         engine.onSoundReport = { [weak self] in self?.soundReported() }
-        engine.onSoundLocal = { [weak self] dev in self?.soundLocalChanged(dev) }
         soundReported()
         // Paired devices and fallback keys both change what can link. `peersChanged` reads them again.
         Publishers.CombineLatest(peers.$peers, peers.$awareDevices)
@@ -854,7 +823,6 @@ final class ScreenLink: ObservableObject {
             LinkLog.log("sound: \(why): outputs \(names.joined(separator: " "))\(soundSituation.helper ? "" : " (the guest has no sound helper)")")
             engine.applySound(plan)
         }
-        updatePhoneOutput()
         sendSoundDevices(why)
     }
 
@@ -889,24 +857,6 @@ final class ScreenLink: ObservableObject {
         } else {
             sendSoundDevices("the guest reported")
         }
-    }
-
-    private func soundLocalChanged(_ dev: SoundDevice?) {
-        guard dev != soundLocal else { return }
-        soundLocal = dev
-        updatePhoneOutput()
-    }
-
-    /// One audio route for the app: "iPhone" with a display connected forces the speaker, and every other case takes the system's.
-    private func updatePhoneOutput() {
-        let out = SoundRoutePolicy.phoneOutput(local: soundLocal, phoneDisplay: soundSituation.phoneDisplay)
-        guard out != phoneOutput else { return }
-        if let why = setPhoneOutput(out) {
-            LinkLog.log("sound: phone output \(out) FAILED (\(why)); the sound stays on the system's route")
-            return
-        }
-        phoneOutput = out
-        LinkLog.log("sound: phone output \(out == .builtInSpeaker ? "built-in speaker" : "the system's choice") (sounding \(soundLocal?.id ?? "nothing"), display \(soundSituation.phoneDisplay))")
     }
 
     private func padChoseSound(_ wire: UInt8) {

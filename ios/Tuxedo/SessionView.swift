@@ -318,7 +318,7 @@ struct SessionView: View {
             if showing { HardwareKeys.releaseAll(); StickyKeys.shared.releaseAll() }
         }
         .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
+            KeepAwake.set(.screen, true)
             HardwareMouse.shared.start()
             VolumeClicks.shared.start()
             tux_vm_set_touch_mode(touchActive ? 1 : 0)

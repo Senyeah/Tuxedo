@@ -319,14 +319,7 @@ struct ScreenLinkLoopbackTests {
         let engine = FakeEngine()
         let display = DisplayRouter()
         let hardware = Box(false)
-        let outputs = Box([PhoneOutput]())
-        let outputFails = Box(0)
-        let link = ScreenLink(peers: peers, engine: engine, advertise: false, transport: .network, hardwareKeyboard: { hardware.with { $0 } },
-                              setPhoneOutput: { o in
-                                  if outputFails.with({ n -> Bool in if n > 0 { n -= 1; return true }; return false }) { return "denied" }
-                                  outputs.with { $0.append(o) }
-                                  return nil
-                              })
+        let link = ScreenLink(peers: peers, engine: engine, advertise: false, transport: .network, hardwareKeyboard: { hardware.with { $0 } })
         let phoneLayer = CAMetalLayer(), monitorLayer = CAMetalLayer()
         display.connect(UUID(), layer: phoneLayer, role: .device)
         link.attach(display: display)
@@ -492,10 +485,6 @@ struct ScreenLinkLoopbackTests {
         check(engine.soundPlans.last?.destination(of: .ipadDisplay) == .padLink, "iPad display plays on the iPad")
         ipad.connection.send(.displayAttached(false))
         wait("and goes") { engine.soundPlans.last?.present == 0b0011 }
-        // The phone's route: one local output, and "iPhone" with a display connected forces the speaker.
-        engine.onSoundLocal?(.iphone)
-        wait("the system's choice for the iPhone card alone") { outputs.with { $0.last } == .system }
-        outputFails.with { $0 = 1 } // the next ask of the system fails once
 
         // A second hello changes the size and the scale of the running link, with no new connection.
         ipad.connection.send(.hello(version: LinkMessage.protocolVersion, width: 1032, height: 1376, scale: 1.5, hevc: true))
@@ -533,14 +522,7 @@ struct ScreenLinkLoopbackTests {
         display.connect(monitorID, layer: monitorLayer, role: .external, screenPixels: CGSize(width: 1920, height: 1080))
         check(events.firstIndex(of: "stopMedia") != nil && events.firstIndex(of: "layer set") != nil
               && events.firstIndex(of: "stopMedia")! < events.firstIndex(of: "layer set")!, "sinks cleared before the layer is set: \(events)")
-        check(engine.soundPlans.last?.present == 0b0111, "a display on the iPhone: its sound output exists: \(String(describing: engine.soundPlans.last))")
-        settle(0.2)
-        check(outputs.with { $0.last } == .system, "the system refused the speaker: the route stays as it was")
-        engine.onSoundLocal?(nil)
-        engine.onSoundLocal?(.iphone)
-        wait("the next change tries again, and the iPhone card forces the speaker (a display is connected)") { outputs.with { $0.last } == .builtInSpeaker }
-        engine.onSoundLocal?(.iphoneDisplay)
-        wait("the iPhone display output takes the system's route") { outputs.with { $0.last } == .system }
+        check(engine.soundPlans.last?.present == 0b0011, "a display on the iPhone adds no sound output: \(String(describing: engine.soundPlans.last))")
         wait("iPad paused") { ipad.has(.state(.paused)) }
         check(!display.isRemote && display.externalPixels == CGSize(width: 1920, height: 1080), "the wired monitor's pixels win")
         check(link.tool == nil && link.screenName == "Test iPad", "no take-back tool while a wire has the picture")

@@ -29,9 +29,9 @@ struct SoundRoutePolicyTests {
         p = plan(link: true)
         check(p.has(.iphone) && p.has(.ipad) && !p.has(.iphoneDisplay) && !p.has(.ipadDisplay), "an iPad is linked: iPhone and iPad")
         p = plan(phone: true)
-        check(p.has(.iphone) && p.has(.iphoneDisplay) && !p.has(.ipad), "a display on the iPhone: iPhone and iPhone display")
+        check(p.present == SoundDevice.iphone.bit, "a display on the iPhone: still only the iPhone, which follows the system's route")
         p = plan(link: true, phone: true, pad: true)
-        check(p.present == 0b1111, "all four")
+        check(p.present == 0b1011, "all but the iPhone display")
         p = plan(pad: true)
         check(!p.has(.ipadDisplay) && p.has(.iphone) && !p.has(.ipad), "an iPad display with no iPad link does not exist")
         p = plan(link: true, pad: false)
@@ -53,12 +53,6 @@ struct SoundRoutePolicyTests {
         check(p.destination(of: .iphone) == .phone, "no helper and no iPad: the phone")
         p = plan(link: true, helper: true)
         check(p.destination(of: .iphone) == .phone, "a helper and an iPad linked: iPhone stays on the phone")
-
-        // the phone's audio route
-        check(SoundRoutePolicy.phoneOutput(local: .iphone, phoneDisplay: true) == .builtInSpeaker, "iPhone with a display: the speaker is forced")
-        check(SoundRoutePolicy.phoneOutput(local: .iphone, phoneDisplay: false) == .system, "iPhone with no display: the system's choice (headphones too)")
-        check(SoundRoutePolicy.phoneOutput(local: .iphoneDisplay, phoneDisplay: true) == .system, "iPhone display: the system sends it to the display")
-        check(SoundRoutePolicy.phoneOutput(local: nil, phoneDisplay: true) == .system, "nothing plays: the system's choice")
 
         // the iPad's panel
         var panel = SoundRoutePolicy.panel(.init(known: true, devices: 0b0011, current: 1, helper: true))

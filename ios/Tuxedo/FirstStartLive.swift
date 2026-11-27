@@ -30,7 +30,7 @@ extension FirstStartSession {
         hooks.saveLedger = { id, plan in Machines.shared.updateFirstStart(of: id, plan) }
         hooks.setIssue = { id, reason, detail in FirstStartSession.setSavedIssue(id, reason, detail) }
         hooks.dismissPrompt = { id in Machines.shared.updateAdditions(of: id) { $0.additionsPromptDismissed = true } }
-        hooks.keepAwake = { on in if on { UIApplication.shared.isIdleTimerDisabled = true } }
+        hooks.keepAwake = { on in KeepAwake.set(.setup, on) }
         hooks.context = { SessionAuth.recentContext() }
         hooks.log = { TuxLog.log("firststart", $0) }
         return FirstStartSession(secrets: KeychainSecrets(), hooks: hooks, device: Device.name)

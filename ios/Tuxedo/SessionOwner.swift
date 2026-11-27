@@ -113,9 +113,7 @@ final class SessionOwner: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncAdditionsPhase() } }
             .store(in: &cancellables)
-        firstStart.awake = { [weak self] on in
-            if on { UIApplication.shared.isIdleTimerDisabled = true } else { self?.screenKeepsAwake() }
-        }
+        firstStart.awake = { on in KeepAwake.set(.setup, on) }
         // After the change: the value read inside is then the new one.
         display.$externalPixels.dropFirst()
             .receive(on: DispatchQueue.main)
@@ -295,7 +293,7 @@ final class SessionOwner: ObservableObject {
 
     /// The input the screen holds: it goes when the screen goes, the machine stays.
     private func releaseScreenInput() {
-        UIApplication.shared.isIdleTimerDisabled = firstStart.keepsAwake
+        KeepAwake.set(.screen, false)
         tux_vm_screen_touch_cancel()
         tux_vm_set_touch_mode(0)
         StickyKeys.shared.releaseAll()
@@ -513,9 +511,6 @@ final class SessionOwner: ObservableObject {
         }
     }
 
-    /// Setup is over: the screen sleeps again unless the machine's own screen is up.
-    private func screenKeepsAwake() { UIApplication.shared.isIdleTimerDisabled = screenClose != nil }
-
     // MARK: Additions sheets
 
     /// Opens the wizard now, or when Details has closed.
@@ -565,8 +560,9 @@ final class SessionOwner: ObservableObject {
             guard !Task.isCancelled else { return }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+        KeepAwake.set(.machine, true) // a lock suspends the app, and the machine with it
         if !core.screenAway {
-            UIApplication.shared.isIdleTimerDisabled = true
+            KeepAwake.set(.screen, true)
             HardwareMouse.shared.start()
         }
         let ram = GuestMemory.prepare(machine)
@@ -728,7 +724,7 @@ final class SessionOwner: ObservableObject {
         StickyKeys.shared.releaseAll()
         HardwareKeys.releaseAll()
         HardwareMouse.shared.stop()
-        UIApplication.shared.isIdleTimerDisabled = false
+        for reason in [KeepAwake.Reason.machine, .screen, .setup] { KeepAwake.set(reason, false) }
         gate.end() // no machine runs: the wallet locks
         KeychainStore.shared.setUnlocked(false)
         FolderSession.shared.end()

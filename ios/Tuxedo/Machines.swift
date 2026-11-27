@@ -337,13 +337,13 @@ final class Machines: ObservableObject {
         let token = board.begin([machine.id], .exporting)
         exportToken = token
         let noticeID = notices.post(MachineNotice(kind: .exporting, machine: machine.name, progress: 0))
-        UIApplication.shared.isIdleTimerDisabled = true // a locked screen would suspend the app mid-way
+        KeepAwake.set(.export, true) // a locked screen would suspend the app mid-way
         Task {
             defer {
                 if board.end(token) { // not cancelled: the cancel already cleared all this
                     exporting = nil
                     exportToken = nil
-                    UIApplication.shared.isIdleTimerDisabled = false
+                    KeepAwake.set(.export, false)
                 }
             }
             do {
@@ -366,7 +366,7 @@ final class Machines: ObservableObject {
         guard let token = exportToken, board.end(token) else { return }
         exportToken = nil
         exporting = nil
-        UIApplication.shared.isIdleTimerDisabled = false
+        KeepAwake.set(.export, false)
         notices.first(.exporting).map { notices.post(MachineNotice(kind: .exportStopped, machine: $0.machine), replacing: $0.id) }
     }
 

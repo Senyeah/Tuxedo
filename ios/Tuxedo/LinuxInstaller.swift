@@ -552,7 +552,7 @@ final class LinuxInstaller: ObservableObject {
     /// Awake only while work runs; iOS gives a little time when the app leaves.
     private func updateIdle() {
         let active = queue.ordered.contains { [.downloading, .checking, .preparing, .finishing].contains($0.state.phase) } // not while it only waits
-        UIApplication.shared.isIdleTimerDisabled = active
+        KeepAwake.set(.install, active)
         if active {
             if grace == .invalid {
                 grace = UIApplication.shared.beginBackgroundTask(withName: "Tuxedo Linux install") {
