@@ -98,7 +98,35 @@ final class SessionOwner: ObservableObject {
     /// Closes the screen that shows the session (the root's `running`); nil while the screen is away.
     private var screenClose: (() -> Void)?
 
+    private var memoryWarnings: UInt64 = 0
+    private var lastHost = [UInt64](repeating: 0, count: Int(TUX_VM_HOST_N))
+    private var lastFlushes: UInt64 = 0
+
+    /// One line each second: what the system gave the machine. A lag report needs it at the time of the lag.
+    private func logHost(_ heat: ProcessInfo.ThermalState) {
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        tux_vm_host_env(Int32(heat.rawValue), lowPower ? 1 : 0, memoryWarnings)
+        var host = [UInt64](repeating: 0, count: Int(TUX_VM_HOST_N))
+        tux_vm_host(&host)
+        var perf = [UInt64](repeating: 0, count: Int(TUX_VM_PERF_N))
+        tux_vm_perf(&perf)
+        let d = zip(host, lastHost).map { $0 &- $1 }
+        let flushes = perf[6] >= lastFlushes ? perf[6] - lastFlushes : perf[6] // a new machine counts from 0
+        lastHost = host
+        lastFlushes = perf[6]
+        let cpus = (0..<min(Int(host[5]), Int(TUX_VM_HOST_N) - 6)).map { String(d[6 + $0]) }.joined(separator: " ")
+        TuxLog.log("host", "cpu \(d[0]) ms, on performance cores \(d[0] > 0 ? d[1] * 100 / d[0] : 0)%, guest cpus \(cpus) ms, "
+                     + "stalls \(d[2]) (\(d[3]) ms), thermal \(Self.thermalLabel(heat)), low power \(lowPower ? "on" : "off"), "
+                     + "full flushes \(flushes), memory warnings \(memoryWarnings)")
+    }
+
     private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.memoryWarnings += 1
+                TuxLog.log("host", "memory warning")
+            }
+        }
         // Not weakly captured from a view: the owner and these objects live as long as the app.
         additions.$promptRequest
             .compactMap { $0 }
@@ -681,6 +709,7 @@ final class SessionOwner: ObservableObject {
                 break
             }
             tick += 1
+            logHost(heat)
             if tick % 10 == 0 {
                 let gpuFrames = tux_vm_gpu_frames()
                 TuxLog.log("perf", "blocks/s \(String(format: "%.0f", blocksPerSecond)), GPU frames/10s \(gpuFrames &- lastGPUFrames), "

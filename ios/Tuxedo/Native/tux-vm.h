@@ -57,6 +57,12 @@ uint64_t tux_vm_blocks(void);            /* blocks the CPUs entered */
    entries by cause (chain fill, kick, exception, interrupt, cached target, cache miss). Zeros when no machine runs. */
 #define TUX_VM_PERF_N 15
 void tux_vm_perf(uint64_t out[TUX_VM_PERF_N]);
+/* Host statistics (host/hoststat.h), counters that only rise. out[0] process CPU ms, [1] of that on performance cores,
+   [2] stalls, [3] their ms, [4] the longest, [5] guest CPU count, [6..] ms of each guest CPU thread. */
+#define TUX_VM_HOST_N 22
+void tux_vm_host(uint64_t out[TUX_VM_HOST_N]);
+/* What the guest reads at /.tux/host: ProcessInfo's thermal state (0...3), Low Power Mode, memory warnings so far. */
+void tux_vm_host_env(int thermal, int low_power, uint64_t mem_warnings);
 /* Where CPU i runs now (not exact), 0 when there is none. */
 uint64_t tux_vm_cpu_pc(int i);
 uint64_t tux_vm_net_frames(int sent);    /* Ethernet frames out (sent = 1) and in */

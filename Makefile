@@ -29,7 +29,7 @@ DEV = $(B)/vgpu_metal.o $(B)/gicv3.o $(B)/timer.o $(B)/pl011.o $(B)/pl031.o $(B)
       $(B)/virtio.o $(B)/virtio_blk.o $(B)/virtio_net.o $(B)/virtio_rng.o $(B)/virtio_input.o $(B)/virtio_gpu.o $(B)/virtio_snd.o $(B)/virtio_balloon.o $(B)/virtio_hvcodec.o $(B)/xhci.o $(B)/pl061.o $(B)/fdt.o $(B)/guest_ram.o $(B)/virt.o $(B)/virt_fdt.o $(B)/ocores_i2c.o $(B)/devstatus.o \
       $(B)/virtio_fs.o $(B)/fs_server.o $(B)/safe_path.o $(GFX_OBJ)
 ENGINE = $(CORE) $(HOST)
-VM = $(B)/vm.o $(B)/linux_boot.o $(B)/status.o $(B)/sound.o $(B)/additions.o
+VM = $(B)/vm.o $(B)/linux_boot.o $(B)/status.o $(B)/sound.o $(B)/additions.o $(B)/hoststat.o
 # hvcodec, the guest's video codecs (host/vcodec.m, tuxvm --vcodec), on VideoToolbox.
 VT_FRAMEWORKS = -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation -framework IOSurface
 VT_OBJ = $(B)/vt_decode.o $(B)/vt_caps.o
@@ -498,7 +498,7 @@ IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/dep
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp $(if $(GFX),-DHV_GFX=1)
 IB = build/ios
 IOS_GFX_DIR ?= $(GFX_ROOT)/ios
-IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c host/sound.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
+IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/hoststat.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c host/sound.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
           $(wildcard devices/*.c)
 # hvcodec, for a machine's Video encode setting. The app links VideoToolbox for it (ios/project.yml).
 IOS_VCODEC_OBJ = $(IB)/host/vcodec.o $(IB)/host/vt_decode.o $(IB)/host/vt_caps.o $(IB)/host/screen_encoder.o # the last: the screen link's HEVC encoder

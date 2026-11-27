@@ -26,6 +26,8 @@
 #include <unistd.h>
 
 #include "additions.h"
+#include "hoststat.h"
+#include "share.h"
 #include "audio_mac.h"
 #include "sound.h"
 #include "dispatch.h"
@@ -739,11 +741,19 @@ void hv_vm_cpu_qos(void) {
     if (c != QOS_CLASS_DEFAULT) pthread_set_qos_class_self_np(c, 0);
 }
 
+static int host_page(char *buf, size_t size) { return hv_hoststat_text(buf, size, hv_vm_machine()->stats.flush_full); }
+
+void hv_vm_cpu_started(unsigned index) {
+    hv_share_host_page = host_page;
+    hv_hoststat_cpu(index);
+}
+
 /* CPUs 1 and up: run whenever PSCI CPU_ON starts them; the machine stops with CPU 0. */
 static void *secondary_thread(void *arg) {
     HvCpu *c = arg;
     pthread_setname_np("tux-cpu");
     hv_vm_cpu_qos();
+    hv_vm_cpu_started(c->index);
     int r = hv_run(c);
     if (!c->halted)
         fprintf(stderr, "tuxvm: cpu %u stopped (%s) at pc %llx el%u\n", c->index, hv_vm_reason_name(r),
@@ -763,6 +773,7 @@ static void *cpu0_thread(void *unused) {
     (void)unused;
     pthread_setname_np("tux-cpu0");
     hv_vm_cpu_qos();
+    hv_vm_cpu_started(0);
     int r = hv_vm_run_cpu0();
     /* Finish CPU activity before flushing or telling the UI the Mac stopped.
        CPU 0 can also leave for a fatal execution error. */

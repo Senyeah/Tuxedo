@@ -21,6 +21,7 @@
 #include "fs_server.h"
 #include "vcodec.h"
 #include "audio_mac.h"
+#include "hoststat.h"
 #include "sound.h"
 
 #include <arpa/inet.h>
@@ -407,6 +408,14 @@ uint64_t tux_vm_blocks(void) {
     pthread_rwlock_unlock(&api_lock);
     return result;
 }
+void tux_vm_host(uint64_t out[TUX_VM_HOST_N]) {
+    HvHostStat s;
+    hv_hoststat_read(&s);
+    memset(out, 0, TUX_VM_HOST_N * sizeof out[0]);
+    out[0] = s.cpu_ms, out[1] = s.pcore_ms, out[2] = s.stalls, out[3] = s.stall_ms, out[4] = s.stall_max_ms, out[5] = (uint64_t)s.ncpu;
+    for (int i = 0; i < s.ncpu && 6 + i < TUX_VM_HOST_N; i++) out[6 + i] = s.vcpu_ms[i];
+}
+void tux_vm_host_env(int thermal, int low_power, uint64_t mem_warnings) { hv_hoststat_set_env(thermal, low_power, mem_warnings); }
 void tux_vm_perf(uint64_t out[TUX_VM_PERF_N]) {
     memset(out, 0, TUX_VM_PERF_N * sizeof out[0]);
     pthread_rwlock_rdlock(&api_lock);
