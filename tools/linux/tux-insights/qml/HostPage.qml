@@ -65,7 +65,7 @@ ResourcePanel {
             {v: na(fmt.fixed(m.host_cpuCores, 2) + " cores"), l: "App CPU use", t: root.ok ? fmt.exact(m.h_host_cpu_ms) + " ms of CPU time in total" : ""},
             {v: na(m.host_pshare >= 0 ? fmt.percent(m.host_pshare) : fmt.na()), l: "Share on performance cores"},
             {v: na(fmt.num(m.h_host_footprint_mb) + " MB"), l: "Footprint"},
-            {v: na(m.h_host_avail_mb >= 0 ? fmt.num(m.h_host_avail_mb) + " MB" : fmt.na()), l: "Memory left" || m.h_host_avail_mb < 0}
+            {v: na(m.h_host_avail_mb >= 0 ? fmt.num(m.h_host_avail_mb) + " MB" : fmt.na()), l: "Memory left"}
         ]
     }
 

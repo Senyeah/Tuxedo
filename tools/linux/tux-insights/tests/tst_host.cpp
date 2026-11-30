@@ -89,6 +89,18 @@ private slots:
         // an HTML error page from some other server
         QVERIFY(!parseHost("<html><body>404</body></html>").valid);
     }
+    void versions()
+    {
+        HostData one = parseHost("{\"v\":1,\"uptime_ms\":1}");
+        QVERIFY(one.valid);
+        QVERIFY(!one.newer);
+        HostData two = parseHost("{\"v\":2,\"uptime_ms\":1}");
+        QVERIFY(!two.valid);
+        QVERIFY(two.newer);
+        HostData zero = parseHost("{\"v\":0}");
+        QVERIFY(!zero.valid);
+        QVERIFY(!zero.newer);
+    }
     void pretty()
     {
         const QByteArray out = prettyJson("{\"b\":1,\"a\":{\"x\":[1,2],\"e\":{},\"s\":\"q,{:\\\"}\"}}");

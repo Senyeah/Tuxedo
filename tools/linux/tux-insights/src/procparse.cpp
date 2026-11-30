@@ -165,7 +165,8 @@ bool parseDiskstats(const QByteArray &data, const QByteArray &dev, DiskStat &out
             out.inFlight = v[8];
             out.ioMs = v[9];
             out.weightedMs = v[10];
-            if (n >= 18) {
+            // 11 basic, 4 discard and 2 flush numbers; older kernels have fewer
+            if (n >= 17) {
                 out.flushes = v[15];
                 out.flushMs = v[16];
             }

@@ -149,7 +149,8 @@ private slots:
         QCOMPARE(Fmt::bytes(999), QString("999 B"));
         QCOMPARE(Fmt::kb(1000), QString("1.0 MB"));
         QCOMPARE(Fmt::bitsPerSec(15000), QString("120.0 Kbps"));
-        QCOMPARE(Fmt::duration(90061), QString("1:01:01:01"));
+        QCOMPARE(Fmt::duration(90061), QString("1 d 01:01:01"));
+        QCOMPARE(Fmt::duration(3725), QString("01:02:05"));
         QCOMPARE(Fmt::raw(1234567), QString("1,234,567"));
         QCOMPARE(Fmt::rate(9100000), QString("9.1 M/s"));
         QCOMPARE(Fmt::rate(4100), QString("4.1 k/s"));
@@ -211,9 +212,18 @@ private slots:
         c.setView(0, "gpu");
         QTRY_VERIFY_WITH_TIMEOUT(c.gpuProcs().size() >= 3, 5000);
         QVERIFY(c.videoProcs().size() >= 1);
-        QVERIFY(c.readFile("/proc/stat").startsWith("cpu"));
-        QVERIFY(c.readFile("/etc/passwd").contains("Only"));
-        QVERIFY(c.readFile("/proc/nothing").contains("No such file"));
+        QSignalSpy file(&c, &Controller::fileRead);
+        auto ask = [&](const QString &p) {
+            file.clear();
+            c.readFile(p);
+            [&] { QTRY_VERIFY_WITH_TIMEOUT(file.count() == 1, 5000); }();
+            return file.last().at(1).toString();
+        };
+        QVERIFY(ask("/proc/stat").startsWith("cpu"));
+        QVERIFY(ask("/etc/passwd").contains("Only"));
+        QVERIFY(ask("/proc/../etc/passwd").contains("Only"));
+        QVERIFY(ask("/proc/nothing").contains("No such file"));
+        QVERIFY(ask("/proc/258/fd/8").contains("No such file")); // a link to /dev/dri leaves /proc
     }
 
     void controllerWithoutHost()

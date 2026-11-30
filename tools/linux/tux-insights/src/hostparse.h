@@ -25,6 +25,7 @@ struct HostThread {
 struct HostData {
     bool valid = false;
     int version = 0;
+    bool newer = false; // the host sends a format version this app does not know
     QHash<QString, double> n;
     QHash<QString, QString> s;
     QVector<HostVcpu> vcpus;

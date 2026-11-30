@@ -91,9 +91,11 @@ Controller::Controller(const FsRoot &fs, const QString &hostSource, QObject *par
     connect(&m_thread, &QThread::finished, m_sampler, &QObject::deleteLater);
     connect(m_sampler, &Sampler::snapshotReady, this, &Controller::ingest, Qt::QueuedConnection);
     connect(m_sampler, &Sampler::hostReady, this, &Controller::ingestHost, Qt::QueuedConnection);
+    connect(m_sampler, &Sampler::rawReady, this, &Controller::fileRead, Qt::QueuedConnection);
     m_thread.start();
     QMetaObject::invokeMethod(m_sampler, "start", Qt::QueuedConnection);
     set("host.ok", false);
+    set("host.newer", false);
 }
 
 Controller::~Controller()
@@ -172,21 +174,9 @@ QStringList Controller::rawFiles() const
             "/sys/devices/system/cpu", "/sys/bus/pci/devices"};
 }
 
-QString Controller::readFile(const QString &path) const
+void Controller::readFile(const QString &path)
 {
-    if (!path.startsWith("/proc") && !path.startsWith("/sys"))
-        return QStringLiteral("Only /proc and /sys files can be shown.");
-    const QByteArray p = path.toLocal8Bit();
-    QByteArray data = m_fs.read(p.constData(), 1 << 20);
-    if (data.isEmpty()) {
-        QStringList l = m_fs.listDir(p.constData());
-        if (!l.isEmpty())
-            return l.join('\n');
-        if (!m_fs.exists(p.constData()))
-            return QStringLiteral("No such file: %1").arg(path);
-        return QStringLiteral("(empty)");
-    }
-    return QString::fromUtf8(data);
+    QMetaObject::invokeMethod(m_sampler, "readRaw", Qt::QueuedConnection, Q_ARG(QString, path));
 }
 
 // ---- guest samples
@@ -560,6 +550,7 @@ void Controller::ingestHost(const HostData &h)
     if (!h.valid) {
         m_host = HostData();
         m_hostPrev = HostData();
+        set("host.newer", h.newer);
         m_vcpuRate.clear();
         set("host.ok", false);
         m_hostThreads.setRows({});
@@ -568,6 +559,7 @@ void Controller::ingestHost(const HostData &h)
             emit hostChanged();
         return;
     }
+    set("host.newer", false);
     m_hostPrev = h.reset ? HostData() : m_host;
     m_host = h;
     set("host.detail", h.num("detail") > 0);
@@ -600,8 +592,8 @@ void Controller::ingestHost(const HostData &h)
 
             const double dCpu = dd(h.num("host.cpu_ms"), p.num("host.cpu_ms"));
             const double dP = dd(h.num("host.pcore_ms"), p.num("host.pcore_ms"));
-            // 0 pcore_ms means the host does not say
-            const bool pKnown = h.num("host.pcore_ms") > 0;
+            // a host with core types always sends pcores, so a 0 there is real
+            const bool pKnown = h.has("host.pcores") || h.num("host.pcore_ms") > 0;
             const double share = dCpu > 0 && pKnown ? std::min(100.0, dP / dCpu * 100.0) : 0.0;
             set("host.pshare", pKnown ? share : -1.0);
             set("host.cpuCores", dCpu / (dtH * 1000.0));

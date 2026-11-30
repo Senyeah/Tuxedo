@@ -7,5 +7,6 @@ Kirigami.InlineMessage {
     Layout.fillWidth: true
     visible: !m.host_ok
     type: Kirigami.MessageType.Information
-    text: "The host page is not available, so host values show Not available."
+    text: m.host_newer === true ? "This version of Tuxedo sends a newer host page. Update Tuxedo Insights."
+                                : "The host page is not available, so host values show Not available."
 }

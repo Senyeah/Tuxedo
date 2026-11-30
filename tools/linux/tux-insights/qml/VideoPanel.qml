@@ -45,10 +45,10 @@ ResourcePanel {
     }
 
     SectionTitle {
-        text: "Processes with a VA-API device open"
+        text: "Processes using VA-API"
     }
     ProcTable {
         procs: ins.videoProcs
-        empty: "No process you can see uses VA-API"
+        empty: "No process you can see uses VA-API, for decode or encode"
     }
 }
