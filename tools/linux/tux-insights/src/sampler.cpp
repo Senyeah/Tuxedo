@@ -123,6 +123,36 @@ void Sampler::sampleNow()
     tick();
 }
 
+// The Raw tab viewer: on this thread, so a slow file cannot stall the window, and cut at 256 KB
+void Sampler::readRaw(const QString &path)
+{
+    constexpr int cap = 256 * 1024;
+    const QString clean = QDir::cleanPath(path);
+    QString text;
+    if (clean != "/proc" && clean != "/sys" && !clean.startsWith("/proc/") && !clean.startsWith("/sys/")) {
+        text = QStringLiteral("Only /proc and /sys files can be shown.");
+    } else {
+        const QString rel = m_fs.resolve(clean);
+        if (rel.isEmpty()) {
+            text = QStringLiteral("No such file, or it leaves /proc and /sys: %1").arg(clean);
+        } else {
+            const QByteArray p = rel.toLocal8Bit();
+            QByteArray data = m_fs.read(p.constData(), cap + 1);
+            if (data.isEmpty()) {
+                const QStringList l = m_fs.listDir(p.constData());
+                text = l.isEmpty() ? QStringLiteral("(empty)") : l.join('\n');
+            } else {
+                const bool cut = data.size() > cap;
+                data.truncate(cap);
+                text = QString::fromUtf8(data);
+                if (cut)
+                    text += QStringLiteral("\n\nShowing the first 256 KB");
+            }
+        }
+    }
+    emit rawReady(path, text);
+}
+
 void Sampler::tick()
 {
     emit snapshotReady(collect());

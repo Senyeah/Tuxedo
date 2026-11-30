@@ -10,6 +10,7 @@ RowLayout {
     property var first: []
     property var second: []
     property int columns: 2
+    property real ratio: 1.5
     spacing: Kirigami.Units.gridUnit * 2
     Layout.fillWidth: true
 
@@ -38,7 +39,7 @@ RowLayout {
         Layout.alignment: Qt.AlignTop
         visible: root.second.length > 0
         Layout.fillWidth: true
-        Layout.preferredWidth: 1.5
+        Layout.preferredWidth: root.ratio
         Repeater {
             model: root.second.length
             delegate: Stat {

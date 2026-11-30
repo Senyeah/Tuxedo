@@ -77,8 +77,8 @@ QString Fmt::ms(double v)
 QString Fmt::duration(double secs)
 {
     qint64 t = qint64(secs);
-    return QStringLiteral("%1:%2:%3:%4")
-        .arg(t / 86400)
+    const QString days = t >= 86400 ? QStringLiteral("%1 d ").arg(t / 86400) : QString();
+    return days + QStringLiteral("%1:%2:%3")
         .arg((t / 3600) % 24, 2, 10, QLatin1Char('0'))
         .arg((t / 60) % 60, 2, 10, QLatin1Char('0'))
         .arg(t % 60, 2, 10, QLatin1Char('0'));

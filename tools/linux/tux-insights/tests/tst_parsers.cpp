@@ -70,6 +70,53 @@ private slots:
         QCOMPARE(findDisk("259 0 nvme0n1 1 2 3 4 5 6 7 8 9 10 11\n259 1 nvme0n1p1 1 2 3 4 5 6 7 8 9 10 11\n"), QByteArray("nvme0n1"));
     }
 
+    void diskstatsFlushFields()
+    {
+        // Linux 6.12: 11 basic, 4 discard and 2 flush numbers after the name
+        const QByteArray modern = "253 0 vda 8823 3006 1067112 2694 439098 46805 4461805 180292 4 53361 199882 2275 0 32944939 155 32940 16755\n";
+        DiskStat d;
+        QVERIFY(parseDiskstats(modern, "vda", d));
+        QCOMPARE(d.reads, quint64(8823));
+        QCOMPARE(d.weightedMs, quint64(199882));
+        QCOMPARE(d.inFlight, quint64(4));
+        QCOMPARE(d.flushes, quint64(32940));
+        QCOMPARE(d.flushMs, quint64(16755));
+        // a 4.18 kernel has 4 discard numbers and no flush numbers, an old one 11 numbers only
+        DiskStat o;
+        QVERIFY(parseDiskstats("253 0 vda 8823 3006 1067112 2694 439098 46805 4461805 180292 0 53361 199882 2275 0 32944939 155\n", "vda", o));
+        QCOMPARE(o.flushes, quint64(0));
+        QCOMPARE(o.ioMs, quint64(53361));
+        DiskStat e;
+        QVERIFY(parseDiskstats("253 0 vda 8823 3006 1067112 2694 439098 46805 4461805 180292 0 53361 199882\n", "vda", e));
+        QCOMPARE(e.flushes, quint64(0));
+        QCOMPARE(e.weightedMs, quint64(199882));
+        // the 14 field line of Linux 4.18 to 5.4
+        DiskStat f;
+        QVERIFY(parseDiskstats("8 0 sda 1 2 3 4 5 6 7 8 9 10 11 12 13 14\n", "sda", f));
+        QCOMPARE(f.flushes, quint64(0));
+        QVERIFY(!parseDiskstats("8 0 sda 1 2 3\n", "sda", f));
+    }
+
+    void resolveStaysInsideProcAndSys()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QDir(dir.path()).mkpath("proc/sub");
+        QFile f(dir.path() + "/proc/sub/ok");
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+        f.close();
+        QFile::link("/etc", dir.path() + "/proc/evil");
+        QFile::link("sub/ok", dir.path() + "/proc/inner");
+        const FsRoot fs(dir.path());
+        QCOMPARE(fs.resolve("/proc/sub/ok"), QString("/proc/sub/ok"));
+        QCOMPARE(fs.resolve("/proc/inner"), QString("/proc/sub/ok"));
+        QCOMPARE(fs.resolve("/proc/evil"), QString());
+        QCOMPARE(fs.resolve("/proc/../proc/evil/hostname"), QString());
+        QCOMPARE(fs.resolve("/proc/sub/../../etc"), QString());
+        QCOMPARE(fs.resolve("/proc/nothing"), QString());
+    }
+
     void netdev()
     {
         NetStat n;

@@ -14,6 +14,7 @@ QQC2.SplitView {
         property alias text: area.text
         property alias headerExtra: extra.data
         property alias flick: scroll
+        property alias textArea: area
         spacing: 0
         RowLayout {
             Layout.margins: Kirigami.Units.gridUnit
@@ -54,21 +55,52 @@ QQC2.SplitView {
         QQC2.SplitView.preferredWidth: root.width * 0.45
         QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 12
         title: "Host page"
-        text: m.host_ok ? ins.hostJson : "Not available"
-        Connections {
-            target: hostPane
-            function onTextChanged() {
-                // keep the scroll position when the JSON refreshes
-            }
+        property bool paused: false
+        // The text stays while it is selected, scrolled or paused, so reading and copying work
+        readonly property bool busy: paused || textArea.selectionStart !== textArea.selectionEnd || flick.contentItem.contentY > 1
+        function refresh(force) {
+            const t = m.host_ok ? ins.hostJson : "Not available"
+            if (t !== text && (force || !busy))
+                text = t
         }
+        Component.onCompleted: refresh(true)
+        Connections {
+            target: ins
+            function onHostChanged() { hostPane.refresh(false) }
+        }
+        headerExtra: [
+            Item {
+                Layout.fillWidth: true
+            },
+            QQC2.CheckBox {
+                text: "Pause"
+                checked: hostPane.paused
+                onToggled: hostPane.paused = checked
+            },
+            QQC2.Button {
+                text: "Refresh"
+                onClicked: hostPane.refresh(true)
+            }
+        ]
     }
     Pane {
         id: filePane
         QQC2.SplitView.fillWidth: true
         title: "File"
         property string path: "/proc/stat"
-        function load() { text = ins.readFile(path) }
+        function load() { ins.readFile(path) }
         Component.onCompleted: load()
+        Connections {
+            target: ins
+            function onFileRead(p, t) {
+                if (p !== filePane.path || t === filePane.text)
+                    return
+                const sv = filePane.flick.contentItem
+                const y = sv.contentY
+                filePane.text = t
+                sv.contentY = y
+            }
+        }
         headerExtra: [
             QQC2.ComboBox {
                 id: combo
@@ -98,12 +130,7 @@ QQC2.SplitView {
             running: live.checked
             interval: 1000
             repeat: true
-            onTriggered: {
-                const sv = filePane.flick.contentItem
-                const y = sv.contentY
-                filePane.load()
-                sv.contentY = y
-            }
+            onTriggered: filePane.load()
         }
     }
 }

@@ -13,6 +13,7 @@ ColumnLayout {
     spacing: 0
     Layout.minimumWidth: Kirigami.Units.gridUnit * 6
     Layout.fillWidth: true
+    Layout.preferredWidth: Kirigami.Units.gridUnit * 8
 
     QQC2.Label {
         text: root.value

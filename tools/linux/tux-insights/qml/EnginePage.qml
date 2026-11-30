@@ -96,6 +96,7 @@ ResourcePanel {
         opacity: 0.8
     }
     StatGrid {
+        ratio: 1
         visible: ins.detail && root.detailOn
         first: [
             {v: fmt.percent(m.engine_translatePct), l: "Time translating", t: fmt.exact(m.h_engine_translate_ms) + " ms in total"},

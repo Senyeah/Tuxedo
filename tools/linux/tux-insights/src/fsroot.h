@@ -22,6 +22,8 @@ public:
     QStringList listDir(const char *path) const;
     QByteArray readLink(const char *path) const;
     bool exists(const char *path) const;
+    // The real path of a file under this root if it stays inside /proc or /sys, else "".
+    QString resolve(const QString &path) const;
 
 private:
     void rebase();

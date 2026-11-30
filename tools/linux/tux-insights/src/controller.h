@@ -59,7 +59,8 @@ public:
     // tab: 0 Task Manager 1 Engine 2 Host 3 Kernel 4 Raw. page: the Task Manager page.
     Q_INVOKABLE void setView(int tab, const QString &page);
     Q_INVOKABLE void setHidden(bool hidden);
-    Q_INVOKABLE QString readFile(const QString &path) const;
+    // The answer comes as fileRead(); the read runs on the sampler thread.
+    Q_INVOKABLE void readFile(const QString &path);
     Q_INVOKABLE QString thermalText(int v) const;
 
     // For tests
@@ -72,6 +73,7 @@ signals:
     void detailChanged();
     void cpusChanged();
     void procsChanged();
+    void fileRead(const QString &path, const QString &text);
 
 private:
     void set(const QString &key, const QVariant &v);

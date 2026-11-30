@@ -4,7 +4,9 @@
 #include <QDir>
 #include <QFileInfo>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -146,6 +148,26 @@ bool FsRoot::exists(const char *path) const
     char full[512];
     struct stat st;
     return fullPath(m_base, path, full, sizeof full) && ::stat(full, &st) == 0;
+}
+
+QString FsRoot::resolve(const QString &path) const
+{
+    char full[PATH_MAX], canon[PATH_MAX], base[PATH_MAX];
+    const QByteArray p = path.toLocal8Bit();
+    if (!fullPath(m_base, p.constData(), full, sizeof full) || !::realpath(full, canon))
+        return {};
+    if (!::realpath(m_base.empty() ? "/" : m_base.c_str(), base))
+        return {};
+    QByteArray c(canon);
+    const QByteArray b(base);
+    if (b != "/") {
+        if (!c.startsWith(b))
+            return {};
+        c = c.mid(b.size());
+    }
+    if (c == "/proc" || c == "/sys" || c.startsWith("/proc/") || c.startsWith("/sys/"))
+        return QString::fromLocal8Bit(c);
+    return {};
 }
 
 } // namespace ins

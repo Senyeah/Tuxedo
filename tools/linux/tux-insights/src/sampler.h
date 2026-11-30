@@ -92,10 +92,12 @@ public slots:
     void setWants(int wants);
     void setDetail(bool on);
     void sampleNow();
+    void readRaw(const QString &path);
 
 signals:
     void snapshotReady(ins::Snapshot s);
     void hostReady(ins::HostData h);
+    void rawReady(QString path, QString text);
 
 private:
     void tick();

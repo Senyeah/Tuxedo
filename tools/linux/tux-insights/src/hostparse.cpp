@@ -99,8 +99,10 @@ HostData parseHost(const QByteArray &json)
         return d;
     QJsonObject root = doc.object();
     d.version = root.value("v").toInt(0);
-    if (d.version < 1)
+    if (d.version != 1) {
+        d.newer = d.version > 1;
         return d;
+    }
     d.valid = true;
     d.pretty = prettyJson(json);
 
