@@ -129,6 +129,34 @@ static _Atomic uint64_t total_contexts, total_messages, total_proto_errors;
 static _Atomic int64_t live_frames, live_sessions;
 static _Atomic uint64_t all_frame_bytes, all_wire_bytes, all_packet_bytes;
 static _Atomic int in_background; /* hv_vcodec_set_background: no new sessions */
+/* Insights: work done, by direction */
+static _Atomic int64_t dec_live, enc_live;
+static _Atomic uint64_t dec_frames, enc_frames, dec_ns, dec_bytes, enc_bytes;
+/* the encoder is asynchronous: busy while any frame is in it */
+static pthread_mutex_t enc_busy_mu = PTHREAD_MUTEX_INITIALIZER;
+static int enc_busy_n;
+static uint64_t enc_busy_t0, enc_busy_ns;
+
+static uint64_t vc_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+static void enc_busy(int delta) {
+    pthread_mutex_lock(&enc_busy_mu);
+    uint64_t now = vc_now_ns();
+    if (enc_busy_n > 0) enc_busy_ns += now - enc_busy_t0;
+    enc_busy_t0 = now;
+    enc_busy_n += delta;
+    if (enc_busy_n < 0) enc_busy_n = 0;
+    pthread_mutex_unlock(&enc_busy_mu);
+}
+
+void hv_vcodec_work(HvVcodecWork *w) {
+    w->dec_sessions = atomic_load(&dec_live), w->enc_sessions = atomic_load(&enc_live);
+    w->dec_frames = atomic_load(&dec_frames), w->enc_frames = atomic_load(&enc_frames);
+    w->dec_ns = atomic_load(&dec_ns), w->dec_bytes = atomic_load(&dec_bytes), w->enc_bytes = atomic_load(&enc_bytes);
+    pthread_mutex_lock(&enc_busy_mu);
+    w->enc_ns = enc_busy_ns + (enc_busy_n > 0 ? vc_now_ns() - enc_busy_t0 : 0);
+    pthread_mutex_unlock(&enc_busy_mu);
+}
 
 void hv_vcodec_stats(HvVcodecStats *s) {
     s->contexts = atomic_load(&total_contexts);
@@ -327,6 +355,7 @@ static Session *session_new(Ctx *c, int kind, uint32_t *id, int *all) {
         memset(s, 0, sizeof *s);
         pthread_mutex_unlock(&c->mu);
         s->kind = kind, s->gen = new_gen(c);
+        atomic_fetch_add(kind == KIND_DEC ? &dec_live : &enc_live, 1);
         pthread_mutex_init(&s->mu, NULL);
         pthread_cond_init(&s->cv, NULL);
         *id = s->gen << 8 | (i + 1);
@@ -351,6 +380,7 @@ static void dec_drop(Ctx *c, Session *s) {
 
 static void session_free(Ctx *c, Session *s) {
     if (s->kind == KIND_NONE) return;
+    atomic_fetch_sub(s->kind == KIND_DEC ? &dec_live : &enc_live, 1);
     dec_drop(c, s);
     if (s->fmt) CFRelease(s->fmt);
     free(s->conv);
@@ -453,7 +483,7 @@ static int do_dec_open(Ctx *c, const HvVcHeader *req, const uint8_t *p) {
     return ok(c, req, &r, sizeof r);
 }
 
-static int do_dec_frame(Ctx *c, const HvVcHeader *req, const uint8_t *p) {
+static int dec_frame(Ctx *c, const HvVcHeader *req, const uint8_t *p) {
     HvVcDecFrame d;
     if (req->len < sizeof d) return fail(c, req, HV_VC_E_INVAL, "DEC_FRAME is too short");
     memcpy(&d, p, sizeof d);
@@ -504,7 +534,16 @@ static int do_dec_frame(Ctx *c, const HvVcHeader *req, const uint8_t *p) {
     }
     if (!(r.handle = frame_put(c, pb, fmt, range))) return fail(c, req, HV_VC_E_LIMIT, "frame memory at the limit: free some");
     c->decoded++;
+    atomic_fetch_add(&dec_frames, 1);
+    atomic_fetch_add(&dec_bytes, len);
     return ok(c, req, &r, sizeof r);
+}
+
+static int do_dec_frame(Ctx *c, const HvVcHeader *req, const uint8_t *p) {
+    uint64_t t0 = vc_now_ns();
+    int r = dec_frame(c, req, p);
+    atomic_fetch_add(&dec_ns, vc_now_ns() - t0);
+    return r;
 }
 
 /* ---- encode ---- */
@@ -567,8 +606,11 @@ static void enc_output(void *ref, void *frame_ref, OSStatus st, VTEncodeInfoFlag
         s->npk++;
         s->pk_bytes += p->data_len + p->h.extradata_len;
         atomic_fetch_add(&all_packet_bytes, p->data_len + p->h.extradata_len);
+        atomic_fetch_add(&enc_frames, 1);
+        atomic_fetch_add(&enc_bytes, p->data_len);
     }
     s->pending--;
+    enc_busy(-1);
     pthread_cond_broadcast(&s->cv);
     pthread_mutex_unlock(&s->mu);
 }
@@ -764,12 +806,16 @@ static int do_enc_frame(Ctx *c, const HvVcHeader *req, const uint8_t *p) {
     pthread_mutex_lock(&s->mu);
     if (s->nin < 3) s->in_pts[s->nin++] = f.pts;
     pthread_mutex_unlock(&s->mu);
+    enc_busy(1); /* before the call: its callback can come first */
     pthread_mutex_lock(&c->mu);
     OSStatus st = VTCompressionSessionEncodeFrame(s->enc, fr->pb, CMTimeMake(f.pts, s->timescale),
                                                   f.duration > 0 ? CMTimeMake(f.duration, s->timescale) : kCMTimeInvalid, props, NULL, NULL);
     pthread_mutex_unlock(&c->mu);
     if (props) CFRelease(props);
-    if (st != noErr) return vt_fail(c, req, "encode", st);
+    if (st != noErr) {
+        enc_busy(-1);
+        return vt_fail(c, req, "encode", st);
+    }
     if (f.flags & HV_VC_ENC_FRAME_FREE) frame_drop(c, fr);
     /* after the call: its callback can come first, and only this thread reads pending while it is below 0 */
     pthread_mutex_lock(&s->mu);
@@ -1297,4 +1343,9 @@ void hv_vcodec_stop(void) {
     close(listen_fd);
     listen_fd = -1;
     unlink(listen_path);
+}
+
+void hv_vcodec_insights(HvVcodecWork *w, HvVcodecStats *s) {
+    hv_vcodec_work(w);
+    hv_vcodec_stats(s);
 }

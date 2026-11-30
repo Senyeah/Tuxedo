@@ -10,6 +10,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 #define DISK_IO_CHUNK (128u << 20)
@@ -94,7 +95,7 @@ void hv_disk_close(HvDisk *d) {
     d->fd = d->wfd = -1;
 }
 
-int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
+static int disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
     if (off > d->size || len > d->size - off) return -1;
     if (d->map) {
         memcpy(buf, d->map + off, len);
@@ -113,7 +114,7 @@ int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
     return 0;
 }
 
-int hv_disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
+static int disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
     if (d->readonly || off > d->size || len > d->size - off) return -1;
     if (d->map) {
         memcpy(d->map + off, buf, len);
@@ -137,7 +138,7 @@ int hv_disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
 
 /* HV_FLUSH: 0 fsync; 1 nothing here, what was written is safe in the host's cache as long as the
    host runs; 2 fcntl(F_BARRIERFSYNC). */
-int hv_disk_flush(HvDisk *d) {
+static int disk_flush(HvDisk *d) {
     if (d->readonly || d->map) return 0; /* a swap disk's content does not outlive the machine */
     switch (hv_knob[HV_K_FLUSH]) {
     case 1: return 0;
@@ -154,4 +155,29 @@ int hv_disk_discard(HvDisk *d, uint64_t off, uint64_t len) {
     struct fpunchhole ph = {.fp_flags = 0, .reserved = 0, .fp_offset = (off_t)lo, .fp_length = (off_t)(hi - lo)};
     if (fcntl(d->fd, F_PUNCHHOLE, &ph) == 0) return 0;
     return errno == ENOTSUP ? 0 : -1;
+}
+
+static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
+    uint64_t t0 = now_ns();
+    int r = disk_read(d, off, buf, len);
+    __atomic_fetch_add(&d->reads, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&d->read_bytes, len, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&d->read_ns, now_ns() - t0, __ATOMIC_RELAXED);
+    return r;
+}
+
+int hv_disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
+    uint64_t t0 = now_ns();
+    int r = disk_write(d, off, buf, len);
+    __atomic_fetch_add(&d->writes, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&d->write_bytes, len, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&d->write_ns, now_ns() - t0, __ATOMIC_RELAXED);
+    return r;
+}
+
+int hv_disk_flush(HvDisk *d) {
+    __atomic_fetch_add(&d->flushes, 1, __ATOMIC_RELAXED);
+    return disk_flush(d);
 }

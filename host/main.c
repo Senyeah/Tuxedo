@@ -5,6 +5,7 @@
 #include "sound.h"
 #include "net_slirp.h"
 #include "vcodec.h"
+#include "insights.h"
 #include <time.h>
 /* tuxvm: boots a Linux guest on the macOS host. See usage() for the flags. */
 #include <CoreFoundation/CoreFoundation.h>
@@ -1208,6 +1209,7 @@ int main(int argc, char **argv) {
                      .codec_ops = vcodec == 2 && !dump_dtb ? hv_vcodec_device_ops() : NULL};
     if (getenv("HV_JIT_MB")) vc.jit_bytes = (size_t)atoi(getenv("HV_JIT_MB")) << 20; /* debugging: a small region flushes often */
     hv_prof_register = hv_prof_register_thread;
+    hv_insights_video = hv_vcodec_insights;
     char err[256];
     if (share_folder) {
         char sock[256];

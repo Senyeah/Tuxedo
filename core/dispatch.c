@@ -458,6 +458,7 @@ static int wait_for_interrupt(HvCpu *cpu) {
     /* Sleep until the next timer event or until a device thread has work for us. */
     hv_big_unlock(m); /* let the other CPUs run while this one sleeps */
     park(cpu);
+    __atomic_store_n(&p->in_wfi, 1, __ATOMIC_RELAXED);
     /* A thread on another CPU often has something for this one microseconds later
        (a pipe, a wake-up IPI), and waking a sleeping host
        thread takes far longer than that: watch for it a little first. HV_WFI_SPIN: microseconds. */
@@ -487,10 +488,13 @@ static int wait_for_interrupt(HvCpu *cpu) {
     }
     p->wake_pending = 0;
     pthread_mutex_unlock(&p->wake_mu);
+    __atomic_store_n(&p->in_wfi, 0, __ATOMIC_RELAXED);
     hv_big_lock(m); /* parked meanwhile: the holder may wait for this CPU (see run_loop) */
     unpark(cpu);
     m->stats.wfi++;
     m->stats.wfi_ticks += mach_absolute_time() - t0;
+    p->wfi++;
+    p->wfi_ticks += mach_absolute_time() - t0;
     m->tick(m, cpu);
     return 0;
 }

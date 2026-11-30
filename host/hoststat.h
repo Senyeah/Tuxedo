@@ -24,6 +24,10 @@ typedef struct {
 /* The calling thread runs guest CPU `index`. The first call starts the stall watch. */
 void hv_hoststat_cpu(unsigned index);
 void hv_hoststat_set_env(int thermal, int low_power, uint64_t mem_warnings);
+/* The class (qos_class_t) the thread of guest CPU `index` runs at. */
+unsigned hv_hoststat_cpu_qos(unsigned index);
+/* Called about once a second from the stall watch. */
+extern void (*hv_hoststat_each_second)(void);
 void hv_hoststat_read(HvHostStat *out);
 /* "key value" lines for the guest. Returns the length. */
 int hv_hoststat_text(char *buf, size_t size, uint64_t jit_flushes);

@@ -60,4 +60,6 @@ void hv_status_reset(uint64_t (*now_ms)(void));
 /* GET /.tux/host (share.c): the engine sets it; it writes "key value" lines and returns the length. 404 while it is NULL.
    It is here because the engine and the share server both link status.c. */
 extern int (*hv_status_host_page)(char *buf, size_t size);
+/* GET /.tux/insights (share.c): a malloc'd JSON page, or NULL (404). detail: the query asked for detailed counters. */
+extern char *(*hv_status_insights_page)(int detail);
 #endif

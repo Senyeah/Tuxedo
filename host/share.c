@@ -856,6 +856,14 @@ static int secrets_route(Conn *c, Request *r, const char *path) {
 
 static int serve_tux(Conn *c, Request *r) {
     const char *what = r->path + strlen(TUX_PREFIX);
+    if (!strcmp(what, "insights") && !strcmp(r->method, "GET")) {
+        if (body_discard(c, r) != 0) return -1;
+        char *page = hv_status_insights_page ? hv_status_insights_page(strstr(r->query, "detail=1") != NULL) : NULL;
+        if (!page) return respond_empty(c, r, 404, "Not Found");
+        int rc = respond(c, r, 200, "OK", "Content-Type: application/json\r\nCache-Control: no-store\r\n", page, strlen(page));
+        free(page);
+        return rc;
+    }
     if (!strcmp(what, "host") && !strcmp(r->method, "GET")) {
         if (body_discard(c, r) != 0) return -1;
         if (!hv_status_host_page) return respond_empty(c, r, 404, "Not Found");

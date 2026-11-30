@@ -204,6 +204,8 @@ typedef struct HvPerCpu {
     uint32_t ijc_seq;            /* odd while it checks a block's mapping in its TLB and caches it (hv_ijc_fill_checked) */
     uint32_t thread;             /* its host thread (mach_port_t), for --stats: is a CPU waited for running at all */
     uint8_t phase;               /* for --stats, what a CPU others wait on is doing: HV_PHASE_* */
+    uint8_t in_wfi;              /* asleep in WFI now (Insights) */
+    uint64_t wfi, wfi_ticks;     /* this CPU's WFI sleeps and host ticks in them (Insights) */
     HvTlbStash stash[HV_STASHES];
     uint64_t stash_clock;
 } HvPerCpu;

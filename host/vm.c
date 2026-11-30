@@ -27,6 +27,7 @@
 
 #include "additions.h"
 #include "hoststat.h"
+#include "insights.h"
 #include "audio_mac.h"
 #include "sound.h"
 #include "dispatch.h"
@@ -777,8 +778,27 @@ void hv_vm_cpu_qos(unsigned index) {
 
 static int host_page(char *buf, size_t size) { return hv_hoststat_text(buf, size, hv_vm_machine()->stats.flush_full); }
 
+void hv_vm_insights_devs(HvInsightsDevs *d) {
+    *d = (HvInsightsDevs){0};
+    d->gpu_frames = hv_vm_gpu_frames();
+    d->disk = disk.fd >= 0 ? &disk : NULL;
+#ifdef HV_GFX
+    HvVgpuVirgl *r = virgl;
+    if (r) {
+        HvVgpuVirglStats s;
+        hv_vgpu_virgl_stats(r, &s);
+        d->gpu_accel = 1;
+        snprintf(d->renderer, sizeof d->renderer, "%s", s.gl_renderer);
+        d->gpu_requests = s.requests, d->gpu_errors = s.errors, d->gpu_fences = s.fences, d->gpu_busy_ms = s.busy_ms;
+        d->gpu_longest_ms = s.longest_ms, d->shader_hits = s.cache_hits, d->shader_misses = s.cache_misses;
+    }
+#endif
+}
+
 void hv_vm_cpu_started(unsigned index) {
     hv_status_host_page = host_page;
+    hv_status_insights_page = hv_insights_json;
+    hv_hoststat_each_second = hv_insights_second;
     hv_hoststat_cpu(index);
 }
 

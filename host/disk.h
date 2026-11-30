@@ -14,6 +14,8 @@ typedef struct HvDisk {
     uint32_t hole;   /* host filesystem block: the unit F_PUNCHHOLE works in; 0: no discard */
     uint8_t *map;    /* a mapped disk (hv_disk_open_swap): reads and writes are copies, and fd is not used */
     const char *serial; /* virtio-blk GET_ID; NULL: the default */
+    /* Insights: counted with atomics, as several virtio-blk workers call in */
+    uint64_t reads, writes, read_bytes, write_bytes, read_ns, write_ns, flushes;
 } HvDisk;
 
 int hv_disk_open(HvDisk *d, const char *path, uint64_t offset, int readonly);

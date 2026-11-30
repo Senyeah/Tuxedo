@@ -3,6 +3,7 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <sys/resource.h>
@@ -16,6 +17,8 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static thread_act_t threads[HV_HOSTSTAT_CPUS];
 static uint64_t gone_ms[HV_HOSTSTAT_CPUS]; /* the time of earlier threads of the slot: a restart makes new ones */
 static int ncpu;
+static unsigned cpu_qos[HV_HOSTSTAT_CPUS];
+void (*hv_hoststat_each_second)(void);
 static uint64_t start_ns;
 static _Atomic uint64_t stalls, stall_ms, stall_max_ms, mem_warnings;
 static _Atomic int thermal = -1, low_power = -1;
@@ -36,7 +39,8 @@ static void *watch(void *unused) {
     (void)unused;
     pthread_setname_np("tux-hoststat");
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
-    for (;;) {
+    for (unsigned tick = 1;; tick++) {
+        if (tick % 50 == 0 && hv_hoststat_each_second) hv_hoststat_each_second();
         uint64_t t0 = now_ns();
         usleep(20000);
         uint64_t late = (now_ns() - t0) / 1000000;
@@ -61,6 +65,9 @@ void hv_hoststat_cpu(unsigned index) {
     pthread_mutex_lock(&mu);
     gone_ms[index] += thread_ms(threads[index]);
     threads[index] = pthread_mach_thread_np(pthread_self());
+    qos_class_t q = QOS_CLASS_UNSPECIFIED;
+    pthread_get_qos_class_np(pthread_self(), &q, NULL);
+    cpu_qos[index] = (unsigned)q;
     if ((int)index >= ncpu) ncpu = (int)index + 1;
     pthread_mutex_unlock(&mu);
 }
@@ -101,4 +108,11 @@ int hv_hoststat_text(char *buf, size_t size, uint64_t jit_flushes) {
                       (unsigned long long)s.stalls, (unsigned long long)s.stall_ms, (unsigned long long)s.stall_max_ms, s.thermal,
                       s.low_power, (unsigned long long)s.mem_warnings, (unsigned long long)jit_flushes);
     return n < (int)size ? n : (int)size - 1;
+}
+
+unsigned hv_hoststat_cpu_qos(unsigned index) {
+    pthread_mutex_lock(&mu);
+    unsigned q = index < HV_HOSTSTAT_CPUS ? cpu_qos[index] : 0;
+    pthread_mutex_unlock(&mu);
+    return q;
 }

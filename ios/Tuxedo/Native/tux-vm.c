@@ -20,6 +20,7 @@
 #include "vm.h"
 #include "fs_server.h"
 #include "vcodec.h"
+#include "insights.h"
 #include "audio_mac.h"
 #include "hoststat.h"
 #include "sound.h"
@@ -224,6 +225,7 @@ int tux_vm_boot_linux(const char *firmware, const char *disk, uint64_t ram_mb, i
                     .codec_ops = encode ? hv_vcodec_device_ops() : NULL,
                     .jit_rx = jit->rx_addr, .jit_rw = jit->rw_addr, .jit_bytes = jit->size};
     hv_net_set_vcodec_socket(encode ? vcodec_socket() : NULL); /* 10.0.2.4:8470 */
+    hv_insights_video = hv_vcodec_insights;
     fprintf(stderr, "tux: booting Linux with %d CPUs, %llu MB RAM, a %zu MB JIT region%s%s%s\n", cpus,
             (unsigned long long)ram_mb, jit->size >> 20, accel ? ", graphics acceleration" : "", accel && video ? ", video decode" : "",
             encode ? ", video encode" : "");

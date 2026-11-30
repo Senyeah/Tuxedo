@@ -28,6 +28,15 @@ typedef struct {
 } HvVcodecStats;
 void hv_vcodec_stats(HvVcodecStats *s);
 
+/* Insights: sessions now, and counters of the work done. enc_ns is the time with a frame in any encoder. */
+typedef struct {
+    int64_t dec_sessions, enc_sessions;
+    uint64_t dec_frames, enc_frames, dec_ns, enc_ns, dec_bytes, enc_bytes;
+} HvVcodecWork;
+void hv_vcodec_work(HvVcodecWork *w);
+/* Both of the above, in the shape of hv_insights_video. */
+void hv_vcodec_insights(HvVcodecWork *w, HvVcodecStats *s);
+
 /* Tests only. The time for the rest of a message, and the longest ENC_PACKET wait (defaults 30000 and 10000 ms). */
 void hv_vcodec_set_timeouts(int message_ms, uint32_t wait_ms);
 /* Tests only, with no connection open: the process-wide frame, message and packet budgets in bytes (0: the default). */

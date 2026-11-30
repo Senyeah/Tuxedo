@@ -276,3 +276,4 @@ void hv_status_reset(uint64_t (*now_ms)(void)) {
 }
 
 int (*hv_status_host_page)(char *buf, size_t size);
+char *(*hv_status_insights_page)(int detail);
