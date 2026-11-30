@@ -1,0 +1,7 @@
+Name:	kworker/u12:2-events_unbound
+Tgid:	91
+Uid:	0	0	0	0
+VmRSS:	0 kB
+Cpus_allowed_list:	1
+voluntary_ctxt_switches:	3203
+nonvoluntary_ctxt_switches:	191

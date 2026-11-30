@@ -1,0 +1,7 @@
+Name:	irqbalance
+Tgid:	382
+Uid:	0	0	0	0
+VmRSS:	4100 kB
+Cpus_allowed_list:	0-5
+voluntary_ctxt_switches:	6970
+nonvoluntary_ctxt_switches:	482

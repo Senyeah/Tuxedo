@@ -1,0 +1,7 @@
+Name:	migration/2
+Tgid:	32
+Uid:	0	0	0	0
+VmRSS:	0 kB
+Cpus_allowed_list:	2
+voluntary_ctxt_switches:	2425
+nonvoluntary_ctxt_switches:	132

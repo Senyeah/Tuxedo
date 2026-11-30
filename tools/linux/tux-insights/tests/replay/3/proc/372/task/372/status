@@ -1,0 +1,7 @@
+Name:	ffmpeg
+Tgid:	372
+Uid:	1000	1000	1000	1000
+VmRSS:	88000 kB
+Cpus_allowed_list:	0-5
+voluntary_ctxt_switches:	7841
+nonvoluntary_ctxt_switches:	937

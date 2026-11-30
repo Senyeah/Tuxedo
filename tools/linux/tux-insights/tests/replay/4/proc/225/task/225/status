@@ -1,0 +1,7 @@
+Name:	tux-guest-agent
+Tgid:	225
+Uid:	0	0	0	0
+VmRSS:	9800 kB
+Cpus_allowed_list:	0-5
+voluntary_ctxt_switches:	4965
+nonvoluntary_ctxt_switches:	325

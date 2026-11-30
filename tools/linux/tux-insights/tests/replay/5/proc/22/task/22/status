@@ -1,0 +1,7 @@
+Name:	ksoftirqd/2
+Tgid:	22
+Uid:	0	0	0	0
+VmRSS:	0 kB
+Cpus_allowed_list:	4
+voluntary_ctxt_switches:	2301
+nonvoluntary_ctxt_switches:	122

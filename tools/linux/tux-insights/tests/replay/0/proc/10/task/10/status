@@ -1,0 +1,7 @@
+Name:	dd
+Tgid:	10
+Uid:	0	0	0	0
+VmRSS:	    2368 kB
+Cpus_allowed_list:	0-5
+voluntary_ctxt_switches:	551
+nonvoluntary_ctxt_switches:	20

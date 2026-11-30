@@ -1,0 +1,269 @@
+{
+ "v": 1,
+ "uptime_ms": 736512,
+ "detail": true,
+ "host": {
+  "model": "iPhone19,2",
+  "os": "27.3",
+  "pcores": 2,
+  "ecores": 4,
+  "thermal": 1,
+  "low_power": 0,
+  "mem_warnings": 0,
+  "cpu_ms": 2915245,
+  "pcore_ms": 1204904,
+  "stalls": 13,
+  "stall_ms": 1910,
+  "stall_max_ms": 412,
+  "footprint_mb": 4911,
+  "avail_mb": 1232,
+  "threads": [
+   {
+    "tid": 4611,
+    "name": "tux-cpu0",
+    "cpu_ms": 9363,
+    "qos": "ui",
+    "state": "running",
+    "pri": 47
+   },
+   {
+    "tid": 4612,
+    "name": "tux-cpu1",
+    "cpu_ms": 38363,
+    "qos": "ui",
+    "state": "waiting",
+    "pri": 47
+   },
+   {
+    "tid": 4613,
+    "name": "tux-cpu2",
+    "cpu_ms": 68923,
+    "qos": "utility",
+    "state": "running",
+    "pri": 31
+   },
+   {
+    "tid": 4614,
+    "name": "tux-cpu3",
+    "cpu_ms": 98523,
+    "qos": "utility",
+    "state": "waiting",
+    "pri": 31
+   },
+   {
+    "tid": 4615,
+    "name": "tux-cpu4",
+    "cpu_ms": 128223,
+    "qos": "background",
+    "state": "waiting",
+    "pri": 20
+   },
+   {
+    "tid": 4616,
+    "name": "tux-kicker",
+    "cpu_ms": 158143,
+    "qos": "default",
+    "state": "waiting",
+    "pri": 31
+   },
+   {
+    "tid": 4617,
+    "name": "tux-blk",
+    "cpu_ms": 188203,
+    "qos": "utility",
+    "state": "waiting",
+    "pri": 31
+   },
+   {
+    "tid": 4618,
+    "name": "tux-net",
+    "cpu_ms": 218183,
+    "qos": "utility",
+    "state": "waiting",
+    "pri": 31
+   },
+   {
+    "tid": 4619,
+    "name": "tux-gpu",
+    "cpu_ms": 248623,
+    "qos": "ui",
+    "state": "waiting",
+    "pri": 47
+   },
+   {
+    "tid": 4620,
+    "name": "tux-video",
+    "cpu_ms": 278363,
+    "qos": "utility",
+    "state": "waiting",
+    "pri": 37
+   },
+   {
+    "tid": 4621,
+    "name": "tux-display",
+    "cpu_ms": 308243,
+    "qos": "ui",
+    "state": "waiting",
+    "pri": 47
+   },
+   {
+    "tid": 4622,
+    "name": "tux-watch",
+    "cpu_ms": 338129,
+    "qos": "default",
+    "state": "waiting",
+    "pri": 31
+   },
+   {
+    "tid": 4623,
+    "name": "com.apple.main-thread",
+    "cpu_ms": 368163,
+    "qos": "ui",
+    "state": "waiting",
+    "pri": 47
+   }
+  ]
+ },
+ "vcpus": [
+  {
+   "i": 0,
+   "kind": "big",
+   "capacity": 1024,
+   "qos": "ui",
+   "state": "idle",
+   "el": 1,
+   "host_ms": 401270,
+   "wfi": 122134,
+   "wfi_ms": 281777
+  },
+  {
+   "i": 1,
+   "kind": "big",
+   "capacity": 1024,
+   "qos": "ui",
+   "state": "translate",
+   "el": 0,
+   "host_ms": 412233,
+   "wfi": 122374,
+   "wfi_ms": 280011
+  },
+  {
+   "i": 2,
+   "kind": "small",
+   "capacity": 384,
+   "qos": "utility",
+   "state": "idle",
+   "el": 1,
+   "host_ms": 419233,
+   "wfi": 122614,
+   "wfi_ms": 281811
+  },
+  {
+   "i": 3,
+   "kind": "small",
+   "capacity": 384,
+   "qos": "utility",
+   "state": "idle",
+   "el": 1,
+   "host_ms": 428233,
+   "wfi": 122854,
+   "wfi_ms": 281811
+  },
+  {
+   "i": 4,
+   "kind": "small",
+   "capacity": 384,
+   "qos": "background",
+   "state": "off",
+   "el": 0,
+   "host_ms": 437233,
+   "wfi": 120734,
+   "wfi_ms": 281811
+  },
+  {
+   "i": 5,
+   "kind": "small",
+   "capacity": 384,
+   "qos": "background",
+   "state": "translate",
+   "el": 0,
+   "host_ms": 448233,
+   "wfi": 123334,
+   "wfi_ms": 280011
+  }
+ ],
+ "engine": {
+  "jit_used_kb": 413804,
+  "jit_cap_kb": 1572864,
+  "blocks_live": 803434,
+  "blocks_max": 3145728,
+  "blocks_run": 9141612357,
+  "translations": 4020557,
+  "flush_smc": 40205,
+  "flush_ic": 136,
+  "flush_full": 5,
+  "ijc_resets": 30755,
+  "chained": 3018957,
+  "exceptions": 41316579,
+  "interrupts": 2016957,
+  "tlb_flushes": 3018557,
+  "wfi": 1211646,
+  "translate_ms": 81486,
+  "translated_insns": 90303468,
+  "host_words": 301854579,
+  "tr_waits": 1274,
+  "tr_wait_ms": 136,
+  "dev_waits": 4120,
+  "dev_wait_ms": 332,
+  "syncs": 91935,
+  "sync_ms": 2263,
+  "dispatch": {
+   "chain": 3018957,
+   "kick": 91812,
+   "exception": 4205468,
+   "irq": 204612,
+   "cached": 15300012,
+   "miss": 754812
+  }
+ },
+ "video": {
+  "contexts": 1,
+  "dec_sessions": 1,
+  "enc_sessions": 0,
+  "dec_frames": 12106,
+  "enc_frames": 0,
+  "dec_ms": 40515,
+  "enc_ms": 0,
+  "dec_bytes": 301994579,
+  "enc_bytes": 0,
+  "messages": 901666,
+  "errors": 0
+ },
+ "gpu": {
+  "accel": true,
+  "renderer": "Apple A20 GPU",
+  "frames": 41362,
+  "requests": 9034357,
+  "busy_ms": 202126,
+  "longest_ms": 812,
+  "errors": 0,
+  "fences": 402286,
+  "shader_hits": 3028,
+  "shader_misses": 201
+ },
+ "disk": {
+  "reads": 401506,
+  "writes": 90275,
+  "read_bytes": 4016545690,
+  "write_bytes": 903034579,
+  "read_ms": 40315,
+  "write_ms": 9104,
+  "flushes": 1219
+ },
+ "net": {
+  "tx_frames": 402086,
+  "rx_frames": 903066,
+  "dns_answered": 4014,
+  "dns_unanswered": 12
+ }
+}

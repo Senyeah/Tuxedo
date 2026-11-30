@@ -1,0 +1,7 @@
+Name:	NetworkManager
+Tgid:	216
+Uid:	0	0	0	0
+VmRSS:	21800 kB
+Cpus_allowed_list:	0-5
+voluntary_ctxt_switches:	4816
+nonvoluntary_ctxt_switches:	316

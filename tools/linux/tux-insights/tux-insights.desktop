@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tuxedo Insights
+GenericName=System Monitor
+Comment=Look at the machine, the engine and the host at a low level
+Exec=tux-insights
+Icon=tux-insights
+Terminal=false
+Categories=System;Monitor;
+Keywords=cpu;memory;kernel;task manager;monitor;
+StartupWMClass=tux-insights
