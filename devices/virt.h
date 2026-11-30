@@ -88,6 +88,12 @@ typedef struct HvVirt {
     void (*poll)(void);       /* host device work on CPU 0 each tick */
 } HvVirt;
 
+/* Guest CPUs 0 and 1 are "big" and the rest are "small", as the phone has 2 performance cores. Linux puts light work on
+   the small ones (capacity-dmips-mhz), and the host gives their threads a lower class. */
+#define HV_VIRT_BIG_CPUS 2
+#define HV_VIRT_SMALL_CAPACITY 384 /* of 1024: a fixed task ran about 2.7 times slower on an efficiency core */
+static inline int hv_virt_cpu_is_big(unsigned index) { return index < HV_VIRT_BIG_CPUS; }
+
 /* Builds the machine around m and ncpus CPUs (cpus is an array). root and mac may be NULL (no device then).
    folders: add the virtio-fs device for the Files folders (fs_server.h); without it the board is as before. */
 int hv_virt_create(HvVirt *b, HvMachine *m, HvCpu *cpus, int ncpus, uint64_t ram_size, HvDisk *root,

@@ -2,6 +2,7 @@
 #ifndef TUXVM_STATUS_H
 #define TUXVM_STATUS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "devstatus.h"
@@ -56,4 +57,7 @@ int hv_status_devices_changed(unsigned *gen);
 /* Tests: forget everything and read time from now_ms (NULL: the real clock). */
 void hv_status_reset(uint64_t (*now_ms)(void));
 
+/* GET /.tux/host (share.c): the engine sets it; it writes "key value" lines and returns the length. 404 while it is NULL.
+   It is here because the engine and the share server both link status.c. */
+extern int (*hv_status_host_page)(char *buf, size_t size);
 #endif

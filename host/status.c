@@ -274,3 +274,5 @@ void hv_status_reset(uint64_t (*now_ms)(void)) {
     pthread_mutex_unlock(&mu);
     atomic_fetch_add(&dev_gen, 1);
 }
+
+int (*hv_status_host_page)(char *buf, size_t size);

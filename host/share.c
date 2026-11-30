@@ -854,15 +854,13 @@ static int secrets_route(Conn *c, Request *r, const char *path) {
     return rc;
 }
 
-int (*hv_share_host_page)(char *buf, size_t size);
-
 static int serve_tux(Conn *c, Request *r) {
     const char *what = r->path + strlen(TUX_PREFIX);
     if (!strcmp(what, "host") && !strcmp(r->method, "GET")) {
         if (body_discard(c, r) != 0) return -1;
-        if (!hv_share_host_page) return respond_empty(c, r, 404, "Not Found");
+        if (!hv_status_host_page) return respond_empty(c, r, 404, "Not Found");
         char body[768];
-        int n = hv_share_host_page(body, sizeof body);
+        int n = hv_status_host_page(body, sizeof body);
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\nCache-Control: no-store\r\n", body, (size_t)n);
     }
     if (!strcmp(what, "display") && !strcmp(r->method, "GET")) {

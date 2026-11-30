@@ -6,7 +6,7 @@
 #include <stdlib.h>
 
 /* Fixed phandles: the root names the GIC before its node is written. */
-enum { PH_CLOCK = 1, PH_GIC = 2, PH_GPIO = 3, PH_AC = 4 };
+enum { PH_CLOCK = 1, PH_GIC = 2, PH_GPIO = 3, PH_AC = 4, PH_CPU0 = 16 /* and one for each CPU after it */ };
 
 /* GIC interrupt specifiers: <type number flags>. */
 #define SPI 0
@@ -212,6 +212,26 @@ uint8_t *hv_virt_build_fdt(const HvVirt *b, const char *bootargs, uint64_t initr
         hv_fdt_prop_str(f, "enable-method", "psci");
         hv_fdt_prop_str(f, "compatible", "arm,armv8");
         hv_fdt_prop_str(f, "device_type", "cpu");
+        if (b->ncpus > HV_VIRT_BIG_CPUS) { /* all big: no capacity and no map, as before */
+            hv_fdt_prop_u32(f, "capacity-dmips-mhz", hv_virt_cpu_is_big((unsigned)i) ? 1024 : HV_VIRT_SMALL_CAPACITY);
+            hv_fdt_prop_u32(f, "phandle", PH_CPU0 + (uint32_t)i);
+        }
+        hv_fdt_end(f);
+    }
+    if (b->ncpus > HV_VIRT_BIG_CPUS) { /* Linux reads a CPU's capacity only when cpu-map names the CPU */
+        hv_fdt_begin(f, "cpu-map");
+        for (int cl = 0; cl < 2; cl++) {
+            int first = cl ? HV_VIRT_BIG_CPUS : 0, end = cl ? b->ncpus : HV_VIRT_BIG_CPUS;
+            snprintf(node, sizeof node, "cluster%d", cl);
+            hv_fdt_begin(f, node);
+            for (int i = first; i < end; i++) {
+                snprintf(node, sizeof node, "core%d", i - first);
+                hv_fdt_begin(f, node);
+                hv_fdt_prop_u32(f, "cpu", PH_CPU0 + (uint32_t)i);
+                hv_fdt_end(f);
+            }
+            hv_fdt_end(f);
+        }
         hv_fdt_end(f);
     }
     hv_fdt_end(f);

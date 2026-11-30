@@ -108,7 +108,7 @@ int hv_vm_start(int cpu0, void (*on_exit)(int reason));
 /* Call on a thread before it runs guest code (hv_vm_start's threads do): see vm.c. */
 void hv_vm_prepare_cpu_thread(void);
 /* That, and the scheduling class the guest's CPUs run at. */
-void hv_vm_cpu_qos(void);
+void hv_vm_cpu_qos(unsigned index);
 /* The calling thread runs guest CPU `index`: host statistics count it (hoststat.h). */
 void hv_vm_cpu_started(unsigned index);
 /* Run CPU 0 on the calling thread (what hv_vm_start does on its own thread); returns its exit reason. */

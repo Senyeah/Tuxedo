@@ -10,8 +10,6 @@
    can't be made. */
 #define HV_SHARE_ADDR "10.0.2.4"
 int hv_share_start(const char *folder, const char *socket_path);
-/* GET /.tux/host: the engine sets it; it writes "key value" lines and returns the length. 404 while it is NULL. */
-extern int (*hv_share_host_page)(char *buf, size_t size);
 /* A Linux guest's wallet (secrets.c) has its own port and socket, beside socket_path, so the guest can keep
    that port to its user (tux-guest's firewall); port 80 does not serve it. 0, or -1 if the name is too long. */
 #define HV_SHARE_SECRETS_PORT 81
