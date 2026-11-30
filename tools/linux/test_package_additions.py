@@ -33,7 +33,7 @@ KEYRING = HERE / "tux-guest/usr/share/keyrings/tux-archive.gpg"
 DEPS_MAX_BYTES = 25_000_000
 SIGNED = {"InRelease", "Release.gpg", "SHA256SUMS", "SHA256SUMS.gpg"}
 TOP = {"install", "agent", "tux_additions_caps.py", "actions.json", "versions.json", "install-order.txt", "README.txt",
-       "desktop-labwc", "desktop-plasma", "SHA256SUMS", "SHA256SUMS.gpg", "tux-archive.gpg", "apt", "source"}
+       "desktop-labwc", "desktop-plasma", "swap", "SHA256SUMS", "SHA256SUMS.gpg", "tux-archive.gpg", "apt", "source"}
 REQUIRED_APPS = ["firefox", "chromium", "libreoffice", "thunderbird", "vlc", "mpv", "gimp", "inkscape", "kate", "git",
                  "build-essential", "python3-pip", "htop", "curl", "tmux", "neovim"]
 GROUPS = {"web", "office", "media", "graphics", "develop", "tools"}

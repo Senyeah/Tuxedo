@@ -5,6 +5,8 @@
 #include "disk.h"
 
 #include <fcntl.h>
+#include <string.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <stdlib.h>
@@ -14,6 +16,7 @@
 
 int hv_disk_open(HvDisk *d, const char *path, uint64_t offset, int readonly) {
     d->wfd = -1;
+    d->map = NULL;
     d->fd = open(path, readonly ? O_RDONLY : O_RDWR);
     if (d->fd < 0) return -1;
     struct stat st;
@@ -42,7 +45,50 @@ int hv_disk_open(HvDisk *d, const char *path, uint64_t offset, int readonly) {
     return 0;
 }
 
+#define SWAP_STEP (64ull << 20)
+
+/* An eighth less, in whole steps, and at least one step. */
+static uint64_t step_down(uint64_t size) {
+    uint64_t less = size / 8 / SWAP_STEP * SWAP_STEP;
+    return size - (less ? less : SWAP_STEP);
+}
+
+int hv_disk_open_swap(HvDisk *d, const char *path, uint64_t max_bytes, uint64_t min_bytes) {
+    *d = (HvDisk){.fd = -1, .wfd = -1};
+    uint64_t size = max_bytes / SWAP_STEP * SWAP_STEP;
+    min_bytes = min_bytes < SWAP_STEP ? SWAP_STEP : min_bytes;
+    /* the address space first: a PROT_NONE reservation costs nothing, and the map goes into it */
+    void *va = MAP_FAILED;
+    for (; size >= min_bytes; size = step_down(size))
+        if ((va = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0)) != MAP_FAILED) break;
+    if (va == MAP_FAILED) return -1;
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) goto fail;
+    unlink(path);
+    for (;;) { /* then the storage, all of it now */
+        fstore_t fs = {.fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_offset = 0, .fst_length = (off_t)size};
+        if (ftruncate(fd, 0) == 0 && fcntl(fd, F_PREALLOCATE, &fs) == 0 && ftruncate(fd, (off_t)size) == 0) break;
+        uint64_t smaller = step_down(size);
+        if (smaller < min_bytes) goto fail;
+        munmap((uint8_t *)va + smaller, size - smaller); /* the reservation shrinks with it */
+        size = smaller;
+    }
+    uint8_t *map = mmap(va, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+    if (map == MAP_FAILED) goto fail;
+    d->fd = fd;
+    d->map = map;
+    d->size = size;
+    d->serial = "tux-swap";
+    return 0;
+fail:
+    if (fd >= 0) close(fd);
+    munmap(va, size);
+    return -1;
+}
+
 void hv_disk_close(HvDisk *d) {
+    if (d->map) munmap(d->map, d->size);
+    d->map = NULL;
     if (d->fd >= 0) close(d->fd);
     if (d->wfd >= 0) close(d->wfd);
     d->fd = d->wfd = -1;
@@ -50,6 +96,10 @@ void hv_disk_close(HvDisk *d) {
 
 int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
     if (off > d->size || len > d->size - off) return -1;
+    if (d->map) {
+        memcpy(buf, d->map + off, len);
+        return 0;
+    }
     uint8_t *p = buf;
     while (len) {
         size_t count = len > DISK_IO_CHUNK ? DISK_IO_CHUNK : (size_t)len;
@@ -65,6 +115,13 @@ int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
 
 int hv_disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
     if (d->readonly || off > d->size || len > d->size - off) return -1;
+    if (d->map) {
+        memcpy(d->map + off, buf, len);
+        /* start the write-out now: the pages turn clean, and the system can drop them under pressure */
+        uintptr_t page = (uintptr_t)getpagesize(), lo = ((uintptr_t)(d->map + off)) & ~(page - 1);
+        msync((void *)lo, (size_t)((uintptr_t)(d->map + off + len) - lo), MS_ASYNC);
+        return 0;
+    }
     const uint8_t *p = buf;
     while (len) {
         size_t count = len > DISK_IO_CHUNK ? DISK_IO_CHUNK : (size_t)len;
@@ -81,7 +138,7 @@ int hv_disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
 /* HV_FLUSH: 0 fsync; 1 nothing here, what was written is safe in the host's cache as long as the
    host runs; 2 fcntl(F_BARRIERFSYNC). */
 int hv_disk_flush(HvDisk *d) {
-    if (d->readonly) return 0;
+    if (d->readonly || d->map) return 0; /* a swap disk's content does not outlive the machine */
     switch (hv_knob[HV_K_FLUSH]) {
     case 1: return 0;
     case 2: return fcntl(d->fd, F_BARRIERFSYNC) == -1 ? -1 : 0;

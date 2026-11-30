@@ -33,3 +33,18 @@ enum GuestMemoryRule {
         return Plan(askedMB: askedMB, ramMB: ram, storageRoomMB: storage, mappingRoomMB: mapping)
     }
 }
+
+/// The most a swap disk may take, the storage half of the rule; the engine then cuts it to the address space it finds.
+enum SwapDiskRule {
+    static let capMB: UInt64 = 16 << 10
+    static let leastMB: UInt64 = 256
+    static let stepMB: UInt64 = 64
+
+    /// `free`: free storage in bytes (0 or less: unknown, no disk). `ramMB`: guest RAM, which can fill a file of its own.
+    static func maxMB(free: Int64, ramMB: UInt64) -> UInt64 {
+        guard free > 0 else { return 0 }
+        let room = UInt64(max(free - GuestMemoryRule.reserveBytes, 0)) >> 20
+        let mb = min(room > ramMB ? room - ramMB : 0, capMB) / stepMB * stepMB
+        return mb >= leastMB ? mb : 0
+    }
+}

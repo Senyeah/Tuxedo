@@ -111,6 +111,8 @@ void hv_vm_prepare_cpu_thread(void);
 void hv_vm_cpu_qos(unsigned index);
 /* The calling thread runs guest CPU `index`: host statistics count it (hoststat.h). */
 void hv_vm_cpu_started(unsigned index);
+/* The swap disk of the running machine, in MB; 0: none. */
+uint64_t hv_vm_swap_mb(void);
 /* Run CPU 0 on the calling thread (what hv_vm_start does on its own thread); returns its exit reason. */
 int hv_vm_run_cpu0(void);
 /* Stop at the next block; the CPUs' threads end. */

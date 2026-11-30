@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Turns on the Tuxedo swap disk. Its content does not outlive the machine, so it is formatted at each start.
+set -u
+DEV=$(readlink -f /dev/vda0) || exit 0
+[ -b "$DEV" ] || exit 0
+NAME=${DEV#/dev/}
+if [ "$(cat "/sys/class/block/$NAME/serial" 2>/dev/null)" != tux-swap ]; then
+    echo "tux-swap: $DEV is not the Tuxedo swap disk" >&2
+    exit 1
+fi
+if ! grep -q "^$DEV " /proc/swaps; then
+    mkswap -L tux-swap "$DEV" >/dev/null || exit 1
+    swapon -p 100 "$DEV" || exit 1
+fi
+# Old swap files that the setup could not turn off while they were in use
+if [ -f /etc/tux/swap-remove ]; then
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        swapoff "$f" 2>/dev/null
+        [ -f "$f" ] && ! grep -q "^$f " /proc/swaps && rm -f -- "$f"
+    done < /etc/tux/swap-remove
+    rm -f /etc/tux/swap-remove
+fi
+exit 0

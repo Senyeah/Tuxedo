@@ -30,6 +30,40 @@ enum GuestMemory {
     }
 }
 
+/// The swap disk's file goes beside the disk. The engine unlinks it at once, so it goes away with the machine's run.
+enum SwapDisk {
+    static func freeBytes(_ machine: VirtualMachine) -> Int64 {
+        (try? machine.directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage ?? 0
+    }
+
+    /// Before a boot: the engine's settings, or none when the machine has no swap disk.
+    static func prepare(_ machine: VirtualMachine, ramMB: UInt64) {
+        let mb = machine.swapDisk == true ? SwapDiskRule.maxMB(free: freeBytes(machine), ramMB: ramMB) : 0
+        guard mb > 0 else {
+            unsetenv("HV_SWAP_FILE")
+            unsetenv("HV_SWAP_MB")
+            if machine.swapDisk == true { TuxLog.log("session", "swap disk: no room in storage") }
+            return
+        }
+        setenv("HV_SWAP_FILE", machine.directory.appendingPathComponent("swap.tmp").path, 1)
+        setenv("HV_SWAP_MB", String(mb), 1)
+        TuxLog.log("session", "swap disk: at most \(mb) MB of storage")
+    }
+
+    /// What the wizard can promise: the running disk, or what a start would get now.
+    static func estimateMB(_ machine: VirtualMachine?) -> UInt64 {
+        let running = tux_vm_swap_mb()
+        if running > 0 { return running }
+        guard let machine else { // no machine: the app's storage, with no guest RAM
+            let free = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+                .volumeAvailableCapacityForImportantUsage ?? 0
+            return SwapDiskRule.maxMB(free: free, ramMB: 0)
+        }
+        return SwapDiskRule.maxMB(free: freeBytes(machine), ramMB: UInt64(max(machine.ramMB, 0)))
+    }
+}
+
 extension MachineGuard.Refusal {
     /// For the present screens, which show `lastError` until the new ones replace them.
     var message: String {

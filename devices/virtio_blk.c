@@ -83,6 +83,7 @@ static int handle(HvVirtioBlk *b, HvVirtqElem *e, uint32_t *written) {
         break;
     case T_GET_ID: {
         char id[20] = "tuxvm-disk";
+        if (b->disk->serial) strncpy(id, b->disk->serial, sizeof id); /* 20 bytes, no NUL needed (virtio 5.2.6) */
         uint32_t n = data < 20 ? data : 20;
         hv_virtq_write(v, e, 0, id, n);
         *written = n;

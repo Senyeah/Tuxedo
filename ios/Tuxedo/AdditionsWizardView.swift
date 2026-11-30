@@ -25,6 +25,7 @@ struct AdditionsWizardView: View {
         self.close = close
         var m = AdditionsWizardModel(caps: additions.state.caps, guestProtocol: additions.state.report?.protocolVersion,
                                      versions: additions.versions, catalogue: additions.catalogue, start: request.step, intro: request.intro)
+        m.swapEstimateMB = SwapDisk.estimateMB(additions.machineRecord)
         // A running job, or a finished one whose page the person has not left. A job that ended with no done is dead.
         if let job = additions.state.job {
             if job.done != nil { m.step = .done } else if !job.over { m.step = .progress }
@@ -92,6 +93,7 @@ struct AdditionsWizardView: View {
         case .desktop: desktop
         case .applications: applications
         case .ssh: ssh
+        case .swap: swap
         case .review: review
         case .progress: progress
         case .done: done
@@ -480,6 +482,37 @@ struct AdditionsWizardView: View {
         }
     }
 
+    private var swapNote: String {
+        model.swapEstimateMB > 0
+            ? "Up to \(AdditionsCatalogue.sizeText(Int(model.swapEstimateMB))) of free storage, at /dev/vda0. The size is set at each start."
+            : "There is not enough free storage for a swap disk now."
+    }
+
+    private var swap: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            card { toggle("Use the swap disk", swapNote, $model.swapDisk) }
+            if let removable = model.caps?.swap?.removable, model.swapDisk, !removable.isEmpty {
+                card {
+                    Text("Remove old swap").font(.headline)
+                    ForEach(removable, id: \.path) { d in
+                        toggle(d.path, swapDetail(d), Binding(get: { model.swapRemove.contains(d.path) },
+                                                              set: { _ in model.toggleSwapRemove(d.path) }))
+                    }
+                    note("A swap file is deleted. A partition is only turned off.")
+                }
+            }
+            if model.swapDisk && model.caps?.swap?.tuxDevice != true {
+                note("The swap disk starts after the machine restarts.")
+            }
+        }
+    }
+
+    private func swapDetail(_ d: AdditionsSwap.Device) -> String {
+        var parts = [d.kind == "partition" ? "Partition" : "File", AdditionsCatalogue.sizeText(d.sizeMB)]
+        if d.active { parts.append("\(AdditionsCatalogue.sizeText(d.usedMB)) in use") }
+        return parts.joined(separator: ", ")
+    }
+
     /// A round button of 44 pt for the port: the native Stepper is too small to hit.
     private func portButton(_ symbol: String, delta: Int, label: String) -> some View {
         Button { model.stepPort(delta) } label: {
@@ -522,7 +555,9 @@ struct AdditionsWizardView: View {
             }
             if let estimate = model.estimateText { note(estimate) }
             if model.needsRestart {
-                card { toggle("Restart when finished", AdditionsText.restartToggle, $model.restartAfter) }
+                card { toggle("Restart when finished", AdditionsText.restartToggle(desktop: model.jobSteps().contains { $0.action == "desktop.install" },
+                                                                                          swap: model.jobSteps().contains { $0.action == "swap.device" }),
+                                   $model.restartAfter) }
             }
             problemsAndWarnings(for: .review)
             if !additions.hasMedia {

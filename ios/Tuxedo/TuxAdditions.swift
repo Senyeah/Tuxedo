@@ -33,6 +33,7 @@ final class TuxAdditions: ObservableObject {
     var hasMedia: Bool { isDemo || (Self.mediaURL != nil && versions != nil) }
 
     private var machine: UUID?
+    var machineRecord: VirtualMachine? { machine.flatMap { id in Machines.shared.all.first { $0.id == id } } }
     private var poller: Poller?
     private var trigger = AdditionsPolicy.Trigger()
     private var lastNudge: Date?
@@ -178,6 +179,10 @@ final class TuxAdditions: ObservableObject {
             return false
         }
         lastError = nil
+        // the engine adds the disk at the next start, which the job's restart is
+        if let id = machine, job.steps.contains(where: { if case .swapDevice = $0 { return true } else { return false } }) {
+            Machines.shared.updateAdditions(of: id) { $0.swapDisk = true }
+        }
         plan = job.steps.map { $0.title(catalogue) }
         if let i = job.accountStepIndex, let name = job.accountName { accountStep = (i, name) } else { accountStep = nil }
         if AdditionsPolicy.leavesAccountUnset(job: job.accountName, caps: state.caps) { dismissPrompt() } // the person chose to leave it

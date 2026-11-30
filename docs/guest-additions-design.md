@@ -143,7 +143,8 @@ Set with `hv_additions_job_set(json)`. 16 KB at most. It needs a string `id` (1 
   {"action":"desktop.install","id":"labwc"},
   {"action":"apps.install","ids":["firefox","git"]},
   {"action":"ssh.configure","enabled":true,"port":22,"password_auth":false,"root_login":false,"authorized_key":"ssh-ed25519 AAAA... me@phone"},
-  {"action":"system.update"}
+  {"action":"system.update"},
+  {"action":"swap.device","remove":["/swapfile"]}
 ]}
 ```
 
@@ -167,6 +168,7 @@ The job may carry `"reboot_after": true`. The agent then runs `systemctl reboot`
 - `apps.install`: one apt call for all packages of the chosen ids.
 - `ssh.configure`: installs `openssh-server` from the local repository when missing (it works with no network). Installs `openssh-server` with a temporary `/usr/sbin/policy-rc.d` that refuses to start services (removed after), so sshd never runs with Debian's defaults. On any later failure it stops and disables the `ssh` service when this step installed it. Writes `/etc/ssh/sshd_config.d/10-tux.conf` (Port, PasswordAuthentication, PermitRootLogin, KbdInteractiveAuthentication), checks it with `sshd -t`, restores the old file when the check fails, then enables and starts or stops `ssh.service` as asked. Adds `authorized_key` to the account's `~/.ssh/authorized_keys` with mode 600 (once only). The `done` event carries the host key fingerprints (`ssh-keygen -lf`).
 - `system.update`: `apt-get update`, then `apt-get -y upgrade`.
+- `swap.device`: installs the swap disk's udev rule, `tux-swap.service` and `/usr/local/bin/tux-swap` from `swap/` on the media. The engine adds the swap disk (virtio serial `tux-swap`) when the machine's setting is on. The rule names it `/dev/vda0` and starts the service, which formats it at each start (its content does not outlive the run) and turns it on at priority 100. With no disk yet, the step asks for a restart. Each path in `remove` must be a swap file or partition in `/proc/swaps` or in `/etc/fstab`. Its fstab line is commented out, and it goes off at once. A file is then deleted. A file that cannot go off (its pages do not fit in memory) is listed in `/etc/tux/swap-remove`, and the service deletes it at the next start after the swap disk is on. `caps.swap` lists every swap (`path`, `kind` file, partition, zram or tux, `size_mb`, `used_mb`, `active`, `fstab`) and `tux_installed`, `tux_device`, `tux_active`.
 
 ### 5.6 The app's view
 

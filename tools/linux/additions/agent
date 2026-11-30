@@ -271,6 +271,14 @@ def validate_step(step, cat):
             t, b, comment = check_key(step["authorized_key"])
             c["authorized_key"] = " ".join(x for x in (t, b, comment) if x)
         return c
+    if action == "swap.device":
+        _only(step, ("remove",))
+        remove = step.get("remove", [])
+        if not isinstance(remove, list) or len(remove) > 16 or not all(
+                isinstance(r, str) and r.startswith("/") and 1 < len(r) <= 1024 and "\n" not in r and ".." not in r.split("/")
+                for r in remove):
+            raise StepError("remove must be a list of swap paths")
+        return {"action": action, "remove": list(dict.fromkeys(remove))}
     raise StepError("Unknown action: %s" % one_line(str(action), 40))
 
 
@@ -1120,6 +1128,59 @@ class Agent:
         if self.run(["systemctl", "enable", "getty@tty1.service"]).rc != 0:
             raise StepError("The console login on tty1 was not enabled")
 
+    def step_swap_device(self, c):
+        """The Tuxedo swap disk, at /dev/vda0. The old swaps in remove go: off now, out of fstab, and a file is deleted.
+        A file that cannot go off now (its pages do not fit in memory) goes at the next start, after the new swap is on."""
+        known = {d["path"]: d for d in caps_mod.swap_caps(self.runner, self.root)["devices"] if d["kind"] in ("file", "partition")}
+        for p in c["remove"]:
+            if p not in known:
+                raise StepError("%s is not a swap of this machine" % p, "bad_step")
+        for src, dst, mode, _ in load_file_maps(self.tree, "swap"):
+            with open(src, encoding="utf-8") as f:
+                self.fs.write(dst, f.read(), mode)
+        self.run(["udevadm", "control", "--reload"], quiet=True)
+        self.run(["systemctl", "daemon-reload"], quiet=True)
+        present = caps_mod.tux_swap_device(self.root) is not None
+        if present:  # the rule is new: udev makes /dev/vda0 and starts the service
+            self.run(["udevadm", "trigger", "--subsystem-match=block", "--action=change"], quiet=True)
+            self.run(["udevadm", "settle", "--timeout=10"], quiet=True)
+            if self.run(["systemctl", "restart", "tux-swap.service"]).rc != 0:
+                raise StepError("The swap disk did not start")
+        else:
+            self.reboot = True
+        notes, later = [], []
+        self.drop_fstab_swaps(set(c["remove"]))
+        for p in c["remove"]:
+            d = known[p]
+            if d["active"] and self.run(["swapoff", p]).rc != 0:
+                if d["kind"] == "file":
+                    later.append(p)
+                notes.append("%s goes at the next start" % p)
+                continue
+            if d["kind"] == "file":
+                try:
+                    self.fs.unlink(p)
+                except OSError as e:
+                    notes.append("%s was not deleted: %s" % (p, e.strerror))
+                    continue
+            notes.append("%s removed" % p)
+        if later:
+            self.fs.mkdir("/etc/tux")
+            old = (self.fs.read("/etc/tux/swap-remove") or "").splitlines()
+            self.fs.write("/etc/tux/swap-remove", "".join(x + "\n" for x in dict.fromkeys(old + later)), 0o644)
+        head = "The swap disk is on" if present else "The swap disk starts after a restart"
+        return ". ".join([head] + notes)
+
+    def drop_fstab_swaps(self, paths):
+        """Comments out the fstab swap lines of these paths, so a start does not turn them on again."""
+        if not paths:
+            return
+        lines = (self.fs.read("/etc/fstab") or "").splitlines()
+        hit = {i for i, spec, path in caps_mod.fstab_swaps(self.runner, self.root) if (path or spec) in paths}
+        if hit:
+            out = ["# removed by Tuxedo, the swap disk replaces it: " + l if i in hit else l for i, l in enumerate(lines)]
+            self.fs.write("/etc/fstab", "\n".join(out) + "\n", 0o644)
+
     def step_apps_install(self, c):
         have = caps_mod.installed_packages(self.runner)
         pk, todo = [], []
@@ -1254,11 +1315,13 @@ class Agent:
         "additions.install": step_additions_install, "user.setup": step_user_setup,
         "hostname.set": step_hostname_set, "desktop.install": step_desktop_install,
         "apps.install": step_apps_install, "ssh.configure": step_ssh_configure, "system.update": step_system_update,
+        "swap.device": step_swap_device,
     }
     LABELS = {
         "additions.install": "Installing Tuxedo Additions", "user.setup": "Setting up the account",
         "hostname.set": "Setting the host name", "desktop.install": "Installing the desktop",
         "apps.install": "Installing applications", "ssh.configure": "Setting up SSH", "system.update": "Updating the system",
+        "swap.device": "Setting up the swap disk",
     }
 
     # a step that needs the account is skipped when the account step failed; the other steps do not depend on each other

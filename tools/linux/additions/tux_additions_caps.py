@@ -422,6 +422,69 @@ def disk_free_mb(root="/"):
         return None
 
 
+SWAP_SERIAL = "tux-swap"
+SWAP_RULE = "/etc/udev/rules.d/60-tux-swap.rules"
+
+
+def tux_swap_device(root="/"):
+    """/dev/vdX of the Tuxedo swap disk (its virtio serial), or None when the machine has none."""
+    base = host_path(root, "/sys/class/block")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return None
+    for n in names:
+        if (read_text(root, "/sys/class/block/%s/serial" % n) or "").strip() == SWAP_SERIAL:
+            return "/dev/" + n
+    return None
+
+
+def fstab_swaps(runner, root="/"):
+    """(line index, spec, resolved path or None) of each swap line in /etc/fstab. UUID= and LABEL= go through findfs."""
+    out = []
+    for i, line in enumerate((read_text(root, "/etc/fstab") or "").splitlines()):
+        f = line.split()
+        if len(f) < 3 or f[0].startswith("#") or f[2] != "swap":
+            continue
+        spec = f[0].replace("\\040", " ")
+        path = spec if spec.startswith("/") else None
+        if path is None and "=" in spec:
+            r = runner.run(["findfs", spec], timeout=10)
+            path = (r.out.strip() or None) if r.rc == 0 else None
+        out.append((i, spec, path))
+    return out
+
+
+def swap_caps(runner, root="/"):
+    """Every swap the guest has or would turn on at boot, and the state of the Tuxedo swap disk."""
+    tux = tux_swap_device(root)
+    devs = {}
+    for line in (read_text(root, "/proc/swaps") or "").splitlines()[1:]:
+        f = line.split()
+        if len(f) < 4 or not f[2].isdigit() or not f[3].isdigit():
+            continue
+        path = f[0].replace("\\040", " ")
+        devs[path] = {"path": path, "size_mb": int(f[2]) // 1024, "used_mb": int(f[3]) // 1024, "active": True, "fstab": False}
+    for _, spec, path in fstab_swaps(runner, root):
+        key = path or spec
+        if key not in devs:
+            size = 0
+            try:
+                size = os.stat(host_path(root, key)).st_size >> 20 if key.startswith("/") else 0
+            except OSError:
+                pass
+            devs[key] = {"path": key, "size_mb": size, "used_mb": 0, "active": False, "fstab": False}
+        devs[key]["fstab"] = True
+    for d in devs.values():
+        p = d["path"]
+        d["kind"] = "tux" if tux and os.path.realpath(host_path(root, p)) == os.path.realpath(host_path(root, tux)) else \
+            "zram" if p.startswith("/dev/zram") else "partition" if p.startswith("/dev/") else "file"
+    return {"devices": sorted(devs.values(), key=lambda d: d["path"]),
+            "tux_installed": os.path.exists(host_path(root, SWAP_RULE)),
+            "tux_device": tux is not None,
+            "tux_active": any(d["kind"] == "tux" and d["active"] for d in devs.values())}
+
+
 def desktops_of(pk):
     return [d for d, p in DESKTOP_PACKAGES if p in pk]
 
@@ -463,6 +526,7 @@ def build_caps(runner=None, root="/", catalogue=None, connect=tcp_connect):
         "image": "console" if desktop == "none" else "desktop",
         "ips": global_ips(runner, root),
         "kernel": os.uname().release,
+        "swap": swap_caps(runner, root),
     }
 
 

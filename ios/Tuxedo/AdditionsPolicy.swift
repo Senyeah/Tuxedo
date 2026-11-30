@@ -312,7 +312,10 @@ enum AdditionsText {
     static let connectBootstrap = "The machine has not answered. An image from the Tuxedo catalogue answers by itself, so this one may come from somewhere else and lack the Tuxedo tools. Run this command in the machine to add them. It uses sudo when you are not root."
     static let typeCommands = "Type the commands"
     static let copyCommands = "Copy"
-    static let restartToggle = "The new desktop starts after the restart. Turn this off to restart the machine yourself later."
+    static func restartToggle(desktop: Bool, swap: Bool) -> String {
+        let what = desktop && swap ? "The new desktop and the swap disk start" : swap ? "The swap disk starts" : "The new desktop starts"
+        return what + " after the restart. Turn this off to restart the machine yourself later."
+    }
     static let restartingNote = "The machine restarts in a moment to start the new desktop."
     static let restartNote = "Restart the machine to use the new desktop and settings."
     static let reviewNote = "Pressing Start sends these choices to the machine. Keep Tuxedo open while it works."

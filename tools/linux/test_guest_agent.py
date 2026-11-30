@@ -1032,6 +1032,76 @@ class HostnameShortcut(base.Case):
         self.assertEqual(self.final()[0][1], "Host name is tux already")
 
 
+class SwapDevice(base.Case):
+    def setUp(self):
+        super().setUp()
+        self.make_root(tux_user=True)
+        r = self.root
+        for d in ("etc/udev/rules.d", "etc/systemd/system", "usr/local/bin", "proc", "sys/class/block/vda", "sys/class/block/vdb"):
+            (r / d).mkdir(parents=True, exist_ok=True)
+        (r / "sys/class/block/vda/serial").write_text("tuxvm-disk\n")
+        (r / "etc/fstab").write_text("PARTUUID=x / ext4 defaults 0 1\n/swapfile none swap sw 0 0\n")
+        (r / "swapfile").write_bytes(b"\0" * 4096)
+        (r / "proc/swaps").write_text("Filename Type Size Used Priority\n/swapfile file 8388604 868000 -2\n")
+
+    def job(self, remove):
+        self.agent().run_job({"id": "j-1", "steps": [{"action": "swap.device", "remove": remove}]})
+        return self.final()[0]
+
+    def test_the_report_lists_the_old_swap_and_no_tux_disk(self):
+        s = agent.caps_mod.swap_caps(self.runner, str(self.root))
+        self.assertEqual([(d["path"], d["kind"], d["active"], d["fstab"], d["size_mb"]) for d in s["devices"]],
+                         [("/swapfile", "file", True, True, 8191)])
+        self.assertFalse(s["tux_installed"] or s["tux_device"] or s["tux_active"])
+
+    def test_with_no_disk_yet_the_files_go_in_and_the_old_file_goes(self):
+        status, msg = self.job(["/swapfile"])
+        self.assertEqual(status, "ok", msg)
+        self.assertIn("after a restart", msg)
+        self.assertTrue((self.root / "etc/udev/rules.d/60-tux-swap.rules").is_file())
+        self.assertEqual(stat.S_IMODE((self.root / "usr/local/bin/tux-swap").stat().st_mode), 0o755)
+        self.assertEqual(self.runner.called("swapoff", "/swapfile")[0].argv, ["swapoff", "/swapfile"])
+        self.assertFalse((self.root / "swapfile").exists())
+        self.assertIn("# removed by Tuxedo", self.read("etc/fstab"))
+        self.assertNotIn("\n/swapfile none swap", self.read("etc/fstab"))
+        self.assertEqual(self.runner.called("systemctl", "restart", "tux-swap.service"), [])
+
+    def test_a_file_in_use_goes_at_the_next_start(self):
+        self.runner.when(["swapoff"], rc=255, out="swapoff: /swapfile: Cannot allocate memory\n")
+        status, msg = self.job(["/swapfile"])
+        self.assertEqual(status, "ok", msg)
+        self.assertTrue((self.root / "swapfile").exists())
+        self.assertEqual(self.read("etc/tux/swap-remove"), "/swapfile\n")
+        self.assertIn("# removed by Tuxedo", self.read("etc/fstab"))
+
+    def test_keep_leaves_the_old_swap(self):
+        status, msg = self.job([])
+        self.assertEqual(status, "ok", msg)
+        self.assertTrue((self.root / "swapfile").exists())
+        self.assertEqual(self.runner.called("swapoff"), [])
+        self.assertNotIn("# removed", self.read("etc/fstab"))
+
+    def test_a_path_that_is_not_a_swap_is_refused_and_nothing_changes(self):
+        (self.root / "etc/passwd.bak").write_text("x")
+        status, msg = self.job(["/etc/passwd.bak"])
+        self.assertEqual(status, "failed")
+        self.assertTrue((self.root / "etc/passwd.bak").exists())
+        self.assertFalse((self.root / "etc/udev/rules.d/60-tux-swap.rules").exists())
+
+    def test_a_bad_list_is_refused(self):
+        for bad in ("/swapfile", ["rel"], ["/a/../etc/passwd"], ["/x\ny"]):
+            with self.assertRaises(agent.StepError):
+                agent.validate_step({"action": "swap.device", "remove": bad}, {})
+
+    def test_with_the_disk_present_it_starts_now(self):
+        (self.root / "sys/class/block/vdb/serial").write_text("tux-swap\n")
+        status, msg = self.job([])
+        self.assertEqual(status, "ok", msg)
+        self.assertIn("is on", msg)
+        self.assertEqual(len(self.runner.called("systemctl", "restart", "tux-swap.service")), 1)
+        self.assertEqual(agent.caps_mod.tux_swap_device(str(self.root)), "/dev/vdb")
+
+
 class PercentRules(unittest.TestCase):
     def test_a_value_out_of_range_is_clamped_in_its_phase(self):
         for line, want in (("pmstatus:a:-4:x", 50), ("pmstatus:a:900:x", 100), ("dlstatus:1:100000:x", 50), ("dlstatus:1:-9:x", 10)):

@@ -104,6 +104,8 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var issue: MachineIssue?
     /// What the person chose in New Machine for the first start, with no password. Missing: a machine made before it, or added.
     var firstStart: FirstStartPlan?
+    /// Linux gets a swap disk at /dev/vda0, from free storage (Tuxedo Additions turns it on). Missing: off.
+    var swapDisk: Bool?
 
     var directory: URL { MachinePaths.directory(for: id) }
     var disk: URL { directory.appendingPathComponent("disk.img") }
@@ -331,9 +333,11 @@ struct AdditionsCaps: Codable, Hashable {
     var image = "console"
     var ips: [String] = []
     var kernel = ""
+    /// nil: an agent from before the swap disk.
+    var swap: AdditionsSwap?
 
     enum CodingKeys: String, CodingKey {
-        case installed, legacy, account, root, network, desktop, desktops, ssh, apps, hostname, image, ips, kernel
+        case installed, legacy, account, root, network, desktop, desktops, ssh, apps, hostname, image, ips, kernel, swap
         case diskFreeMB = "disk_free_mb"
     }
 
@@ -356,7 +360,76 @@ struct AdditionsCaps: Codable, Hashable {
         image = c.lenient(String.self, .image) ?? "console"
         ips = c.lenient([String].self, .ips) ?? []
         kernel = c.lenient(String.self, .kernel) ?? ""
+        swap = c.lenient(AdditionsSwap.self, .swap)
     }
+}
+
+/// The guest's swaps and its Tuxedo swap disk.
+struct AdditionsSwap: Codable, Hashable {
+    struct Device: Codable, Hashable {
+        var path = ""
+        /// "file", "partition", "zram" or "tux".
+        var kind = "file"
+        var sizeMB = 0
+        var usedMB = 0
+        var active = false
+        var fstab = false
+        /// The swap disk can take its place: a file or a partition, on now or at boot.
+        var removable: Bool { kind == "file" || kind == "partition" }
+
+        enum CodingKeys: String, CodingKey {
+            case path, kind, active, fstab
+            case sizeMB = "size_mb", usedMB = "used_mb"
+        }
+
+        init(path: String = "", kind: String = "file", sizeMB: Int = 0, usedMB: Int = 0, active: Bool = false, fstab: Bool = false) {
+            self.path = path
+            self.kind = kind
+            self.sizeMB = sizeMB
+            self.usedMB = usedMB
+            self.active = active
+            self.fstab = fstab
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            path = c.lenient(String.self, .path) ?? ""
+            kind = c.lenient(String.self, .kind) ?? "file"
+            sizeMB = c.lenient(Int.self, .sizeMB) ?? 0
+            usedMB = c.lenient(Int.self, .usedMB) ?? 0
+            active = c.lenient(Bool.self, .active) ?? false
+            fstab = c.lenient(Bool.self, .fstab) ?? false
+        }
+    }
+
+    var devices: [Device] = []
+    /// The guest has the swap disk's rule and service.
+    var tuxInstalled = false
+    /// The machine has the swap disk now.
+    var tuxDevice = false
+    var tuxActive = false
+
+    enum CodingKeys: String, CodingKey {
+        case devices
+        case tuxInstalled = "tux_installed", tuxDevice = "tux_device", tuxActive = "tux_active"
+    }
+
+    init(devices: [Device] = [], tuxInstalled: Bool = false, tuxDevice: Bool = false, tuxActive: Bool = false) {
+        self.devices = devices
+        self.tuxInstalled = tuxInstalled
+        self.tuxDevice = tuxDevice
+        self.tuxActive = tuxActive
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        devices = (c.lenient([Device].self, .devices) ?? []).filter { !$0.path.isEmpty }
+        tuxInstalled = c.lenient(Bool.self, .tuxInstalled) ?? false
+        tuxDevice = c.lenient(Bool.self, .tuxDevice) ?? false
+        tuxActive = c.lenient(Bool.self, .tuxActive) ?? false
+    }
+
+    var removable: [Device] { devices.filter(\.removable) }
 }
 
 struct AdditionsAccount: Codable, Hashable {

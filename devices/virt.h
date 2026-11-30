@@ -72,6 +72,7 @@ typedef struct HvVirt {
     int temp_frozen;         /* the tree is placed: the channels stay as they are */
     HvPcie *pcie;
     HvVirtioBlk *blk;
+    HvVirtioBlk *swap;        /* the swap disk (hv_virt_add_swap): after every other device, so none moves */
     HvVirtioNet *net;
     HvVirtioRng *rng;
     HvXhci *usb;
@@ -116,6 +117,8 @@ void hv_virt_set_temperatures(HvVirt *b, const int cdeg[HV_TEMPS]);
 void hv_virt_set_backlight(HvVirt *b, uint8_t level);
 /* The hvcodec DMA device, after every other device. Before the guest runs. 0, or -1. */
 int hv_virt_add_hvcodec(HvVirt *b, const HvHvcodecOps *ops, void *opaque);
+/* A second disk for swap (its serial names it in the guest), after every other device. Before the guest runs. 0, or -1. */
+int hv_virt_add_swap(HvVirt *b, HvDisk *disk);
 /* No CPU or host device callback may be using the board. */
 void hv_virt_destroy(HvVirt *b);
 

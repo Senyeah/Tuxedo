@@ -215,7 +215,8 @@ extension TuxAdditions {
         {"n":1,"agent":"1.11.0","protocol":1,"caps":{"installed":{"tux-guest":"1.10.2","tux-va":"1.0.1","tux-ffmpeg":"9.0.2-tux2"},
          "legacy":false,"account":{"name":"tux","uid":1000,"exists":true,"password_set":false,"configured":false,"sudo":true,"autologin":"root"},
          "root":true,"network":true,"desktop":"none","ssh":{"installed":false,"enabled":false,"port":22,"password_auth":true},
-         "apps":{"git":true},"hostname":"debian","disk_free_mb":1800,"image":"console","ips":["10.0.2.15"],"kernel":"6.12.x-arm64-16k"}}
+         "apps":{"git":true},"hostname":"debian","disk_free_mb":1800,"image":"console","ips":["10.0.2.15"],"kernel":"6.12.x-arm64-16k",
+         "swap":{"devices":[{"path":"/swapfile","kind":"file","size_mb":8191,"used_mb":868,"active":true,"fstab":true}],"tux_installed":false,"tux_device":false,"tux_active":false}}}
         """
         let actions = """
         {"protocol":1,"desktops":[{"id":"labwc","title":"Tuxedo desktop (labwc)","size_mb":150},{"id":"plasma","title":"KDE Plasma","size_mb":1500},

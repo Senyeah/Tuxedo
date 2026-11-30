@@ -59,6 +59,8 @@ static VgpuDisplay vgpu;
 static HvVgpuVirgl *virgl; /* the renderer behind vgpu.gpu (--gpu-accel) */
 #endif
 static HvDisk disk = {.fd = -1, .wfd = -1};
+static HvDisk swap_disk = {.fd = -1, .wfd = -1};
+static uint64_t swap_mb;
 static int machine_created, signals_installed;
 static int net_on;
 static void (*exit_cb)(int);
@@ -400,6 +402,28 @@ static void set_folders(const HvVmConfig *c) {
     }
 }
 
+/* HV_SWAP_FILE and HV_SWAP_MB (the most): a swap disk, after guest RAM and the JIT region have their address space.
+   A swap disk that does not fit is left out: the machine starts without it. */
+static void add_swap(void) {
+    swap_mb = 0;
+    const char *path = getenv("HV_SWAP_FILE"), *mb = getenv("HV_SWAP_MB");
+    if (!path || !*path || !mb || atoll(mb) <= 0) return;
+    uint64_t want = (uint64_t)atoll(mb) << 20;
+    if (hv_disk_open_swap(&swap_disk, path, want, 256ull << 20) != 0) {
+        fprintf(stderr, "tuxvm: swap disk: no room for 256 MB (asked %s MB)\n", mb);
+        return;
+    }
+    if (hv_virt_add_swap(&virt, &swap_disk) != 0) {
+        fprintf(stderr, "tuxvm: swap disk: the device was not added\n");
+        hv_disk_close(&swap_disk);
+        return;
+    }
+    swap_mb = swap_disk.size >> 20;
+    fprintf(stderr, "tuxvm: swap disk %llu MB (asked %s MB)\n", (unsigned long long)swap_mb, mb);
+}
+
+uint64_t hv_vm_swap_mb(void) { return swap_mb; }
+
 static int create_virt(const HvVmConfig *c, uint64_t ram_size, char *err, size_t errlen) {
     static const uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56}; /* QEMU's default */
     set_folders(c);
@@ -441,6 +465,7 @@ static int create_virt(const HvVmConfig *c, uint64_t ram_size, char *err, size_t
     virt.poll = board_poll;
     if (c->codec_ops && hv_virt_add_hvcodec(&virt, c->codec_ops, NULL) != 0)
         return fail(err, errlen, "Cannot add the video codec device.");
+    add_swap();
     if (virt.gpu) {
         vgpu = (VgpuDisplay){.gpu = virt.gpu, .presenter = hv_vgpu_metal_create(virt.gpu)};
         pthread_mutex_lock(&pause_mu);
@@ -547,6 +572,8 @@ void hv_vm_destroy(void) {
 #endif
     hv_virt_destroy(&virt);
     hv_disk_close(&disk);
+    hv_disk_close(&swap_disk);
+    swap_mb = 0;
     hv_machine_free(&m);
     memset(cpus, 0, sizeof cpus);
     ncpus = 0;
@@ -796,6 +823,7 @@ static void *cpu0_thread(void *unused) {
     pthread_mutex_unlock(&pause_mu);
     /* A DMA worker can still be writing after the guest CPUs have exited. */
     hv_virtio_blk_stop(devs.blk);
+    hv_virtio_blk_stop(virt.swap);
     hv_virtio_fs_stop(virt.fs);
     hv_audio_detach();
     hv_vm_flush_disks();

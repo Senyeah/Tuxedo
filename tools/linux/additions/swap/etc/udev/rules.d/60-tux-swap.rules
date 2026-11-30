@@ -1,0 +1,2 @@
+# The Tuxedo swap disk (virtio serial tux-swap) is /dev/vda0, and it starts tux-swap.service.
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="vd*", ATTR{serial}=="tux-swap", SYMLINK+="vda0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="tux-swap.service"

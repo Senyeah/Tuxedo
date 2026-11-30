@@ -416,6 +416,12 @@ void tux_vm_host(uint64_t out[TUX_VM_HOST_N]) {
     for (int i = 0; i < s.ncpu && 6 + i < TUX_VM_HOST_N; i++) out[6 + i] = s.vcpu_ms[i];
 }
 void tux_vm_host_env(int thermal, int low_power, uint64_t mem_warnings) { hv_hoststat_set_env(thermal, low_power, mem_warnings); }
+uint64_t tux_vm_swap_mb(void) {
+    pthread_rwlock_rdlock(&api_lock);
+    uint64_t mb = state == 1 ? hv_vm_swap_mb() : 0;
+    pthread_rwlock_unlock(&api_lock);
+    return mb;
+}
 void tux_vm_perf(uint64_t out[TUX_VM_PERF_N]) {
     memset(out, 0, TUX_VM_PERF_N * sizeof out[0]);
     pthread_rwlock_rdlock(&api_lock);

@@ -594,6 +594,7 @@ final class SessionOwner: ObservableObject {
             HardwareMouse.shared.start()
         }
         let ram = GuestMemory.prepare(machine)
+        SwapDisk.prepare(current ?? machine, ramMB: ram)
         TuxLog.log("session", "available memory \(tux_available_memory() >> 20) MB")
         guard ram >= 1024 else {
             error = "There is not room for this machine's memory: it needs a few GB of free storage."
@@ -645,6 +646,7 @@ final class SessionOwner: ObservableObject {
             return
         }
         started = Date()
+        if tux_vm_swap_mb() > 0 { TuxLog.log("session", "swap disk \(tux_vm_swap_mb()) MB") }
         additions.begin(current ?? machine) // after the boot: the engine made a new, empty log of events
         // The prompt on the Installed screen asked for the wizard: it waits at Connect until the guest answers
         let hint = SetupHint.take(machine.id)

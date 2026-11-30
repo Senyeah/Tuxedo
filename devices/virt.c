@@ -25,6 +25,7 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_pl031_tick(b->rtc);
     if (b->poll) b->poll();
     hv_virtio_blk_poll(b->blk);
+    hv_virtio_blk_poll(b->swap);
     hv_virtio_fs_poll(b->fs);
     hv_xhci_poll(b->usb);
     uint64_t usb_due = hv_xhci_next_due(b->usb); /* the touchscreen repeats its report while a contact is down */
@@ -99,6 +100,12 @@ int hv_virt_create(HvVirt *b, HvMachine *m, HvCpu *cpus, int ncpus, uint64_t ram
     m->id.mmfr2 = 1ull << 60; /* E0PD: with it, a KASLR kernel does not force page-table isolation (a flush per syscall) */
     cpus->m = m;
     return 0;
+}
+
+int hv_virt_add_swap(HvVirt *b, HvDisk *disk) {
+    if (b->swap || !disk) return -1;
+    b->swap = hv_virtio_blk_create(b->m, b->pcie, disk);
+    return b->swap ? 0 : -1;
 }
 
 int hv_virt_add_hvcodec(HvVirt *b, const HvHvcodecOps *ops, void *opaque) {
@@ -193,6 +200,7 @@ void hv_virt_set_backlight(HvVirt *b, uint8_t level) { b->backlight.reg[0] = lev
 void hv_virt_destroy(HvVirt *b) {
     /* Device workers can still touch RAM and the GIC. */
     hv_virtio_blk_destroy(b->blk);
+    hv_virtio_blk_destroy(b->swap);
     hv_virtio_hvcodec_destroy(b->codec);
     if (!hv_virtio_fs_destroy(b->fs)) hv_guest_ram_leak(&b->mem); /* a stuck worker's host read can still land */
     for (int i = 0; i < HV_SND_DEVICES; i++)

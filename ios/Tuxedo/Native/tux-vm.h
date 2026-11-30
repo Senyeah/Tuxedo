@@ -57,6 +57,8 @@ uint64_t tux_vm_blocks(void);            /* blocks the CPUs entered */
    entries by cause (chain fill, kick, exception, interrupt, cached target, cache miss). Zeros when no machine runs. */
 #define TUX_VM_PERF_N 15
 void tux_vm_perf(uint64_t out[TUX_VM_PERF_N]);
+/* The running machine's swap disk in MB (HV_SWAP_FILE and HV_SWAP_MB at boot); 0: none. */
+uint64_t tux_vm_swap_mb(void);
 /* Host statistics (host/hoststat.h), counters that only rise. out[0] process CPU ms, [1] of that on performance cores,
    [2] stalls, [3] their ms, [4] the longest, [5] guest CPU count, [6..] ms of each guest CPU thread. */
 #define TUX_VM_HOST_N 22

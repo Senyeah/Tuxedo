@@ -80,6 +80,14 @@ struct GuestMemoryRuleTests {
         }
         check("the grid ran", checked == 13 * 12 * 10)
 
+        // the swap disk: free storage less the reserve and guest RAM, at most 16 GB, in 64 MB steps, at least 256 MB
+        check("swap: unknown storage gives none", SwapDiskRule.maxMB(free: 0, ramMB: 4096) == 0)
+        check("swap: a big disk is capped", SwapDiskRule.maxMB(free: 200 * gib, ramMB: 6144) == 16384)
+        check("swap: RAM and the reserve come first", SwapDiskRule.maxMB(free: 10 * gib, ramMB: 4096) == 4096)
+        check("swap: rounded down to 64 MB", SwapDiskRule.maxMB(free: 2 * gib + 1000 << 20, ramMB: 0) == 960)
+        check("swap: under 256 MB is none", SwapDiskRule.maxMB(free: 2 * gib + 200 << 20, ramMB: 0) == 0)
+        check("swap: RAM bigger than the room is none", SwapDiskRule.maxMB(free: 3 * gib, ramMB: 4096) == 0)
+
         if failures > 0 { exit(1) }
         print("guest memory rule: ok")
     }

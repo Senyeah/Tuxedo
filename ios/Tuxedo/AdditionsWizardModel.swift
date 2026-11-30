@@ -3,7 +3,7 @@ import Foundation
 
 /// The steps of the Tuxedo Additions wizard (docs/guest-additions-design.md, section 8).
 enum AdditionsStep: String, CaseIterable, Identifiable {
-    case connect, overview, account, additions, desktop, applications, ssh, review, progress, done
+    case connect, overview, account, additions, desktop, applications, ssh, swap, review, progress, done
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum AdditionsStep: String, CaseIterable, Identifiable {
         case .desktop: return "Desktop"
         case .applications: return "Applications"
         case .ssh: return "SSH"
+        case .swap: return "Swap"
         case .review: return "Review"
         case .progress: return "Progress"
         case .done: return "Done"
@@ -66,6 +67,11 @@ struct AdditionsWizardModel {
     var sshPortText = "22"
     var sshPasswordLogin = true
     var sshKey = ""
+    var swapDisk = false
+    /// The old swaps to remove when the swap disk goes on.
+    var swapRemove: Set<String> = []
+    /// What the swap disk would be now, in MB (SwapDisk.estimateMB); 0: no room.
+    var swapEstimateMB: UInt64 = 0
 
     private(set) var defaultsApplied = false
 
@@ -114,6 +120,10 @@ struct AdditionsWizardModel {
             sshPasswordLogin = ssh.passwordAuth
         } else {
             sshPortText = String(catalogue?.ssh.defaultPort ?? 22)
+        }
+        if let swap = caps.swap {
+            swapDisk = swap.tuxInstalled
+            swapRemove = Set(swap.removable.map(\.path)) // the disk takes their place
         }
         enforceCaps()
     }
@@ -168,7 +178,9 @@ struct AdditionsWizardModel {
         if showsAdditionsStep { list.append(.additions) }
         if showsDesktopStep { list.append(.desktop) }
         if showsApplicationsStep { list.append(.applications) }
-        list += [.ssh, .review]
+        list.append(.ssh)
+        if caps?.swap != nil { list.append(.swap) }
+        list.append(.review)
         return list
     }
 
@@ -374,6 +386,10 @@ struct AdditionsWizardModel {
                                        authorizedKey: sshEnabled && !sshKeyTrimmed.isEmpty ? sshKeyTrimmed : nil))
         }
         if systemUpdate && network { steps.append(.systemUpdate) }
+        if let swap = caps?.swap, swapDisk {
+            let remove = swap.removable.map(\.path).filter { swapRemove.contains($0) }
+            if !swap.tuxInstalled || !remove.isEmpty { steps.append(.swapDevice(remove: remove)) }
+        }
         return steps
     }
 
@@ -383,8 +399,22 @@ struct AdditionsWizardModel {
         return AdditionsJob(id: id, steps: jobSteps(), rebootAfter: restartsAfter)
     }
 
-    /// A desktop is in the job, so the machine has to restart before it starts it.
-    var needsRestart: Bool { jobSteps().contains { if case .desktopInstall = $0 { return true } else { return false } } }
+    /// A desktop is in the job, or a swap disk the machine does not have yet: it starts at the next start.
+    var needsRestart: Bool {
+        jobSteps().contains {
+            switch $0 {
+            case .desktopInstall: return true
+            case .swapDevice: return caps?.swap?.tuxDevice != true
+            default: return false
+            }
+        }
+    }
+
+    // MARK: Swap
+
+    mutating func toggleSwapRemove(_ path: String) {
+        if swapRemove.contains(path) { swapRemove.remove(path) } else { swapRemove.insert(path) }
+    }
     var restartsAfter: Bool { needsRestart && restartAfter }
 
     // MARK: Review
@@ -426,6 +456,9 @@ struct AdditionsWizardModel {
                 return ReviewLine(title: s.title(catalogue), detail: parts.joined(separator: ", "))
             case .systemUpdate:
                 return ReviewLine(title: s.title(catalogue), detail: "Install the updates Debian has. The size is not known.")
+            case .swapDevice(let remove):
+                let size = swapEstimateMB > 0 ? "Up to \(AdditionsCatalogue.sizeText(Int(swapEstimateMB))) at /dev/vda0" : "At /dev/vda0"
+                return ReviewLine(title: s.title(catalogue), detail: remove.isEmpty ? size + "." : size + ". Removes " + remove.joined(separator: ", ") + ".")
             }
         }
     }

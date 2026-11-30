@@ -506,7 +506,34 @@ struct AdditionsPolicyTests {
         return AdditionsWizardModel(caps: caps, versions: versionSet, catalogue: catalogue, start: start, intro: intro)
     }
 
+    static func swapWizard() {
+        let old = AdditionsSwap.Device(path: "/swapfile", kind: "file", sizeMB: 8191, usedMB: 868, active: true, fstab: true)
+        let zram = AdditionsSwap.Device(path: "/dev/zram0", kind: "zram", sizeMB: 2048, active: true)
+        var m = model()
+        check("swap: an agent with no swap report has no Swap page", !m.flow.contains(.swap))
+        m = model { $0.swap = AdditionsSwap(devices: [old, zram]) }
+        check("swap: the page is there before Review", m.flow.suffix(2) == [.swap, .review])
+        check("swap: off by default, and no step", !m.swapDisk && !m.jobSteps().contains { $0.action == "swap.device" })
+        check("swap: the old file is offered for removal, zram is not", m.swapRemove == ["/swapfile"])
+        m.swapDisk = true
+        check("swap: on, the step removes the old file", m.jobSteps().last == .swapDevice(remove: ["/swapfile"]))
+        check("swap: no disk yet, so a restart", m.needsRestart && m.job()?.rebootAfter == true)
+        m.toggleSwapRemove("/swapfile")
+        check("swap: keep the old file", m.jobSteps().last == .swapDevice(remove: []))
+        let json = AdditionsJob(id: "j-1", steps: [.swapDevice(remove: ["/swapfile"])]).json() ?? ""
+        check("swap: the JSON", json == #"{"id":"j-1","steps":[{"action":"swap.device","remove":["/swapfile"]}]}"#)
+        m = model { $0.swap = AdditionsSwap(devices: [], tuxInstalled: true, tuxDevice: true, tuxActive: true) }
+        check("swap: on already with nothing to remove: no step", m.swapDisk && !m.jobSteps().contains { $0.action == "swap.device" } && !m.needsRestart)
+        m = model { $0.swap = AdditionsSwap(devices: [old], tuxInstalled: true, tuxDevice: true, tuxActive: true) }
+        check("swap: on already, an old file left: a step and no restart",
+              m.jobSteps().last == .swapDevice(remove: ["/swapfile"]) && !m.needsRestart)
+        let data = Data(#"{"devices":[{"path":"/swapfile","kind":"file","size_mb":8191,"used_mb":868,"active":true,"fstab":true},{"kind":"file"}],"tux_installed":false,"tux_device":true}"#.utf8)
+        let s = try? JSONDecoder().decode(AdditionsSwap.self, from: data)
+        check("swap: decodes, and a device with no path is dropped", s?.devices == [old] && s?.tuxDevice == true && s?.tuxActive == false)
+    }
+
     static func wizard() {
+        swapWizard()
         // Connect waits for the first report.
         var m = AdditionsWizardModel(caps: nil, versions: versionSet, catalogue: catalogue)
         check("no report: connect only", m.step == .connect && m.flow.first == .connect && m.overviewRows.isEmpty)

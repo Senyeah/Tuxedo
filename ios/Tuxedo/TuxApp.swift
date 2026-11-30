@@ -44,8 +44,7 @@ struct RootView: View {
     @ObservedObject private var controller = MachinesController.shared
     private let session = SessionOwner.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var demo: AdditionsWizardRequest? // testing only: Autopilot additions-demo
-    @State private var demoAdditions: TuxAdditions?
+    @State private var demo: AdditionsDemo? // testing only: Autopilot additions-demo
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
     private var running: VirtualMachine? { controller.running }
 
@@ -70,13 +69,11 @@ struct RootView: View {
             let arg = note.object as? String
             let switching = arg == "switch"
             let step = switching ? AdditionsStep.desktop : arg.flatMap(AdditionsStep.init(rawValue:))
-            demoAdditions = TuxAdditions.demo(switching: switching)
-            demo = AdditionsWizardRequest(step: step, intro: step == .account)
+            demo = AdditionsDemo(request: AdditionsWizardRequest(step: step, intro: step == .account),
+                                 additions: TuxAdditions.demo(switching: switching))
         }
-        .fullScreenCover(item: $demo) { request in
-            if let demoAdditions {
-                AdditionsWizardView(additions: demoAdditions, request: request, typeCommand: { _ in }, close: { demo = nil })
-            }
+        .fullScreenCover(item: $demo) { d in
+            AdditionsWizardView(additions: d.additions, request: d.request, typeCommand: { _ in }, close: { demo = nil })
         }
         .task(id: scenePhase) {
             // Readiness follows the app out to LocalDevVPN and back. It also watches for a debugger (StikDebug can launch
@@ -102,4 +99,11 @@ extension View {
     func tuxDestination<D: Hashable, C: View>(for data: D.Type, @ViewBuilder destination: @escaping (D) -> C) -> some View {
         navigationDestination(for: data, destination: destination)
     }
+}
+
+/// The cover's item holds the demo's data: a closure that read a second state could see it unset.
+struct AdditionsDemo: Identifiable {
+    let id = UUID()
+    let request: AdditionsWizardRequest
+    let additions: TuxAdditions
 }

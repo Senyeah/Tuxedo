@@ -12,6 +12,8 @@ struct AdditionsJob: CustomStringConvertible, CustomDebugStringConvertible, Cust
         case appsInstall(ids: [String])
         case sshConfigure(enabled: Bool, port: Int, passwordAuth: Bool, rootLogin: Bool, authorizedKey: String?)
         case systemUpdate
+        /// The swap disk at /dev/vda0; `remove`: old swap files and partitions to turn off (files are deleted).
+        case swapDevice(remove: [String])
 
         var action: String {
             switch self {
@@ -22,6 +24,7 @@ struct AdditionsJob: CustomStringConvertible, CustomDebugStringConvertible, Cust
             case .appsInstall: return "apps.install"
             case .sshConfigure: return "ssh.configure"
             case .systemUpdate: return "system.update"
+            case .swapDevice: return "swap.device"
             }
         }
 
@@ -53,6 +56,8 @@ struct AdditionsJob: CustomStringConvertible, CustomDebugStringConvertible, Cust
                 o["password_auth"] = passwordAuth
                 o["root_login"] = rootLogin
                 if let key, !key.isEmpty { o["authorized_key"] = key }
+            case .swapDevice(let remove):
+                o["remove"] = remove
             }
             return o
         }
@@ -69,6 +74,7 @@ struct AdditionsJob: CustomStringConvertible, CustomDebugStringConvertible, Cust
                 return ids.count <= 2 ? "Install " + names.joined(separator: " and ") : "Install \(ids.count) applications"
             case .sshConfigure(let enabled, _, _, _, _): return enabled ? "Set up SSH" : "Turn SSH off"
             case .systemUpdate: return "Update the system"
+            case .swapDevice: return "Set up the swap disk"
             }
         }
     }

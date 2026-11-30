@@ -34,7 +34,7 @@ if [ "${1:-}" = --inner ]; then
 
     # the files of the agent and the session files
     cp "$A/install" "$A/agent" "$A/actions.json" "$A/tux_additions_caps.py" "$T/"
-    (cd "$A" && find desktop-labwc desktop-plasma -type f ! -name .DS_Store | LC_ALL=C sort | while read -r f; do
+    (cd "$A" && find desktop-labwc desktop-plasma swap -type f ! -name .DS_Store | LC_ALL=C sort | while read -r f; do
         mkdir -p "$T/$(dirname "$f")" && cp "$f" "$T/$f"; done)
 
     # main: the four Tuxedo debs and nothing else

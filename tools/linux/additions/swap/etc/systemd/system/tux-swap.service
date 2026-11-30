@@ -1,0 +1,13 @@
+[Unit]
+Description=Tuxedo swap disk
+DefaultDependencies=no
+BindsTo=dev-vda0.device
+After=dev-vda0.device
+Before=swap.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/tux-swap
+ExecStop=-/usr/sbin/swapoff /dev/vda0
