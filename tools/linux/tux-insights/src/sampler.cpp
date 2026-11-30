@@ -43,7 +43,8 @@ bool getUclamp(int tid, int &mn, int &mx)
 #ifdef SYS_sched_getattr
     SchedAttr a;
     memset(&a, 0, sizeof a);
-    if (syscall(SYS_sched_getattr, tid, &a, sizeof a, 0u) == 0 && a.size >= sizeof a) {
+    // a kernel without CONFIG_UCLAMP_TASK (Debian's) answers 0 and 0
+    if (syscall(SYS_sched_getattr, tid, &a, sizeof a, 0u) == 0 && a.size >= sizeof a && (a.utilMin || a.utilMax)) {
         mn = int(a.utilMin);
         mx = int(a.utilMax);
         return true;
