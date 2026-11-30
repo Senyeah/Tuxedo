@@ -1206,8 +1206,15 @@ class Agent:
             self.apt_run(apt_install_argv(pk), "apt-get install failed")
         finally:
             if src:
-                self.fs.unlink(src)
+                self.drop_media_source()
         return "%d applications are installed" % len(c["ids"])
+
+    def drop_media_source(self):
+        try:
+            if self.fs.exists(MEDIA_SOURCE):
+                self.fs.unlink(MEDIA_SOURCE)
+        except (OSError, StepError) as e:
+            log("agent: %s not removed: %s" % (MEDIA_SOURCE, e))
 
     def suite(self):
         try:
@@ -1362,6 +1369,7 @@ class Agent:
         self.after_done = []
         self.reboot = False
         self.reboot_after = isinstance(raw, dict) and raw.get("reboot_after") is True
+        self.drop_media_source()  # a job killed in an app install leaves it, and apt then fails on the gone media
         jid = raw.get("id") if isinstance(raw, dict) else None
         self.job_id = jid if isinstance(jid, str) and JOB_ID_RE.match(jid) else ""
         try:

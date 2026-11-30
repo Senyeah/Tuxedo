@@ -588,6 +588,17 @@ class FreeSpace(base.Case):
         self.assertEqual((seen.get("update"), seen.get("install")), (want, want))
         self.assertFalse(src.exists())
 
+    def test_a_media_source_left_by_a_killed_job_goes_at_the_next_job(self):
+        a = self.agent()
+        src = self.root / "etc/apt/sources.list.d/tux-additions-media.list"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("deb [signed-by=/usr/share/keyrings/tux-archive.gpg] file:/var/lib/tux/additions/gone/apt trixie main\n")
+        seen = []
+        self.runner.hooks.append(lambda argv: seen.append(src.exists()) if argv[0] == "apt-get" else None)
+        self.go(a, [APT_STEP])
+        self.assertEqual(set(seen), {False})
+        self.assertFalse(src.exists())
+
     def test_an_app_not_on_the_media_adds_no_repository(self):
         a = self.agent()
         src = self.root / "etc/apt/sources.list.d/tux-additions-media.list"

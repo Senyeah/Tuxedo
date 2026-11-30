@@ -90,7 +90,7 @@ It has two data sources:
 | `stalls`, `stall_ms`, `stall_max_ms` | A watch thread sleeps 20 ms. Each sleep that ends 50 ms late or more is one stall: the host did not run the app. |
 | `footprint_mb` | Now. The memory the host counts against the app. |
 | `avail_mb` | Now. The memory the app can still use before the host stops it. -1 where the host does not say. |
-| `threads` | Now. Each host thread of the app: `tid`, `name`, `cpu_ms` (counter), `state` (`running`, `waiting`, `stopped`, `uninterruptible`, `halted`), `qos` (see below), `pri` (the scheduler priority now). |
+| `threads` | Now. Each host thread of the app: `tid`, `name`, `cpu_ms` (counter), `state` (`running`, `waiting`, `stopped`, `uninterruptible`, `halted`), `qos` (the class that its base priority shows), `pri` (the scheduler priority now). |
 
 `qos` is one of `ui`, `init`, `default`, `utility`, `background`, `unspecified`. It is the class of the thread, which is the only hint the host scheduler takes about the core type.
 

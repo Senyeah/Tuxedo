@@ -68,6 +68,16 @@ static const char *qos_name(qos_class_t q) {
     }
 }
 
+/* The base priority each class gives a thread. A thread's pthread_t can be freed while it is read, its priority cannot. */
+static qos_class_t qos_of_priority(int pri) {
+    if (pri >= 47) return QOS_CLASS_USER_INTERACTIVE;
+    if (pri >= 37) return QOS_CLASS_USER_INITIATED;
+    if (pri >= 31) return QOS_CLASS_DEFAULT;
+    if (pri >= 20) return QOS_CLASS_UTILITY;
+    if (pri > 0) return QOS_CLASS_BACKGROUND;
+    return QOS_CLASS_UNSPECIFIED;
+}
+
 static const char *run_state(int s) {
     switch (s) {
     case TH_STATE_RUNNING: return "running";
@@ -104,16 +114,15 @@ static int detail_update(int ask) {
     pthread_mutex_lock(&detail_mu);
     uint64_t now = now_ns();
     if (ask) {
-        if (!detail_until) {
-            detail_saved = m->stats_interval;
-            if (!m->stats_interval) m->stats_interval = 1 << 28; /* counts, and never prints */
-        }
+        if (!detail_until) detail_saved = m->stats_interval;
+        else if (!m->stats_interval) detail_saved = 0; /* a new machine since the lease began */
+        if (!m->stats_interval) m->stats_interval = 1 << 28; /* counts, and never prints */
         detail_until = now + (uint64_t)HV_INSIGHTS_DETAIL_SECS * 1000000000ull;
     } else if (detail_until && now >= detail_until) {
         m->stats_interval = detail_saved;
         detail_until = 0;
     }
-    int on = detail_until != 0 || m->stats_interval != 0;
+    int on = m->stats_interval != 0;
     pthread_mutex_unlock(&detail_mu);
     return on;
 }
@@ -141,9 +150,7 @@ static void host_threads(Buf *b) {
         if (thread_info(list[i], THREAD_BASIC_INFO, (thread_info_t)&bi, &bn) == KERN_SUCCESS &&
             thread_info(list[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&ii, &in) == KERN_SUCCESS) {
             int ext = thread_info(list[i], THREAD_EXTENDED_INFO, (thread_info_t)&ei, &en) == KERN_SUCCESS;
-            qos_class_t q = QOS_CLASS_UNSPECIFIED;
-            pthread_t pt = pthread_from_mach_thread_np(list[i]);
-            if (pt) pthread_get_qos_class_np(pt, &q, NULL);
+            qos_class_t q = ext ? qos_of_priority(ei.pth_priority) : QOS_CLASS_UNSPECIFIED;
             uint64_t ms = (uint64_t)(bi.user_time.seconds + bi.system_time.seconds) * 1000 +
                           (uint64_t)(bi.user_time.microseconds + bi.system_time.microseconds) / 1000;
             put(b, "%s{\"tid\":%llu,\"name\":", first ? "" : ",", (unsigned long long)ii.thread_id);
@@ -190,7 +197,7 @@ static void host_part(Buf *b, const HvHostStat *s) {
 }
 
 static const char *cpu_state(HvMachine *m, int i) {
-    HvCpu *c = m->cpus[i];
+    HvCpu *c = __atomic_load_n(&m->cpus[i], __ATOMIC_RELAXED);
     HvPerCpu *p = &m->percpu[i];
     if (!c) return "off";
     if (atomic_load(&c->halted)) return "halted";
@@ -210,10 +217,11 @@ static void vcpu_part(Buf *b, HvMachine *m, const HvHostStat *s) {
     put(b, "\"vcpus\":[");
     for (int i = 0; i < m->ncpus; i++) {
         HvPerCpu *p = &m->percpu[i];
+        HvCpu *c = __atomic_load_n(&m->cpus[i], __ATOMIC_RELAXED);
         int big = m->ncpus <= HV_VIRT_BIG_CPUS || hv_virt_cpu_is_big((unsigned)i);
         put(b, "%s{\"i\":%d,\"kind\":\"%s\",\"capacity\":%d,\"qos\":\"%s\",\"state\":\"%s\",\"el\":%u,\"host_ms\":%llu,\"wfi\":%llu,\"wfi_ms\":%llu}",
             i ? "," : "", i, big ? "big" : "small", big ? 1024 : HV_VIRT_SMALL_CAPACITY,
-            qos_name((qos_class_t)hv_hoststat_cpu_qos((unsigned)i)), cpu_state(m, i), m->cpus[i] ? m->cpus[i]->el : 0,
+            qos_name((qos_class_t)hv_hoststat_cpu_qos((unsigned)i)), cpu_state(m, i), c ? c->el : 0,
             u(i < s->ncpu ? s->vcpu_ms[i] : 0), u(p->wfi), TICKS_MS(p->wfi_ticks));
     }
     put(b, "]");

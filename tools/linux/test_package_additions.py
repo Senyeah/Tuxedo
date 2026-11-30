@@ -285,7 +285,10 @@ class Media(unittest.TestCase):
             c = deb_control(p)
             self.assertIsNotNone(c, "cannot read %s" % p.name)
             main[c["Package"]] = c["Version"]
-        self.assertEqual(v["packages"], main)
+        apps = {p for a in self.j("actions.json")["apps"] if a.get("media") for p in a["packages"]}
+        self.assertEqual(apps, {"tux-insights"})
+        self.assertTrue(apps <= set(main), "a media app is not in pool/main")
+        self.assertEqual(v["packages"], {k: x for k, x in main.items() if k not in apps}, "an app on the media is never out of date")
         self.assertEqual(v["optional"], ["tux-codec-dkms"], "the app skips this package in its list of missing ones")
         self.assertTrue(set(v["optional"]) <= set(v["packages"]))
         self.assertEqual(v["additions"].split("+")[0], main["tux-guest"])
@@ -426,7 +429,7 @@ class Media(unittest.TestCase):
                 if line.startswith("Package: "):
                     names.add(line[9:])
         c = self.j("actions.json")
-        missing = [(i["id"], p) for i in c["desktops"] + c["apps"] for p in i["packages"] if p not in names]
+        missing = [(i["id"], p) for i in c["desktops"] + c["apps"] if not i.get("media") for p in i["packages"] if p not in names]
         self.assertEqual(missing, [], "packages that are not in trixie main (arm64 or all) at %s" % snap)
 
     # what must not be on the media

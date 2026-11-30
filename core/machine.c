@@ -165,9 +165,10 @@ __thread HvCpu *hv_self;
 
 void hv_dev_lock(HvMachine *m) {
     if (pthread_mutex_trylock(&m->dev_mu) == 0) return;
-    uint64_t t0 = m->stats_interval ? mach_absolute_time() : 0;
+    int timed = m->stats_interval != 0; /* read once: Insights turns it on and off from another thread */
+    uint64_t t0 = timed ? mach_absolute_time() : 0;
     pthread_mutex_lock(&m->dev_mu);
-    if (m->stats_interval) {
+    if (timed) {
         m->stats.dev_waits++;
         m->stats.dev_wait_ticks += mach_absolute_time() - t0;
     }
@@ -269,7 +270,8 @@ void hv_cpu_process_requests(HvCpu *cpu) {
 void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq) {
     HvPerCpu *t = target->pc_state, *s = self ? self->pc_state : NULL;
     HvMachine *mm = target->m;
-    uint64_t t0 = mm->stats_interval ? mach_absolute_time() : 0;
+    int timed = mm->stats_interval != 0;
+    uint64_t t0 = timed ? mach_absolute_time() : 0;
     if (s) {
         __atomic_store_n(&s->tlb_live, 0, __ATOMIC_SEQ_CST); /* others need not wait for this one meanwhile */
         ack_wake(s);
@@ -312,7 +314,7 @@ void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq) {
         hv_cpu_process_requests(self); /* anything that came in while we were not live */
         __atomic_store_n(&s->phase, HV_PHASE_HELPER, __ATOMIC_RELAXED); /* TLBIs are waited for from a helper */
     }
-    if (mm->stats_interval) {
+    if (timed) {
         uint64_t dt = mach_absolute_time() - t0;
         int b = dt < 240 ? 0 : dt < 2400 ? 1 : dt < 24000 ? 2 : 3; /* 24 MHz ticks */
         mm->stats.syncs++;

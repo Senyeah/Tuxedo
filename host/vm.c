@@ -60,6 +60,7 @@ static VgpuDisplay vgpu;
 static HvVgpuVirgl *virgl; /* the renderer behind vgpu.gpu (--gpu-accel) */
 #endif
 static HvDisk disk = {.fd = -1, .wfd = -1};
+static void insights_set_live(int on);
 static HvDisk swap_disk = {.fd = -1, .wfd = -1};
 static uint64_t swap_mb;
 static int machine_created, signals_installed;
@@ -500,6 +501,7 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     }
     if (c->kernel && c->rom) return fail(err, errlen, "A kernel boots directly, without firmware.");
     if ((c->initrd || c->cmdline) && !c->kernel) return fail(err, errlen, "An initrd or a command line needs a kernel.");
+    insights_set_live(0);
     machine_created = 1;
     struct sigaction ill = {.sa_flags = SA_SIGINFO | SA_ONSTACK};
     ill.sa_sigaction = on_ill;
@@ -540,6 +542,7 @@ void hv_vm_destroy(void) {
         primary_started = 0;
     }
     if (!machine_created) return;
+    insights_set_live(0);
     /* The bridge excludes readers. Unpublish the display before draining
        queued GPU work; completion callbacks still need the GIC and RAM. */
     os_unfair_lock_lock(&display_lock);
@@ -778,6 +781,29 @@ void hv_vm_cpu_qos(unsigned index) {
 
 static int host_page(char *buf, size_t size) { return hv_hoststat_text(buf, size, hv_vm_machine()->stats.flush_full); }
 
+/* The share thread builds the Insights page while machines come and go: it reads only a live machine. */
+static pthread_rwlock_t insights_lock = PTHREAD_RWLOCK_INITIALIZER;
+static int insights_live;
+
+static void insights_set_live(int on) {
+    pthread_rwlock_wrlock(&insights_lock);
+    insights_live = on;
+    pthread_rwlock_unlock(&insights_lock);
+}
+
+static char *insights_page(int detail) {
+    pthread_rwlock_rdlock(&insights_lock);
+    char *page = insights_live ? hv_insights_json(detail) : NULL;
+    pthread_rwlock_unlock(&insights_lock);
+    return page;
+}
+
+static void insights_second(void) {
+    pthread_rwlock_rdlock(&insights_lock);
+    if (insights_live) hv_insights_second();
+    pthread_rwlock_unlock(&insights_lock);
+}
+
 void hv_vm_insights_devs(HvInsightsDevs *d) {
     *d = (HvInsightsDevs){0};
     d->gpu_frames = hv_vm_gpu_frames();
@@ -797,8 +823,9 @@ void hv_vm_insights_devs(HvInsightsDevs *d) {
 
 void hv_vm_cpu_started(unsigned index) {
     hv_status_host_page = host_page;
-    hv_status_insights_page = hv_insights_json;
-    hv_hoststat_each_second = hv_insights_second;
+    hv_status_insights_page = insights_page;
+    hv_hoststat_each_second = insights_second;
+    if (!insights_live) insights_set_live(1);
     hv_hoststat_cpu(index);
 }
 

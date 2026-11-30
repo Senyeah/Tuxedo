@@ -14,6 +14,7 @@
 #include <CoreVideo/CoreVideo.h>
 #include <VideoToolbox/VideoToolbox.h>
 #include <errno.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -98,6 +99,7 @@ typedef struct Session {
     pthread_cond_t cv;
     Packet *head, *tail;
     int npk, pending, eos, extra_sent, bframes;
+    int busy; /* frames this session added to enc_busy, under mu (Insights) */
     int64_t in_pts[3]; /* the first input times: the decode time shift */
     int nin;
     size_t pk_bytes;
@@ -147,6 +149,15 @@ static void enc_busy(int delta) {
     enc_busy_n += delta;
     if (enc_busy_n < 0) enc_busy_n = 0;
     pthread_mutex_unlock(&enc_busy_mu);
+}
+
+/* Frames an invalidated or failed session will never call back for. */
+static void enc_busy_forget(Session *s, int most) {
+    pthread_mutex_lock(&s->mu);
+    int n = s->busy < most ? s->busy : most;
+    s->busy -= n;
+    pthread_mutex_unlock(&s->mu);
+    if (n) enc_busy(-n);
 }
 
 void hv_vcodec_work(HvVcodecWork *w) {
@@ -393,6 +404,7 @@ static void session_free(Ctx *c, Session *s) {
         VTCompressionSessionInvalidate(e);
         CFRelease(e);
     }
+    enc_busy_forget(s, INT_MAX);
     if (s->mastering) CFRelease(s->mastering);
     if (s->light) CFRelease(s->light);
     for (Packet *p = s->head, *n; p; p = n) {
@@ -610,7 +622,10 @@ static void enc_output(void *ref, void *frame_ref, OSStatus st, VTEncodeInfoFlag
         atomic_fetch_add(&enc_bytes, p->data_len);
     }
     s->pending--;
-    enc_busy(-1);
+    if (s->busy > 0) {
+        s->busy--;
+        enc_busy(-1);
+    }
     pthread_cond_broadcast(&s->cv);
     pthread_mutex_unlock(&s->mu);
 }
@@ -807,13 +822,16 @@ static int do_enc_frame(Ctx *c, const HvVcHeader *req, const uint8_t *p) {
     if (s->nin < 3) s->in_pts[s->nin++] = f.pts;
     pthread_mutex_unlock(&s->mu);
     enc_busy(1); /* before the call: its callback can come first */
+    pthread_mutex_lock(&s->mu);
+    s->busy++;
+    pthread_mutex_unlock(&s->mu);
     pthread_mutex_lock(&c->mu);
     OSStatus st = VTCompressionSessionEncodeFrame(s->enc, fr->pb, CMTimeMake(f.pts, s->timescale),
                                                   f.duration > 0 ? CMTimeMake(f.duration, s->timescale) : kCMTimeInvalid, props, NULL, NULL);
     pthread_mutex_unlock(&c->mu);
     if (props) CFRelease(props);
     if (st != noErr) {
-        enc_busy(-1);
+        enc_busy_forget(s, 1);
         return vt_fail(c, req, "encode", st);
     }
     if (f.flags & HV_VC_ENC_FRAME_FREE) frame_drop(c, fr);
@@ -1262,7 +1280,10 @@ void hv_vcodec_lose_sessions(void) {
         pthread_mutex_lock(&c->mu);
         for (int j = 0; j < HV_VC_MAX_SESSIONS; j++) {
             if (c->sess[j].dec) VTDecompressionSessionInvalidate(c->sess[j].dec);
-            if (c->sess[j].enc) VTCompressionSessionInvalidate(c->sess[j].enc);
+            if (c->sess[j].enc) {
+                VTCompressionSessionInvalidate(c->sess[j].enc);
+                enc_busy_forget(&c->sess[j], INT_MAX); /* VideoToolbox may drop the callbacks of frames in flight */
+            }
         }
         pthread_mutex_unlock(&c->mu);
     }
