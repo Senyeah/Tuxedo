@@ -16,7 +16,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 . "$HERE/versions.env"
 SUITE=$DEBIAN_SUITE
-ADDITIONS_REV=3
+ADDITIONS_REV=4
 DEPS_MAX_BYTES=25000000
 EXTRA_DEPS="openssh-server"
 die() { echo "package-additions.sh: $*" >&2; exit 1; }
@@ -37,16 +37,16 @@ if [ "${1:-}" = --inner ]; then
     (cd "$A" && find desktop-labwc desktop-plasma swap -type f ! -name .DS_Store | LC_ALL=C sort | while read -r f; do
         mkdir -p "$T/$(dirname "$f")" && cp "$f" "$T/$f"; done)
 
-    # main: the four Tuxedo debs and nothing else
+    # main: the five Tuxedo debs and nothing else (tux-insights is an app: never in versions.json)
     n=0
     for deb in /add/stage/*.deb; do
         pkg=$(dpkg-deb -f "$deb" Package)
-        case $pkg in tux-guest|tux-va|tux-ffmpeg|tux-codec-dkms) ;; *) die "$deb is not a Tuxedo package" ;; esac
+        case $pkg in tux-guest|tux-va|tux-ffmpeg|tux-codec-dkms|tux-insights) ;; *) die "$deb is not a Tuxedo package" ;; esac
         mkdir -p "$T/apt/pool/main/$(echo "$pkg" | cut -c1)/$pkg"
         cp "$deb" "$T/apt/pool/main/$(echo "$pkg" | cut -c1)/$pkg/"
         n=$((n + 1))
     done
-    [ $n -eq 4 ] || die "/add/stage has $n debs, not 4 (tux-guest, tux-va, tux-ffmpeg, tux-codec-dkms)"
+    [ $n -eq 5 ] || die "/add/stage has $n debs, not 5 (tux-guest, tux-va, tux-ffmpeg, tux-codec-dkms, tux-insights)"
 
     index() {
         for arch in arm64 all; do
@@ -286,6 +286,7 @@ SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct)}
 FFDEB=$OUT/ffmpeg/tux-ffmpeg_${FFMPEG_VERSION}-tux${FFMPEG_TUX_REV}_arm64.deb
 CODECDEB=$OUT/codec/tux-codec-dkms_$(sed -n 's/^Version: //p' "$HERE/tux-codec-dkms/DEBIAN/control")_all.deb
 VADEB=$OUT/va/tux-va_$(sed -n 's/^Version: //p' "$HERE/tux-va/DEBIAN/control")_arm64.deb
+INSDEB=$OUT/insights/tux-insights_$(sed -n 's/^Version: //p' "$HERE/tux-insights/DEBIAN/control")_arm64.deb
 hgpg() { gpg --homedir "$GNUPGHOME" --batch "$@"; }
 
 FPR=$(hgpg --list-secret-keys --with-colons 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}')
@@ -295,12 +296,13 @@ KFPR=$(gpg --with-colons --show-keys "$KEYRING" 2>/dev/null | awk -F: '$1 == "fp
 [ -f "$FFDEB" ] || die "no $FFDEB; run make linux-ffmpeg-pkg"
 [ -f "$CODECDEB" ] || die "no $CODECDEB; run make linux-codec-dkms"
 [ -f "$VADEB" ] || die "no $VADEB; run make linux-va-pkg"
+[ -f "$INSDEB" ] || die "no $INSDEB; run make linux-insights"
 
 mkdir -p "$ADD"
 STAGE=$ADD/stage
 rm -rf "$STAGE" "$ADD/new" && mkdir -p "$STAGE"
 TUX_LINUX_OUT=$STAGE "$HERE/build-guest-pkg.sh" >/dev/null
-cp "$FFDEB" "$CODECDEB" "$VADEB" "$STAGE/"
+cp "$FFDEB" "$CODECDEB" "$VADEB" "$INSDEB" "$STAGE/"
 
 drun() {
     docker run --rm -i --platform linux/arm64 -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" -e TUX_APT_URL="$TUX_APT_URL" \

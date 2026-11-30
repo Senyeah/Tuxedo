@@ -576,6 +576,26 @@ class FreeSpace(base.Case):
         self.go(a, [{"action": "apps.install", "ids": ["git", "htop"]}])
         self.assertEqual([e["status"] for e in self.host.of("step")], ["running", "ok"])
 
+    def test_a_media_app_has_the_media_repository_for_its_install_only(self):
+        a = self.agent()
+        src = self.root / "etc/apt/sources.list.d/tux-additions-media.list"
+        seen = {}
+        self.runner.hooks.append(lambda argv: seen.setdefault(argv[1], src.read_text() if src.exists() else None)
+                                 if argv[0] == "apt-get" else None)
+        self.go(a, [{"action": "apps.install", "ids": ["insights", "git"]}])
+        self.assertEqual([e["status"] for e in self.host.of("step")], ["running", "ok"])
+        want = "deb [signed-by=/usr/share/keyrings/tux-archive.gpg] file:%s/apt trixie main\n" % a.tree
+        self.assertEqual((seen.get("update"), seen.get("install")), (want, want))
+        self.assertFalse(src.exists())
+
+    def test_an_app_not_on_the_media_adds_no_repository(self):
+        a = self.agent()
+        src = self.root / "etc/apt/sources.list.d/tux-additions-media.list"
+        seen = []
+        self.runner.hooks.append(lambda argv: seen.append(src.exists()) if argv[0] == "apt-get" else None)
+        self.go(a, [APT_STEP])
+        self.assertEqual(set(seen), {False})
+
     def test_no_installed_mb_means_no_check(self):
         a = self.with_sizes(0)
         self.go(a, [{"action": "desktop.install", "id": "plasma"}, APT_STEP])

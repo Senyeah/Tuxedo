@@ -62,6 +62,8 @@ APT_STATUS = ["-o", "APT::Status-Fd=" + caps_mod.STATUS_FD]  # Agent.run drops i
 APT_OPTS = ["-y", "-o", "Dpkg::Use-Pty=0", "-o", "APT::Color=0", "-o", "Dpkg::Options::=--force-confdef",
             "-o", "Dpkg::Options::=--force-confold"] + APT_COMMON + APT_STATUS
 NETWORK_ACTIONS = ("desktop.install", "apps.install", "system.update")
+MEDIA_SOURCE = "/etc/apt/sources.list.d/tux-additions-media.list"
+MEDIA_KEYRING = "/usr/share/keyrings/tux-archive.gpg"
 NET_WAIT = 180  # the design gives the network 3 minutes
 NET_PROBE = 5
 REPAIR_FLAGS = ["--no-remove", "--no-install-recommends"]  # a repair must not remove a package of the person
@@ -138,6 +140,8 @@ def validate_catalogue(cat):
             pk = it.get("packages")
             if not isinstance(pk, list) or not pk or not all(isinstance(p, str) and PKG_RE.match(p) for p in pk):
                 raise CatalogueError("bad packages for %s" % it["id"])
+            if "media" in it and not isinstance(it["media"], bool):
+                raise CatalogueError("bad media for %s" % it["id"])
             fl = it.get("files")
             if "files" in it and not (isinstance(fl, str) and re.fullmatch(r"[a-z0-9-]+", fl)
                                       or isinstance(fl, list) and fl and all(
@@ -1193,9 +1197,25 @@ class Agent:
                     pk.append(p)
         self.need_space(todo)
         self.need_network()
-        self.apt_update()
-        self.apt_run(apt_install_argv(pk), "apt-get install failed")
+        # an app from the media (tux-insights): its repository is on only for this install
+        src = MEDIA_SOURCE if any(a.get("media") for a in todo) else None
+        if src:
+            self.fs.write(src, "deb [signed-by=%s] file:%s %s main\n" % (MEDIA_KEYRING, os.path.join(self.tree, "apt"), self.suite()))
+        try:
+            self.apt_update(force=src is not None)
+            self.apt_run(apt_install_argv(pk), "apt-get install failed")
+        finally:
+            if src:
+                self.fs.unlink(src)
         return "%d applications are installed" % len(c["ids"])
+
+    def suite(self):
+        try:
+            with open(os.path.join(self.tree, "versions.json"), encoding="utf-8") as f:
+                s = json.load(f).get("suite")
+            return s if isinstance(s, str) and re.fullmatch(r"[a-z]+", s) else "trixie"
+        except (OSError, ValueError):
+            return "trixie"
 
     def step_system_update(self, c):
         self.need_network()

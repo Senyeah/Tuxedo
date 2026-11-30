@@ -257,9 +257,9 @@ class Media(unittest.TestCase):
                     seen.add(fn)
             self.assertEqual(seen, {str(p.relative_to(self.apt)) for p in self.pool(comp)}, "pool/%s and the indexes differ" % comp)
 
-    def test_main_is_the_four_tuxedo_debs(self):
+    def test_main_is_the_five_tuxedo_debs(self):
         names = sorted(p.name.split("_")[0] for p in self.pool("main"))
-        self.assertEqual(names, ["tux-codec-dkms", "tux-ffmpeg", "tux-guest", "tux-va"])
+        self.assertEqual(names, ["tux-codec-dkms", "tux-ffmpeg", "tux-guest", "tux-insights", "tux-va"])
         for p in self.pool("deps"):
             self.assertFalse(p.name.startswith("tux-"), p.name)
 

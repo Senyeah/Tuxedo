@@ -61,7 +61,8 @@
     {"id": "ripgrep", "title": "ripgrep", "group": "tools", "packages": ["ripgrep"], "size_mb": 2},
     {"id": "unzip", "title": "zip and unzip", "group": "tools", "packages": ["zip", "unzip"], "size_mb": 1},
     {"id": "zsh", "title": "Zsh, with suggestions and highlighting", "group": "tools", "packages": ["zsh", "zsh-autosuggestions", "zsh-syntax-highlighting"], "size_mb": 20},
-    {"id": "discover", "title": "Discover (software centre for Plasma)", "group": "tools", "packages": ["plasma-discover"], "size_mb": 25}
+    {"id": "discover", "title": "Discover (software centre for Plasma)", "group": "tools", "packages": ["plasma-discover"], "size_mb": 25},
+    {"id": "insights", "title": "Tuxedo Insights", "group": "tools", "packages": ["tux-insights"], "size_mb": 40, "media": true}
   ],
   "ssh": {"port_min": 1, "port_max": 65535, "default_port": 22}
 }
