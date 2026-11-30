@@ -211,12 +211,18 @@ enum ThreadCol { TTid, TPid, TProc, TName, TState, TCpu, TPct, TNice, TPolicy, T
 
 ThreadModel::ThreadModel(QObject *parent) : BaseTable(parent)
 {
-    setHeaders({"TID", "PID", "Process", "Thread", "State", "CPU", "CPU %", "Nice", "Policy", "RT priority", "Uclamp min",
-                "Uclamp max", "Voluntary/s", "Involuntary/s", "Affinity", "Wait channel"},
+    setHeaders({"TID", "PID", "Process", "Thread", "State", "CPU", "CPU %", "Nice", "Policy", "RT prio", "Uclamp min",
+                "Uclamp max", "Vol/s", "Invol/s", "Affinity", "Wait channel"},
                TPct, false);
-    const int w[TCount] = {8, 8, 18, 16, 11, 5, 8, 6, 9, 11, 11, 11, 12, 14, 10, 22};
+    const int w[TCount] = {7, 7, 16, 16, 10, 5, 8, 6, 8, 8, 11, 11, 7, 8, 9, 20};
     for (int i = 0; i < TCount; ++i)
         m_chars[i] = w[i];
+    setHeaderTips({"Thread ID", "Process ID", "Name of the process", "Name of the thread", "Scheduler state",
+                   "CPU the thread ran on last", "Share of one CPU in the last sample", "Nice value",
+                   "Scheduling policy", "Real-time priority", "Lowest utilisation the scheduler assumes, from uclamp",
+                   "Highest utilisation the scheduler assumes, from uclamp",
+                   "Voluntary context switches per second", "Involuntary context switches per second",
+                   "CPUs the thread may run on", "Kernel function the thread sleeps in"});
 }
 
 void ThreadModel::setThreads(const QVector<ThreadRow> &t)

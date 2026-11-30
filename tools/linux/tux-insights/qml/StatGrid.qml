@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 // Two columns of stats. Each item: {v: value, l: label, t: tooltip}
+// The delegates stay and read their item by index, so a new array each second only changes text.
 RowLayout {
     id: root
     property var first: []
@@ -20,13 +21,13 @@ RowLayout {
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Repeater {
-            model: root.first
+            model: root.first.length
             delegate: Stat {
-                required property var modelData
-                value: modelData.v
-                valueSize: modelData.small ? Kirigami.Units.gridUnit * 1.05 : Kirigami.Units.gridUnit * 1.45
-                label: modelData.l
-                tip: modelData.t ?? ""
+                required property int index
+                readonly property var item: root.first[index] ?? ({})
+                value: item.v ?? ""
+                label: item.l ?? ""
+                tip: item.t ?? ""
             }
         }
     }
@@ -39,13 +40,13 @@ RowLayout {
         Layout.fillWidth: true
         Layout.preferredWidth: 1.5
         Repeater {
-            model: root.second
+            model: root.second.length
             delegate: Stat {
-                required property var modelData
-                value: modelData.v
-                valueSize: modelData.small ? Kirigami.Units.gridUnit * 1.05 : Kirigami.Units.gridUnit * 1.45
-                label: modelData.l
-                tip: modelData.t ?? ""
+                required property int index
+                readonly property var item: root.second[index] ?? ({})
+                value: item.v ?? ""
+                label: item.l ?? ""
+                tip: item.t ?? ""
             }
         }
     }

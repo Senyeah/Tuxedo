@@ -52,8 +52,8 @@ ResourcePanel {
         first: [
             {v: na(m.h_host_model ?? "-"), l: "Device model"},
             {v: na(m.h_host_os ?? "-"), l: "Host OS"},
-            {v: na(Math.round(m.host_pcores)), l: "Performance cores"},
-            {v: na(Math.round(m.host_ecores)), l: "Efficiency cores"},
+            {v: na(m.host_pcores >= 0 ? Math.round(m.host_pcores) : fmt.na()), l: "Performance cores"},
+            {v: na(m.host_ecores >= 0 ? Math.round(m.host_ecores) : fmt.na()), l: "Efficiency cores"},
             {v: na(m.host_thermalText), l: "Thermal state"},
             {v: na(m.host_lowPowerText), l: "Low Power Mode"},
             {v: na(fmt.num(m.h_host_mem_warnings)), l: "Memory warnings"}
@@ -63,7 +63,7 @@ ResourcePanel {
             {v: na(fmt.millis(m.h_host_stall_ms)), l: "Time stalled"},
             {v: na(fmt.millis(m.h_host_stall_max_ms)), l: "Longest stall"},
             {v: na(fmt.fixed(m.host_cpuCores, 2) + " cores"), l: "App CPU use", t: root.ok ? fmt.exact(m.h_host_cpu_ms) + " ms of CPU time in total" : ""},
-            {v: na(fmt.percent(m.host_pshare)), l: "Share on performance cores"},
+            {v: na(m.host_pshare >= 0 ? fmt.percent(m.host_pshare) : fmt.na()), l: "Share on performance cores"},
             {v: na(fmt.num(m.h_host_footprint_mb) + " MB"), l: "Footprint"},
             {v: na(m.h_host_avail_mb >= 0 ? fmt.num(m.h_host_avail_mb) + " MB" : fmt.na()), l: "Memory left" || m.h_host_avail_mb < 0}
         ]

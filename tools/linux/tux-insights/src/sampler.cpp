@@ -284,6 +284,11 @@ void Sampler::scanThreads(Snapshot &s, double now)
             const bool fresh = c.gen == 0;
             if (!fresh && now > c.t)
                 r.cpuPct = double(r.ticks - qMin(r.ticks, c.ticks)) / double(m_clkTck) / (now - c.t) * 100.0;
+            // after a replay wraps, the counters went back: keep the last rate
+            if (s.reset)
+                r.cpuPct = c.pct;
+            else
+                c.pct = r.cpuPct;
             c.ticks = r.ticks;
             c.t = now;
             c.gen = m_gen;
@@ -294,7 +299,7 @@ void Sampler::scanThreads(Snapshot &s, double now)
                 n = m_fs.readFile(path, buf, sizeof buf);
                 TaskStatus st;
                 if (n > 0 && parseTaskStatus(buf, n, st)) {
-                    if (!fresh && now > c.tStatus) {
+                    if (!fresh && !s.reset && now > c.tStatus) {
                         c.volRate = double(st.vol - qMin(st.vol, c.vol)) / (now - c.tStatus);
                         c.involRate = double(st.invol - qMin(st.invol, c.invol)) / (now - c.tStatus);
                     }

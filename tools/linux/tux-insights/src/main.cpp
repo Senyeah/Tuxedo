@@ -114,6 +114,8 @@ int main(int argc, char **argv)
     ctx->setContextProperty("startPage", cli.value(page));
     ctx->setContextProperty("startResource", cli.value(res));
     ctx->setContextProperty("startLogical", cli.isSet(logical));
+    // The module is in the executable, under qrc:/TuxInsights
+    engine.addImportPath(QStringLiteral("qrc:/"));
     engine.loadFromModule("TuxInsights", "Main");
     if (engine.rootObjects().isEmpty())
         return 1;

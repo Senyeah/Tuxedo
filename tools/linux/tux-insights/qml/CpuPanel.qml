@@ -129,10 +129,10 @@ ResourcePanel {
             {v: Math.round(m.cpu_count) + " (" + Math.round(m.cpu_big) + " big, " + Math.round(m.cpu_small) + " small)", l: "Guest CPUs"},
             {v: fmt.num(m.cpu_capBig) + " / " + fmt.num(m.cpu_capSmall), l: "Capacity, big / small"},
             {v: root.hostOk ? (m.h_host_model ?? "-") : fmt.na(), l: "Host device"},
-            {v: root.hostOk ? Math.round(m.host_pcores) + " / " + Math.round(m.host_ecores) : fmt.na(), l: "Host performance / efficiency cores"},
+            {v: root.hostOk && m.host_pcores >= 0 ? Math.round(m.host_pcores) + " / " + Math.round(m.host_ecores) : fmt.na(), l: "Host performance / efficiency cores"},
             {v: root.hostOk ? m.host_thermalText : fmt.na(), l: "Host thermal state"},
             {v: root.hostOk ? m.host_lowPowerText : fmt.na(), l: "Low Power Mode"},
-            {v: root.hostOk ? fmt.percent(m.host_pshare) : fmt.na(), l: "Time on performance cores",
+            {v: root.hostOk && m.host_pshare >= 0 ? fmt.percent(m.host_pshare) : fmt.na(), l: "Time on performance cores",
              t: root.hostOk ? fmt.exact(m.h_host_pcore_ms) + " of " + fmt.exact(m.h_host_cpu_ms) + " ms" : ""},
             {v: root.hostOk ? fmt.num(m.h_host_stalls) : fmt.na(), l: "Host stalls",
              t: root.hostOk ? fmt.exact(m.h_host_stall_ms) + " ms in total, longest " + fmt.exact(m.h_host_stall_max_ms) + " ms" : ""}
@@ -146,5 +146,6 @@ ResourcePanel {
         Layout.fillWidth: true
         model: ins.cores
         fit: true
+        compact: true
     }
 }

@@ -79,6 +79,7 @@ ResourcePanel {
         Layout.fillWidth: true
         Layout.preferredHeight: Kirigami.Units.gridUnit * 20
         model: ins.interrupts
+        compact: true
     }
 
     SectionTitle {

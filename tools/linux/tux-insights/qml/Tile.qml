@@ -38,6 +38,7 @@ Rectangle {
             color: root.accent
             color2: root.accent2
             grid: false
+            antialiasing: false
             gridColor: Qt.alpha(root.accent, 0.2)
             borderColor: Qt.alpha(root.accent, 0.8)
         }

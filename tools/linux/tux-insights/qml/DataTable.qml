@@ -11,6 +11,8 @@ ColumnLayout {
     // fit: the table is as high as its rows, and the page scrolls
     property bool fit: false
     property bool tree: false
+    // smaller text, for tables with many columns
+    property bool compact: false
     property real rowHeight: Kirigami.Units.gridUnit * 1.65
     spacing: 0
     Kirigami.Theme.colorSet: Kirigami.Theme.View
@@ -18,9 +20,10 @@ ColumnLayout {
 
     FontMetrics {
         id: fm
+        font: root.compact ? Kirigami.Theme.smallFont : Kirigami.Theme.defaultFont
     }
     function baseWidth(c) {
-        return Math.max(58, root.model.hintChars(c) * fm.averageCharacterWidth + 10)
+        return Math.max(46, root.model.hintChars(c) * fm.averageCharacterWidth + 10)
     }
     function extraWidth() {
         let total = 0
@@ -60,6 +63,7 @@ ColumnLayout {
                 spacing: 2
                 QQC2.Label {
                     text: head.display
+                    font.pointSize: fm.font.pointSize
                     font.bold: true
                     elide: Text.ElideRight
                     Layout.fillWidth: true
@@ -156,6 +160,7 @@ ColumnLayout {
                         anchors.leftMargin: cell.chip ? 7 : 0
                         anchors.rightMargin: cell.chip ? 7 : 0
                         text: cell.display
+                        font.pointSize: fm.font.pointSize
                         color: cell.fg
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter

@@ -600,11 +600,14 @@ void Controller::ingestHost(const HostData &h)
 
             const double dCpu = dd(h.num("host.cpu_ms"), p.num("host.cpu_ms"));
             const double dP = dd(h.num("host.pcore_ms"), p.num("host.pcore_ms"));
-            const double share = dCpu > 0 && h.has("host.pcore_ms") ? std::min(100.0, dP / dCpu * 100.0) : 0.0;
-            set("host.pshare", share);
+            // 0 pcore_ms means the host does not say
+            const bool pKnown = h.num("host.pcore_ms") > 0;
+            const double share = dCpu > 0 && pKnown ? std::min(100.0, dP / dCpu * 100.0) : 0.0;
+            set("host.pshare", pKnown ? share : -1.0);
             set("host.cpuCores", dCpu / (dtH * 1000.0));
             set("host.stallRate", rate("host.stalls"));
-            push("host.pshare", t, share);
+            if (pKnown)
+                push("host.pshare", t, share);
             push("host.cpu", t, dCpu / (dtH * 1000.0));
             push("host.stalls", t, rate("host.stalls"));
 

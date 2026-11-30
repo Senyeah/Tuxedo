@@ -4,7 +4,7 @@ Architecture: arm64
 Maintainer: Tuxedo <tux@localhost>
 Section: utils
 Priority: optional
-Depends: ${shlibs:Depends}, qml6-module-org-kde-kirigami, qml6-module-org-kde-desktop, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtquick-window, qml6-module-qtqml, qml6-module-qtqml-workerscript, qml6-module-qtqml-models, qml6-module-qtquick-shapes, breeze-icon-theme
+Depends: ${shlibs:Depends}, libqt6svg6, qml6-module-org-kde-kirigami, qml6-module-org-kde-desktop, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtquick-window, qml6-module-qtqml, qml6-module-qtqml-workerscript, qml6-module-qtqml-models, qml6-module-qtquick-shapes, breeze-icon-theme
 Description: Low-level view of a Tuxedo machine
  Tuxedo Insights shows the guest kernel, the translator and the host
  device in one Plasma window. It has a Task Manager with performance

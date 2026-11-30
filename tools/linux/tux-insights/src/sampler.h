@@ -112,6 +112,7 @@ private:
         quint64 vol = 0, invol = 0;
         double tStatus = 0;
         double volRate = 0, involRate = 0;
+        double pct = 0;
         quint32 uid = 0;
         QByteArray affinity, wchan;
         int uclampMin = -1, uclampMax = -1;

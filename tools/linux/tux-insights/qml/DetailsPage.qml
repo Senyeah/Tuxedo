@@ -33,5 +33,6 @@ ColumnLayout {
         Layout.margins: Kirigami.Units.gridUnit
         Layout.topMargin: 0
         model: ins.threads
+        compact: true
     }
 }

@@ -28,17 +28,18 @@ ColumnLayout {
             anchors.fill: parent
             anchors.margins: 1
             Repeater {
-                model: root.segments
+                model: root.segments.length
                 delegate: Rectangle {
-                    required property var modelData
-                    width: root.total > 0 ? (parent.width) * modelData.v / root.total : 0
+                    required property int index
+                    readonly property var seg: root.segments[index] ?? ({v: 0, c: "transparent"})
+                    width: root.total > 0 ? (parent.width) * seg.v / root.total : 0
                     height: parent.height
-                    color: Qt.alpha(modelData.c, 0.6)
+                    color: Qt.alpha(seg.c, 0.6)
                     HoverHandler {
                         id: hv
                     }
-                    QQC2.ToolTip.visible: hv.hovered && (modelData.t ?? "") !== ""
-                    QQC2.ToolTip.text: modelData.t ?? ""
+                    QQC2.ToolTip.visible: hv.hovered && (seg.t ?? "") !== ""
+                    QQC2.ToolTip.text: seg.t ?? ""
                     QQC2.ToolTip.delay: 300
                 }
             }
@@ -48,19 +49,20 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: Kirigami.Units.gridUnit * 1.5
         Repeater {
-            model: root.segments
+            model: root.segments.length
             delegate: RowLayout {
-                required property var modelData
+                required property int index
+                readonly property var seg: root.segments[index] ?? ({c: "transparent", l: "", s: ""})
                 spacing: Kirigami.Units.smallSpacing
                 Rectangle {
                     width: 10
                     height: 10
-                    color: Qt.alpha(modelData.c, 0.6)
+                    color: Qt.alpha(seg.c, 0.6)
                     border.width: 1
-                    border.color: modelData.c
+                    border.color: seg.c
                 }
                 QQC2.Label {
-                    text: modelData.l + "  " + modelData.s
+                    text: seg.l + "  " + seg.s
                     font: Kirigami.Theme.smallFont
                 }
             }
