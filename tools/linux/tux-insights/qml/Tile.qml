@@ -11,6 +11,7 @@ Rectangle {
     property string title
     property string caption
     property color accent: Kirigami.Theme.highlightColor
+    property color accent2: Theme.secondary
     property var series: null
     property var series2: null
     property real maxValue: 0
@@ -35,7 +36,7 @@ Rectangle {
             series2: root.series2
             maxValue: root.maxValue
             color: root.accent
-            color2: Theme.secondary
+            color2: root.accent2
             grid: false
             gridColor: Qt.alpha(root.accent, 0.2)
             borderColor: Qt.alpha(root.accent, 0.8)

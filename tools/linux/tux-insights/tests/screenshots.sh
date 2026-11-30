@@ -12,6 +12,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 export TUX_INSIGHTS_ROOT=$HERE/replay TUX_INSIGHTS_HOST=$HERE/replay-host TUX_INSIGHTS_INTERVAL_MS=${TUX_INSIGHTS_INTERVAL_MS:-100}
 mkdir -p "$OUT"
+CFG=$(mktemp -d)
+trap 'rm -rf "$CFG"' EXIT
 
 shot() { # name args...
     name=$1
@@ -22,8 +24,13 @@ shot() { # name args...
 }
 
 for scheme in $SCHEMES; do
+    # The Plasma style reads its colours from kdeglobals, so the Breeze scheme goes there
+    case $scheme in dark) file=BreezeDark ;; *) file=BreezeLight ;; esac
+    cp "/usr/share/color-schemes/$file.colors" "$CFG/kdeglobals"
+    export XDG_CONFIG_HOME=$CFG
     shot task-manager-cpu --tab 0 --resource cpu
     shot task-manager-cpu-logical --tab 0 --resource cpu --logical
+    (export TUX_INSIGHTS_HOST=/nonexistent; shot task-manager-cpu-no-host --tab 0 --resource cpu)
     shot task-manager-memory --tab 0 --resource memory
     shot task-manager-disk --tab 0 --resource disk
     shot task-manager-network --tab 0 --resource network

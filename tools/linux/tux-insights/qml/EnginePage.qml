@@ -84,7 +84,7 @@ ResourcePanel {
             onToggled: ins.detail = checked
         }
         QQC2.Label {
-            text: "This makes the machine slower. The host turns it off 120 seconds after the last read."
+            text: "Detailed counters slow the machine down, and the host turns them off 120 seconds after the last read."
             opacity: 0.8
             wrapMode: Text.WordWrap
             Layout.fillWidth: true

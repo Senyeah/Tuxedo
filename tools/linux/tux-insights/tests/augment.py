@@ -9,6 +9,7 @@ and the load processes). This adds what a container does not have: a 6 CPU big.L
 arm64 GIC machine, a desktop's worth of processes, graphics device links and the host page.
 """
 import json
+import math
 import os
 import random
 import re
@@ -247,6 +248,11 @@ def guest_busy(names):
     return res
 
 
+def cum(rate, n, amp=0.22, phase=0.0):
+    """Counter after n seconds at a rate that wobbles around its mean."""
+    return int(sum(rate * (1 + amp * math.sin(k * 1.37 + phase)) for k in range(n)))
+
+
 def busy_io(dst, n):
     """The container's disk and network are idle: add steady traffic so the pages have something to show."""
     p = os.path.join(dst, "proc/diskstats")
@@ -255,15 +261,14 @@ def busy_io(dst, n):
         t = l.split()
         if len(t) > 14 and t[2] == "vda":
             v = [int(x) for x in t[3:]]
-            wob = 1 + (n % 3) * 0.4
-            v[0] += int(n * 140 * wob)          # reads
-            v[2] += int(n * 140 * wob * 48)     # sectors read
-            v[3] += int(n * 140 * wob * 0.9)    # ms reading
-            v[4] += int(n * 70)                 # writes
-            v[6] += int(n * 70 * 64)            # sectors written
-            v[7] += int(n * 70 * 1.6)           # ms writing
-            v[9] += int(n * (160 + 90 * (n % 3)))  # ms with I/O in flight
-            v[10] += int(n * 330)               # weighted ms
+            v[0] += cum(140, n, 0.4)            # reads
+            v[2] += cum(140 * 48, n, 0.4)       # sectors read
+            v[3] += cum(126, n, 0.4)            # ms reading
+            v[4] += cum(70, n, 0.3, 1.0)        # writes
+            v[6] += cum(70 * 64, n, 0.3, 1.0)   # sectors written
+            v[7] += cum(112, n, 0.3, 1.0)       # ms writing
+            v[9] += cum(220, n, 0.5)            # ms with I/O in flight
+            v[10] += cum(420, n, 0.5)           # weighted ms
             t = t[:3] + [str(x) for x in v]
         out.append(" ".join(t))
     write(p, "\n".join(out) + "\n")
@@ -273,10 +278,10 @@ def busy_io(dst, n):
         if l.strip().startswith("eth0:"):
             name, rest = l.split(":", 1)
             v = [int(x) for x in rest.split()]
-            v[0] += n * (14000 + (n % 3) * 9000)
-            v[1] += n * 12
-            v[8] += n * (2600 + (n % 2) * 1500)
-            v[9] += n * 9
+            v[0] += cum(21000, n, 0.5)
+            v[1] += cum(16, n, 0.5)
+            v[8] += cum(3200, n, 0.6, 2.0)
+            v[9] += cum(11, n, 0.6, 2.0)
             l = name + ": " + " ".join(str(x) for x in v)
         out.append(l)
     write(p, "\n".join(out) + "\n")
@@ -346,7 +351,7 @@ def host_json(n, busy):
         threads_.append({"tid": 4611 + k, "name": nm, "cpu_ms": 8123 + k * 30000 + int(s * 1000 * busy), "qos": q,
                          "state": "running" if busy > 0.3 else ("uninterruptible" if nm == "tux-blk" and n % 3 == 0 else "waiting"),
                          "pri": pri})
-    r = lambda per_s, base: base + per_s * s + (n * n * 3)
+    r = lambda per_s, base: base + cum(per_s, n, 0.18, per_s % 7)
     return {
         "v": 1, "uptime_ms": t, "detail": True,
         "host": {"model": "iPhone19,2", "os": "27.3", "pcores": 2, "ecores": 4, "thermal": 1 if n < 4 else 2, "low_power": 0,
@@ -368,7 +373,7 @@ def host_json(n, busy):
                   "dec_bytes": r(380000, 301234567), "enc_bytes": r(120000, 0) if n % 2 else 0, "messages": r(210, 901234),
                   "errors": 0},
         "gpu": {"accel": True, "renderer": "Apple A20 GPU", "frames": r(58, 41234), "requests": r(11000, 9012345),
-                "busy_ms": r(260 + (n % 3) * 90, 201234), "longest_ms": 812, "errors": 0, "fences": r(520, 401234),
+                "busy_ms": r(340, 201234), "longest_ms": 812, "errors": 0, "fences": r(520, 401234),
                 "shader_hits": r(2, 3012), "shader_misses": 201 + (n // 3)},
         "disk": {"reads": r(130, 401234), "writes": r(70, 90123), "read_bytes": r(2100000, 4012345678),
                  "write_bytes": r(900000, 901234567), "read_ms": r(90, 40123), "write_ms": r(40, 9012), "flushes": r(3, 1201)},

@@ -32,6 +32,8 @@ Kirigami.ApplicationWindow {
                 delegate: QQC2.TabButton {
                     required property string modelData
                     text: modelData
+                    // the Plasma style binds this to a content item it leaves out
+                    baselineOffset: 0
                 }
             }
         }

@@ -18,7 +18,7 @@ ResourcePanel {
         series: ins.series("net.tx")
         series2: ins.series("net.rx")
         accent: Theme.network
-        accent2: Theme.secondary
+        accent2: Theme.tertiary
         title: "Throughput, send"
         legend2: "receive"
         format: function (v) { return fmt.bps(v) }

@@ -20,7 +20,7 @@ ColumnLayout {
         id: fm
     }
     function baseWidth(c) {
-        return Math.max(48, root.model.hintChars(c) * fm.averageCharacterWidth + 10)
+        return Math.max(58, root.model.hintChars(c) * fm.averageCharacterWidth + 10)
     }
     function extraWidth() {
         let total = 0

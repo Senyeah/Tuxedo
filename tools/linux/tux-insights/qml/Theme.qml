@@ -13,6 +13,7 @@ QtObject {
     readonly property color engine: "#d1a31a"
     readonly property color host: "#5b7fd6"
     readonly property color secondary: "#e0662a"
+    readonly property color tertiary: "#8a6bd6"
 
     // Colour for a semantic tint from the models: ok warn bad info idle off dim
     function tint(t) {

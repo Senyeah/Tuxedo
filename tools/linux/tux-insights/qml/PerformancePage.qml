@@ -57,6 +57,7 @@ RowLayout {
                 series: ins.series("net.tx")
                 series2: ins.series("net.rx")
                 accent: Theme.network
+                accent2: Theme.tertiary
                 selected: root.resource === "network"
                 onClicked: root.select("network")
             }

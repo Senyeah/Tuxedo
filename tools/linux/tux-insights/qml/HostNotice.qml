@@ -7,5 +7,5 @@ Kirigami.InlineMessage {
     Layout.fillWidth: true
     visible: !m.host_ok
     type: Kirigami.MessageType.Information
-    text: "The host page is not available. Host values show Not available."
+    text: "The host page is not available, so host values show Not available."
 }
