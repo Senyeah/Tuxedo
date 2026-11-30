@@ -1,0 +1,7 @@
+Name:	kswapd0
+Tgid:	54
+Uid:	0	0	0	0
+VmRSS:	0 kB
+Cpus_allowed_list:	0
+voluntary_ctxt_switches:	2710
+nonvoluntary_ctxt_switches:	154

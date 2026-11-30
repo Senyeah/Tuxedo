@@ -339,6 +339,14 @@ linux-va-pkg:
 	TUX_LINUX_OUT=$(LINUX_OUT) tools/linux/build-va-pkg.sh
 .PHONY: linux-va-pkg
 
+# Tuxedo Insights: the Plasma app that shows the guest kernel, the engine and the host (docs/insights.md). The build runs
+# the tests, makes the package and installs it in a fresh container to prove its dependencies.
+linux-insights:
+	TUX_LINUX_OUT=$(LINUX_OUT) tools/linux/build-insights-pkg.sh
+test-insights:
+	TUX_LINUX_OUT=$(LINUX_OUT) tools/linux/build-insights-pkg.sh --test
+.PHONY: linux-insights test-insights
+
 # Tuxedo Additions: the media the app inserts (docs/guest-additions-design.md). It needs the three debs above and the
 # signing key in ~/.tux-apt-key. ADDITIONS_ARGS="--tree DIR --offline --rebuild" for the builder test.
 linux-additions:

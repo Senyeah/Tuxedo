@@ -1,0 +1,21 @@
+           CPU0          CPU1          CPU2          CPU3          CPU5          
+ 10:        7690        7161        6452        4843        2885          GICv3 27 Level            arch_timer
+ 12:           0           0           0           0           0          GICv3 33 Level            uart-pl011
+ 34:           0           0           0           0           0   ITS-PCI-MSIX 0000:00:03.0 0 Edge virtio0-config
+ 35:        4005        2576        2767        2490        2440   ITS-PCI-MSIX 0000:00:03.0 1 Edge virtio0-req.0
+ 36:           0           0           0           0           0   ITS-PCI-MSIX 0000:00:04.0 0 Edge virtio1-config
+ 37:        5647        2778        2519        2458        2462   ITS-PCI-MSIX 0000:00:04.0 1 Edge virtio1-input.0
+ 38:        3498        2645        2494        2469        2473   ITS-PCI-MSIX 0000:00:04.0 2 Edge virtio1-output.0
+ 39:        3149        2548        2451        2462        2484   ITS-PCI-MSIX 0000:00:05.0 0 Edge virtio2-control
+ 40:        2584        2451        2462        2473        2495   ITS-PCI-MSIX 0000:00:05.0 1 Edge virtio2-cursor
+ 41:        2901        2462        2473        2484        2506   ITS-PCI-MSIX 0000:00:06.0 0 Edge virtio3-hvcodec
+ 42:        2516        2473        2484        2495        2517   ITS-PCI-MSIX 0000:00:07.0 1 Edge virtio4-events
+IPI0:        2773        2413        2173        2053        1393   Rescheduling interrupts
+IPI1:        1813        1753        1693        1633        1357   Function call interrupts
+IPI2:           0           0           0           0           0   CPU stop interrupts
+IPI3:           0           0           0           0           0   CPU stop NMIs
+IPI4:           0           0           0           0           0   Timer broadcast interrupts
+IPI5:        1405        1381        1369        1357        1333   IRQ work interrupts
+IPI6:           0           0           0           0           0   CPU backtrace interrupts
+IPI7:           0           0           0           0           0   KGDB roundup interrupts
+Err:          0

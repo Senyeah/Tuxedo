@@ -1,0 +1,7 @@
+Name:	tux-insights
+Tgid:	323
+Uid:	1000	1000	1000	1000
+VmRSS:	96000 kB
+Cpus_allowed_list:	0-5
+voluntary_ctxt_switches:	6469
+nonvoluntary_ctxt_switches:	453

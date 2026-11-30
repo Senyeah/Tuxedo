@@ -1,0 +1,7 @@
+Name:	pipewire
+Tgid:	233
+Uid:	1000	1000	1000	1000
+VmRSS:	18400 kB
+Cpus_allowed_list:	0-5
+voluntary_ctxt_switches:	5213
+nonvoluntary_ctxt_switches:	337

@@ -1,0 +1,7 @@
+Name:	sh
+Tgid:	1
+Uid:	0	0	0	0
+VmRSS:	    1568 kB
+Cpus_allowed_list:	0-5
+voluntary_ctxt_switches:	429
+nonvoluntary_ctxt_switches:	5
