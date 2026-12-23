@@ -18,8 +18,8 @@ say() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 T=${1:-} ONLY=${2:-all}
-case $T in macos | ios) ;; *) die "usage: build-venus.sh macos|ios [all|moltenvk|virgl]" ;; esac
-case $ONLY in all | moltenvk | virgl) ;; *) die "usage: build-venus.sh macos|ios [all|moltenvk|virgl]" ;; esac
+case $T in macos | ios) MVK=$T ;; sim) MVK=iossim ;; *) die "usage: build-venus.sh macos|ios|sim [all|moltenvk|virgl]" ;; esac
+case $ONLY in all | moltenvk | virgl) ;; *) die "usage: build-venus.sh macos|ios|sim [all|moltenvk|virgl]" ;; esac
 [ -f "$GFX_ROOT/$T/lib/libepoxy.a" ] || die "no libepoxy in $GFX_ROOT/$T: run build-deps.sh"
 O=$VENUS_ROOT/$T
 mkdir -p "$SRC" "$WORK" "$O/lib/pkgconfig" "$O/include" "$O/share/licenses"
@@ -38,13 +38,14 @@ build_moltenvk() {
 	say "MoltenVK $T"
 	clone_pin "$SRC/SPIRV-Cross" "$SPIRV_CROSS_REPO" "$SPIRV_CROSS_COMMIT"
 	git -C "$SRC/SPIRV-Cross" apply "$HERE/venus/spirv-cross-robust-array.patch"
-	(cd "$s" && ./fetchDependencies "--$T" --spirv-cross-root "$SRC/SPIRV-Cross" >"$WORK/mvk-deps-$T.log" 2>&1) || die "MoltenVK: see $WORK/mvk-deps-$T.log"
+	(cd "$s" && ./fetchDependencies "--$MVK" --spirv-cross-root "$SRC/SPIRV-Cross" >"$WORK/mvk-deps-$T.log" 2>&1) || die "MoltenVK: see $WORK/mvk-deps-$T.log"
 	# The private API gives logicOp, the provoking vertex and border swizzles, which Zink needs.
-	(cd "$s" && make "$T" MVK_USE_METAL_PRIVATE_API=1 >"$WORK/mvk-$T.log" 2>&1) || die "MoltenVK: see $WORK/mvk-$T.log"
+	(cd "$s" && make "$MVK" MVK_USE_METAL_PRIVATE_API=1 >"$WORK/mvk-$T.log" 2>&1) || die "MoltenVK: see $WORK/mvk-$T.log"
 	rm -rf "$O/include/vulkan" "$O/include/vk_video" "$O/include/MoltenVK"
-	cp -R "$s/Package/Release/MoltenVK/include/" "$O/include/"
+	cp -R "$s/Package/Release/MoltenVK/include/." "$O/include/"
 	if [ "$T" = macos ]; then cp "$s/Package/Release/MoltenVK/dylib/macOS/libMoltenVK.dylib" "$O/lib/"; fi
-	find "$s/Package/Release/MoltenVK/static/MoltenVK.xcframework" -name libMoltenVK.a -path "*$T*" -exec cp {} "$O/lib/libMoltenVK.a" \;
+	# The package holds only the target that was built last.
+	find "$s/Package/Release/MoltenVK/static/MoltenVK.xcframework" -name libMoltenVK.a -exec cp {} "$O/lib/libMoltenVK.a" \;
 	cp "$s/LICENSE" "$O/share/licenses/LICENSE-MoltenVK"
 }
 
@@ -60,7 +61,7 @@ build_virgl() {
 		uv pip install -q --python "$VENV/bin/python" $PY_TOOLS
 	fi
 	# iOS has no dlopen of a loose library: the server calls the static driver.
-	[ "$T" = ios ] && dload=false
+	[ "$T" = macos ] || dload=false
 	cat >"$O/lib/pkgconfig/vulkan.pc" <<EOF
 Name: vulkan
 Description: MoltenVK, static

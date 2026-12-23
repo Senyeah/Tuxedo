@@ -1,0 +1,27 @@
+; ../guest/tri.frag
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %col %out
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %col Location 0
+OpDecorate %out Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%f32 = OpTypeFloat 32
+%v3 = OpTypeVector %f32 3
+%v4 = OpTypeVector %f32 4
+%pi = OpTypePointer Input %v3
+%po = OpTypePointer Output %v4
+%col = OpVariable %pi Input
+%out = OpVariable %po Output
+%o = OpConstant %f32 1
+%main = OpFunction %void None %fn
+%l = OpLabel
+%c = OpLoad %v3 %col
+%r = OpCompositeExtract %f32 %c 0
+%g = OpCompositeExtract %f32 %c 1
+%b = OpCompositeExtract %f32 %c 2
+%rgba = OpCompositeConstruct %v4 %r %g %b %o
+OpStore %out %rgba
+OpReturn
+OpFunctionEnd

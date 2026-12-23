@@ -25,6 +25,9 @@ struct TuxApp: App {
         ScreensDebug.start() // DEBUG launch arguments; seeds files before the import below
         Machines.shared.collectImports()
         SessionOwner.shared.readLastLaunch()
+        #if TUX_VKPROBE
+        VKProbe.startIfAsked()
+        #endif
     }
 
     var body: some Scene {
