@@ -139,6 +139,7 @@ static const Odd odd[] = {
     {0, 0xc8dffc20u, 0, 0}, {0, 0xc89ffc20u, 0, 0}, {0, 0x08dffc20u, 0, 0}, {0, 0xc85f7c20u, 0, 0}, {0xc85f7c20u, 0xc8027c20u, 0, 0}, {0, 0x085f7c20u, 0, 0}, /* ldar, stlr, ldxr, stxr */
     {0, 0xc87f0c20u, 0, 0}, {0, 0xc8e0fc23u, 0, 0}, {0, 0x08a07c23u, 0, 0}, {0, 0x48227c24u, 0, 0}, {0, 0xf8200023u, 0, 0}, {0, 0xb8208023u, 0, 0}, {0, 0x38bfc020u, 0, 0}, /* ldxp, cas, casp, ldadd, swp, ldapr */
     {0, 0x4c407c20u, 0, 0}, {0, 0x4c002020u, 0, 0}, {0, 0x4d408420u, 0, 0}, {0, 0xd50b7421u, 0, 0}, {0, 0xd50b7a21u, 0, 0}, {0, 0xd50b7521u, 0, 0}, {0, 0xf9800020u, 0, 0}, /* ld1, st1, dc zva, dc cvac, ic ivau, prfm */
+    {0, 0x99400020u, 0, 0}, {0, 0xd9000020u, 0, 0}, {0, 0x19401020u, 0, 0}, {0, 0xc8e0a823u, 0, 0}, {0, 0x48220424u, 0, 0}, /* ldapur, stlur; cas and casp with a field that must be all ones */
     {0, 0xd61f0020u, 1, 0}, {0, 0xd63f0020u, 1, 0}, {0, 0xd65f03c0u, 1, 0}, {0, 0xd65f0020u, 1, 0}, /* br, blr, ret, ret x1 */
 };
 #define NODD (int)(sizeof odd / sizeof odd[0])
@@ -162,6 +163,7 @@ static uint64_t odd_address(int i, int el) {
     static const int32_t step[] = {0, 8, -8, -16, 0x3ff0, 0x3fff, 0x4000, 1};
     uint64_t code = CODE_VA + 4 * PAGE_SZ, k = (uint64_t)i % 16;
     if (i < 88) return base[i / 8] + (uint64_t)(int64_t)step[i % 8];
+    if (i == 87) return DATA_VA + PAGE_SZ + 13; /* a page there is: not aligned, and over a 16-byte line */
     if (i < 104) return (DATA_VA + PAGE_SZ + 16 * k) | (k + 1) << (k & 1 ? 56 : 48); /* a page there is, with bits set above it */
     if (i < 120) return code | (k + 1) << (k & 1 ? 56 : 48);
     if (i < 136) return (cpu.ijc_salt[k & 1] + ((k >> 1) << 48)) ^ (k & 8 ? code : 0);
@@ -204,7 +206,7 @@ static int odd_addresses(int quick) {
                 hv_tlb_flush(&cpu);
                 m.stop_pc = STOP_VA + (el ? 0x200 : 0x400);
                 for (int k = 0; k < NODD; k++)
-                    for (int i = 0; i < NADDR; i += quick && !odd[k].branch && i > 40 ? 5 : 1) {
+                    for (int i = 0; i < NADDR; i += quick && !odd[k].branch && i > 87 ? 5 : 1) {
                         if (!w) rng = (uint64_t)(k * 1000 + i) * 0x9e3779b97f4a7c15ull | 1;
                         if (i % 40 == 0) { /* a good call and accesses first, so the caches hold something; then often nothing */
                             cpu.el = (uint32_t)el, cpu.spsel = (uint32_t)el, cpu.pc = CODE_VA + 4096, cpu.sp = DATA_VA + 256;
