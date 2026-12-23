@@ -1,0 +1,15 @@
+[Unit]
+Description=Tuxedo: turns Linux off when the device asks
+# No Conflicts=shutdown.target: it watches the shutdown it asked for, and forces one that hangs
+DefaultDependencies=no
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+ExecStart=/usr/lib/tux/tux-power
+Restart=always
+RestartSec=2
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=sysinit.target
