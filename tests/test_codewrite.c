@@ -39,12 +39,13 @@ static void *kicker(void *unused) {
     return NULL;
 }
 
-int main(void) {
-    alarm(60);
+/* write: the instruction that stores w0 to [x20]. */
+static uint64_t race(const char *how, uint32_t write) {
     uint8_t *ram[3];
     for (int i = 0; i < 3; i++) ram[i] = aligned_alloc(16384, 16384), memset(ram[i], 0, 16384);
     if (hv_machine_init(&m, 64 << 20)) return 1;
     memcpy(ram[0], cw_writer, (size_t)(cw_end - cw_writer));
+    ((uint32_t *)ram[0])[4] = write;
     ((uint32_t *)ram[1])[0] = 0x52800000, ((uint32_t *)ram[1])[1] = 0xd65f03c0;
     for (int i = 0; i < 3; i++) hv_machine_add_ram(&m, CODE + (uint64_t)i * (JIT - CODE), 16384, ram[i], 0);
     pthread_t t[CPUS], k;
@@ -53,18 +54,27 @@ int main(void) {
         hv_sp_switch(&cpus[i], 0, 0);
         cpus[i].pc = CODE + (uint64_t)(i ? cw_reader - cw_writer : 0);
         cpus[i].x[20] = JIT, cpus[i].x[21] = DATA;
-        cpus[i].x[23] = cpus[i].x[24] = cpus[i].x[25] = 0;
     }
+    atomic_store(&stop, 0);
     for (int i = 0; i < CPUS; i++) pthread_create(&t[i], NULL, run_cpu, &cpus[i]);
     pthread_create(&k, NULL, kicker, NULL);
-    sleep(8);
+    sleep(3);
     hv_machine_halt(&m, HV_HALT_HOST);
     for (int i = 0; i < CPUS; i++) pthread_join(t[i], NULL);
     atomic_store(&stop, 1);
     pthread_join(k, NULL);
     uint64_t bad = 0, calls = 0;
     for (int i = 0; i < CPUS; i++) bad += cpus[i].x[24], calls += cpus[i].x[25];
-    printf("Code written while it runs: %llu writes, %llu calls, %llu ran old code\n", (unsigned long long)cpus[0].x[23], (unsigned long long)calls,
-           (unsigned long long)bad);
+    printf("Code written by %s while it runs: %llu writes, %llu calls, %llu ran old code\n", how, (unsigned long long)cpus[0].x[23],
+           (unsigned long long)calls, (unsigned long long)bad);
+    hv_machine_free(&m);
+    for (int i = 0; i < 3; i++) free(ram[i]);
+    return bad;
+}
+
+int main(void) {
+    alarm(60);
+    uint64_t bad = race("STR", 0xb9000280);
+    bad += race("SWP", 0xb820829f);
     return bad != 0;
 }
