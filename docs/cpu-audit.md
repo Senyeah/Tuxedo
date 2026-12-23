@@ -96,7 +96,7 @@ Ranked by value against risk. "Off" names the setting that brings the old way ba
   CPU's thread to get a core, and `smp_shoot` took 95 s against 2.8 s before. `HV_RANGE_DROP` is now 2048: the sender drops
   a range of up to 2048 pages itself, and queues it only for a CPU that sleeps, which it does not wait for.
 - **Result (measured):** protection changes 939 to 281 ms, and 238 to 68 ms with three other CPUs of the process running.
-  `smp_shoot` with 6 CPUs on 4 slow cores: 2.9 s before, 2.2 s after.
+  `smp_shoot` with 6 CPUs on 4 slow cores: 2.4 s before all the changes, 0.9 s after.
 - **Risk:** low.
 - **Off:** `HV_NO_TLBI_RANGE=1`, for a diagnosis only. It is not a safe way back for an engine without finding 11: there,
   freed huge pages stayed readable and writable.
