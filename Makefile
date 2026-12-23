@@ -109,7 +109,7 @@ $(B)/test_pause: tests/test_pause.c $(ENGINE)
 $(B)/test_memfuzz: tests/test_memfuzz.c $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(B)/test_tlbfuzz $(B)/test_tlbi_late: $(B)/%: tests/%.c $(ENGINE)
+$(B)/test_tlbfuzz $(B)/test_tlbi_late $(B)/test_code_late: $(B)/%: tests/%.c $(ENGINE)
 	$(CC) $(CFLAGS) $< $(ENGINE) -o $@
 
 $(B)/test_pic: tests/test_pic.c tests/pic_programs.S $(ENGINE)
