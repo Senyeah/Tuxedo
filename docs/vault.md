@@ -65,5 +65,6 @@ If you paste a password into Linux, the clipboard history of the desktop can kee
 
 - `make test-vault`: the entries, the items Linux gets, conflicts, the lock, the exposure rule, the generator.
 - `build/test_secrets` (in `make test`): the merge, the copy on write, the refused delete and the lock at the host.
+- `make test-tux-secrets`: the guest's side with a host in memory.
 - `make test-linux-vault`: a real guest, first with its older additions and then with this tree's package and kwallet6. `VAULT_ARGS=--clients` adds git's own helper.
 - Not tested: the Keychain and Face ID on a device, KWalletManager and Dolphin themselves (their folders, keys and maps were read through the KWallet API), and a full Plasma session.
