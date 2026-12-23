@@ -260,14 +260,17 @@ static void change(void) {
         ublk[a] = (Map){(uint8_t)upto(3), (uint8_t)upto(2)};
         uint64_t *l2 = (uint64_t *)(pt + (uroot[a] - PT_PA)) + (BLOCK_VA >> 25 & 0x7ff);
         *l2 = desc(RAM_PA + blk_off(ublk[a].phys), ublk[a].perm, 1) | (ublk[a].perm ? 1 : 0);
-        /* Linux sends a block one TLBI by VA, or a range over all of it if it has those. */
+        /* One TLBI by VA of any address in it, with the level hint or without, takes all of a block, and so does a range that
+           touches it. Linux sends the first, or a range over all of it if it has those. */
         uint64_t asid = (uint64_t)(a + 1) << 48;
         if (!old.perm) return;
         uint32_t how = upto(8);
-        static int by_va = -1;
+        static int by_va = -1; /* TLBFUZZ_BLOCK_VA: only by VA */
         if (by_va < 0) by_va = getenv("TLBFUZZ_BLOCK_VA") != NULL;
-        if (how == 0) everywhere(2, asid, 0);
-        else if (by_va && how < 5) everywhere(5, asid | BLOCK_VA >> 12, 0);
+        uint64_t in = BLOCK_VA + (upto(2) ? 0 : (uint64_t)upto(2048) * PG);
+        if (by_va || how < 3) everywhere(upto(2) ? 5 : 1, asid | (upto(2) ? 0 : 0xaull << 44) | (in >> 12), 0);
+        else if (how == 3) everywhere(2, asid, 0);
+        else if (how == 4) everywhere(1, asid | 2ull << 46 | (in - (in == BLOCK_VA ? 0 : PG)) >> 14, 1); /* two pages of it */
         else everywhere(upto(2) ? 5 : 1, asid | 2ull << 46 | 2ull << 44 | BLOCK_VA >> 14, 1);
         return;
     }
