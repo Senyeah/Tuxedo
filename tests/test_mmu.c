@@ -305,6 +305,27 @@ static void stack_windows(HvMachine *m) {
 #undef BOTH
 }
 
+/* TLBIs by range that end where the address space does: va + len is 0. */
+static void top_of_memory(HvMachine *m, HvCpu *cpu) {
+    hv_cpu_reset(cpu, m);
+    pt_next = 0;
+    const uint64_t TOP = 0ull - 0x4000, D = PT_PA + 0xc0000;
+    uint64_t rK = alloc_table(), pa;
+    map(rK, 14, 36, TOP, 3, D | PAGE | AF, 0);
+    cpu->mair_el1 = 0xff;
+    cpu->tcr_el1 = 28 | 2u << 14 | 28u << 16 | 1u << 30 | 5ull << 32;
+    cpu->ttbr1_el1 = rK;
+    cpu->sctlr_el1 |= 1;
+    static const struct { uint32_t scale, num; } len[] = {{0, 0}, {1, 3}, {1, 7}, {2, 3}}; /* 2, 256, 512 and 8192 pages */
+    for (int i = 0; i < 4; i++) {
+        uint64_t pages = (uint64_t)(len[i].num + 1) << (5 * len[i].scale + 1);
+        hv_mmu_access(cpu, TOP, HV_ACC_READ, 1, &pa);
+        check_that(tlb_has(cpu, TOP, 1, D), "top of memory: no entry");
+        msr(cpu, 0xd5088621u, 2ull << 46 | (uint64_t)len[i].scale << 44 | (uint64_t)len[i].num << 39 | ((0 - pages) & 0x1fffffffffull)); /* tlbi rvae1, x1 */
+        check_that(!tlb_has(cpu, TOP, 1, D), "top of memory: a TLBI by range left the last page");
+    }
+}
+
 /* E0PD (the virt board advertises it): EL0 and unprivileged accesses to a half with TCR.E0PDx set fault at level 0. */
 static void e0pd(HvMachine *m, HvCpu *cpu) {
     hv_cpu_reset(cpu, m);
@@ -773,6 +794,7 @@ int main(void) {
     linux_asids(&m, &cpu);
     linux_remote(&m);
     stack_windows(&m);
+    top_of_memory(&m, &cpu);
     e0pd(&m, &cpu);
 
     printf("%d checks, %d failures\n", checks, failures);
