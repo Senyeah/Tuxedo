@@ -82,6 +82,8 @@ class Guest:
         return time.monotonic() - t
 
     def stop(self):
+        if self.p.closed:
+            return
         if self.p.isalive():
             self.p.sendcontrol("a")
             self.p.send("x")
@@ -92,11 +94,9 @@ class Guest:
         return re.findall(pattern, open(self.log + ".err", errors="replace").read())
 
 
-def one(args, state, run, work):
+def one(args, state, run, work, share):
     disk = os.path.join(work, "disk.img")
     subprocess.run(["/bin/cp", "-c", args.image, disk], check=True)
-    share = os.path.join(work, "share")
-    os.makedirs(share, exist_ok=True)
     log = os.path.join(args.logs or work, f"{state}-{run}")
     g = Guest(args, disk, log, share)
     try:
@@ -152,10 +152,12 @@ def main():
     if args.logs:
         os.makedirs(args.logs, exist_ok=True)
     work = tempfile.mkdtemp(prefix="tux-shutdown-", dir=args.work_dir or os.path.dirname(os.path.abspath(args.image)))
+    share = tempfile.mkdtemp(prefix="shc-", dir="/tmp")  # short: its socket's path has a limit of 103 characters
     try:
-        results = [one(args, s, r, work) for s in states for r in range(args.runs)]
+        results = [one(args, s, r, work, share) for s in states for r in range(args.runs)]
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(share, ignore_errors=True)
     times = sorted(t for good, t in results if good)
     bad = sum(not good for good, _ in results)
     if times:
