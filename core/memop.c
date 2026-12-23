@@ -100,7 +100,7 @@ static int decode_exclusive(uint32_t insn, HvMemOp *op) {
             op->rt2 = (insn >> 10) & 0x1f;
             return 0;
         }
-        if ((op->rs & 1) || (op->rt & 1)) return -1;
+        if ((op->rs & 1) || (op->rt & 1) || op->rt2 != 31) return -1; /* the host refuses it too, and that would end the machine */
         op->kind = HV_MEM_CASP;
         op->load = op->store = 1;
         return 0;
@@ -112,6 +112,7 @@ static int decode_exclusive(uint32_t insn, HvMemOp *op) {
         op->bytes = 1u << size;
         return 0;
     }
+    if (op->rt2 != 31) return -1;
     op->kind = HV_MEM_CAS;
     op->load = op->store = 1;
     op->bytes = 1u << size;
@@ -156,6 +157,7 @@ int hv_mem_decode(uint32_t insn, HvMemOp *op) {
         uint32_t opc = (insn >> 22) & 3;
         op->kind = HV_MEM_ORDERED;
         op->mode = HV_ADDR_OFFSET;
+        op->align = 1; /* the guest is not offered LSE2, and over a 16-byte line the host faults */
         op->imm = sext((insn >> 12) & 0x1ff, 9);
         op->size = size;
         op->rm = 31;

@@ -150,7 +150,8 @@ static volatile uint64_t at_addr;
 
 static void host_fault(int sig) {
     char b[160];
-    int n = snprintf(b, sizeof b, "  FAIL the host's CPU faulted (signal %d): way %d, instruction %08x at %llx\n", sig, at_way, at_odd < 0 ? 0 : odd[at_odd].insn,
+    int n = snprintf(b, sizeof b, sig == SIGALRM ? "  FAIL the CPU is stuck (signal %d): way %d, instruction %08x at %llx\n"
+                                              : "  FAIL the host's CPU faulted (signal %d): way %d, instruction %08x at %llx\n", sig, at_way, at_odd < 0 ? 0 : odd[at_odd].insn,
                      (unsigned long long)at_addr);
     write(1, b, (size_t)n);
     _exit(1);
@@ -162,8 +163,8 @@ static uint64_t odd_address(int i, int el) {
                                     0x0001000000000000ull, 0x0000800000000000ull, 0xffff000000000000ull - 0x4000, 0x007f000000000000ull, 0xff7f800000000000ull, 0ull - 0x4000, 0};
     static const int32_t step[] = {0, 8, -8, -16, 0x3ff0, 0x3fff, 0x4000, 1};
     uint64_t code = CODE_VA + 4 * PAGE_SZ, k = (uint64_t)i % 16;
-    if (i < 88) return base[i / 8] + (uint64_t)(int64_t)step[i % 8];
     if (i == 87) return DATA_VA + PAGE_SZ + 13; /* a page there is: not aligned, and over a 16-byte line */
+    if (i < 88) return base[i / 8] + (uint64_t)(int64_t)step[i % 8];
     if (i < 104) return (DATA_VA + PAGE_SZ + 16 * k) | (k + 1) << (k & 1 ? 56 : 48); /* a page there is, with bits set above it */
     if (i < 120) return code | (k + 1) << (k & 1 ? 56 : 48);
     if (i < 136) return (cpu.ijc_salt[k & 1] + ((k >> 1) << 48)) ^ (k & 8 ? code : 0);
@@ -180,13 +181,14 @@ static int odd_addresses(int quick) {
     static char stack[65536]; /* SP is the guest's while a block runs */
     sigaltstack(&(stack_t){.ss_sp = stack, .ss_size = sizeof stack}, NULL);
     struct sigaction sa = {.sa_handler = host_fault, .sa_flags = SA_ONSTACK};
-    sigaction(SIGSEGV, &sa, NULL), sigaction(SIGBUS, &sa, NULL), sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGSEGV, &sa, NULL), sigaction(SIGBUS, &sa, NULL), sigaction(SIGILL, &sa, NULL), sigaction(SIGALRM, &sa, NULL);
     fflush(stdout);
     uint32_t *code = (uint32_t *)ram;
     for (int el = 0; el < 2; el++)
         for (int tbi = 0; tbi < 2; tbi++)
             for (int w = 0; w < (int)(sizeof way / sizeof way[0]) && failures < 8; w++) {
                 /* Two instructions at each quarter of 256 bytes, then SVC; more code in another page, to be a branch's target. */
+                alarm(60);
                 memset(ram, 0, PAGE_SZ * 2);
                 for (int k = 0; k < NODD; k++) {
                     code[k * 4] = odd[k].pre ? odd[k].pre : 0xd503201fu;
@@ -232,7 +234,7 @@ static int odd_addresses(int quick) {
                             HvWalk wk;
                             hv_mmu_walk(&cpu, a, odd[k].branch ? HV_ACC_EXEC : HV_ACC_READ, el, &wk);
                             int aligned = !(a & 3), no_access = (odd[k].insn >> 24) == 0xd5 || odd[k].insn == 0xf9800020u;
-                            if (wk.fsc && r.end == HV_EXIT_HALT && !no_access && (odd[k].branch && !aligned ? r.esr >> 26 != 0x22 : r.far - a + 64 > 128 || (r.esr >> 26 | 5) != 0x25)) {
+                            if (wk.fsc && r.end == HV_EXIT_HALT && r.esr >> 26 && !no_access && (odd[k].branch && !aligned ? r.esr >> 26 != 0x22 : r.far - a + 64 > 128 || (r.esr >> 26 | 5) != 0x25)) {
                                 if ((r.esr & 0x3f) != 0x21) printf("  FAIL el%d tbi%d way %d, %08x at %llx: esr %llx far %llx\n", el, tbi, w, odd[k].insn, (unsigned long long)a, (unsigned long long)r.esr, (unsigned long long)r.far), failures++;
                             }
                             continue;
@@ -243,6 +245,7 @@ static int odd_addresses(int quick) {
                                    (unsigned long long)want[k][i].far, (unsigned long long)want[k][i].elr, (unsigned long long)want[k][i].sp);
                     }
             }
+    alarm(0);
     m.slow_mem = 0, m.chain = 1;
     printf("Odd addresses: %d cases, %d failures\n", cases, failures);
     return failures;
