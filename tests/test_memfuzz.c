@@ -2,10 +2,14 @@
 /* Random loads and stores around page ends, on SP and on other registers, each program run through the C slow path and
    then through each kind of fast path: registers and memory must come out the same. Every page has its own host addend,
    so an access that uses another page's shows. In every other pair of programs some pages are read-only or not there: the
-   abort, and what the instruction left, must be the same too. MEMFUZZ=programs[:seed] runs more. */
+   abort, and what the instruction left, must be the same too. MEMFUZZ=programs[:seed] runs more.
+   Then every kind of access and branch at addresses that no page can have: near the values that mark an empty TLB entry, not
+   canonical, with a tag in the top byte. The guest gets the abort that the page walk gives, and the host never faults. */
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "dispatch.h"
 #include "machine.h"
@@ -123,6 +127,123 @@ static int run(const uint32_t *code, int n, uint64_t seed, int el, Result *out) 
     return 0;
 }
 
+/* ---- addresses that no page has ---- */
+
+typedef struct { uint32_t pre, insn; int branch, sp; } Odd; /* the address is in x1, x30 or SP */
+static const Odd odd[] = {
+    {0, 0x39400020u, 0, 0}, {0, 0x39000020u, 0, 0}, {0, 0x79400020u, 0, 0}, {0, 0xb9000020u, 0, 0}, {0, 0xf9400020u, 0, 0}, {0, 0xf9000020u, 0, 0}, /* ldr, str */
+    {0, 0x3dc00020u, 0, 0}, {0, 0x3d800020u, 0, 0}, {0, 0xf9400420u, 0, 0}, {0, 0xf85f8020u, 0, 0}, {0, 0xf8408c20u, 0, 0}, {0, 0xf8627820u, 0, 0}, /* q, offsets, pre-index, register */
+    {0, 0xa9400c20u, 0, 0}, {0, 0xa9000c20u, 0, 0}, {0, 0xad400420u, 0, 0}, {0, 0xad000420u, 0, 0}, {0, 0xf8400820u, 0, 0}, {0, 0xf8000820u, 0, 0}, /* ldp, stp, ldtr, sttr */
+    {0, 0x394003e0u, 0, 1}, {0, 0x390003e0u, 0, 1}, {0, 0x790003e0u, 0, 1}, {0, 0xb94003e0u, 0, 1}, {0, 0xf94003e0u, 0, 1}, {0, 0xf90003e0u, 0, 1}, /* on SP */
+    {0, 0xf90007e0u, 0, 1}, {0, 0x3dc003e0u, 0, 1}, {0, 0xa94003e2u | 3 << 10, 0, 1}, {0, 0xa90003e2u | 3 << 10, 0, 1}, {0, 0xa9bf0fe2u, 0, 1}, {0, 0xad0007e0u, 0, 1},
+    {0, 0xc8dffc20u, 0, 0}, {0, 0xc89ffc20u, 0, 0}, {0, 0x08dffc20u, 0, 0}, {0, 0xc85f7c20u, 0, 0}, {0xc85f7c20u, 0xc8027c20u, 0, 0}, {0, 0x085f7c20u, 0, 0}, /* ldar, stlr, ldxr, stxr */
+    {0, 0xc87f0c20u, 0, 0}, {0, 0xc8e0fc23u, 0, 0}, {0, 0x08a07c23u, 0, 0}, {0, 0x48227c24u, 0, 0}, {0, 0xf8200023u, 0, 0}, {0, 0xb8208023u, 0, 0}, {0, 0x38bfc020u, 0, 0}, /* ldxp, cas, casp, ldadd, swp, ldapr */
+    {0, 0x4c407c20u, 0, 0}, {0, 0x4c002020u, 0, 0}, {0, 0x4d408420u, 0, 0}, {0, 0xd50b7421u, 0, 0}, {0, 0xd50b7a21u, 0, 0}, {0, 0xd50b7521u, 0, 0}, {0, 0xf9800020u, 0, 0}, /* ld1, st1, dc zva, dc cvac, ic ivau, prfm */
+    {0, 0xd61f0020u, 1, 0}, {0, 0xd63f0020u, 1, 0}, {0, 0xd65f03c0u, 1, 0}, {0, 0xd65f0020u, 1, 0}, /* br, blr, ret, ret x1 */
+};
+#define NODD (int)(sizeof odd / sizeof odd[0])
+#define NADDR 160
+typedef struct { uint64_t esr, far, elr, sp, x[31]; int end; } OddResult;
+static volatile int at_way, at_odd;
+static volatile uint64_t at_addr;
+
+static void host_fault(int sig) {
+    char b[160];
+    int n = snprintf(b, sizeof b, "  FAIL the host's CPU faulted (signal %d): way %d, instruction %08x at %llx\n", sig, at_way, at_odd < 0 ? 0 : odd[at_odd].insn,
+                     (unsigned long long)at_addr);
+    write(1, b, (size_t)n);
+    _exit(1);
+}
+
+/* Addresses, some made from the CPU's own salts: those are where a lookup's tag would be an empty entry's, or another process's. */
+static uint64_t odd_address(int i, int el) {
+    static const uint64_t base[] = {0x8080808080808080ull, 0x8080808000000000ull | 0x1000ull << 26, 0x8080808000000000ull | 0x3000ull << 14, 0x8080808000000000ull | 0x1000ull << 14,
+                                    0x0001000000000000ull, 0x0000800000000000ull, 0xffff000000000000ull - 0x4000, 0x007f000000000000ull, 0xff7f800000000000ull, 0ull - 0x4000, 0};
+    static const int32_t step[] = {0, 8, -8, -16, 0x3ff0, 0x3fff, 0x4000, 1};
+    uint64_t code = CODE_VA + 4 * PAGE_SZ, k = (uint64_t)i % 16;
+    if (i < 88) return base[i / 8] + (uint64_t)(int64_t)step[i % 8];
+    if (i < 104) return (DATA_VA + PAGE_SZ + 16 * k) | (k + 1) << (k & 1 ? 56 : 48); /* a page there is, with bits set above it */
+    if (i < 120) return code | (k + 1) << (k & 1 ? 56 : 48);
+    if (i < 136) return (cpu.ijc_salt[k & 1] + ((k >> 1) << 48)) ^ (k & 8 ? code : 0);
+    if (i < 152) return (cpu.ret_salt[k & 1] - ((k >> 1) << 48)) ^ (k & 8 ? code : 0);
+    return el ? 0xffff800000000000ull + 0x4000 * k : rnd() | 1ull << 60;
+}
+
+static int odd_addresses(int quick) {
+    /* 0: the reference: the C path, no branch cache. */
+    static const struct { int slow, chain, window, groups, pic; } way[] = {{1, 0, 0, 0, 0}, {0, 1, 1, 0, 0}, {0, 1, 0, 0, 0}, {0, 1, 1, 0, 1}, {0, 1, 1, 1, 0}, {1, 1, 0, 0, 1}};
+    static OddResult want[NODD][NADDR];
+    static uint64_t addr[NODD][NADDR];
+    int failures = 0, cases = 0;
+    static char stack[65536]; /* SP is the guest's while a block runs */
+    sigaltstack(&(stack_t){.ss_sp = stack, .ss_size = sizeof stack}, NULL);
+    struct sigaction sa = {.sa_handler = host_fault, .sa_flags = SA_ONSTACK};
+    sigaction(SIGSEGV, &sa, NULL), sigaction(SIGBUS, &sa, NULL), sigaction(SIGILL, &sa, NULL);
+    fflush(stdout);
+    uint32_t *code = (uint32_t *)ram;
+    for (int el = 0; el < 2; el++)
+        for (int tbi = 0; tbi < 2; tbi++)
+            for (int w = 0; w < (int)(sizeof way / sizeof way[0]) && failures < 8; w++) {
+                /* Two instructions at each quarter of 256 bytes, then SVC; more code in another page, to be a branch's target. */
+                memset(ram, 0, PAGE_SZ * 2);
+                for (int k = 0; k < NODD; k++) {
+                    code[k * 4] = odd[k].pre ? odd[k].pre : 0xd503201fu;
+                    code[k * 4 + 1] = odd[k].insn, code[k * 4 + 2] = 0xd4000001u;
+                }
+                code[1024] = 0x94000002u, code[1025] = 0xd4000001u, code[1026] = 0xd65f03c0u; /* bl +8; svc; ret */
+                *(uint64_t *)pt = 0;
+                for (int i = 0; i < PAGES; i++) map(DATA_VA + (uint64_t)i * PAGE_SZ, RAM_PA + (uint64_t)(page(order[i]) - ram));
+                map_as(CODE_VA, RAM_PA, el ? 3 : RO), map_as(CODE_VA + 4 * PAGE_SZ, RAM_PA, el ? 3 : RO);
+                hv_flush_blocks(&m);
+                m.slow_mem = way[w].slow, m.chain = way[w].chain;
+                hv_knob[HV_K_SPWIN] = way[w].window, hv_knob[HV_K_GROUPS] = way[w].groups, hv_knob[HV_K_PIC] = way[w].pic ? 16 : 0;
+                hv_knob[HV_K_SUPERBLOCKS] = hv_knob[HV_K_MOVIMM] = 0;
+                hv_cpu_reset(&cpu, &m);
+                cpu.cpacr_el1 = 3u << 20, cpu.mair_el1 = 0xff, cpu.tcr_el1 = 28 | 2u << 14 | 1u << 23 | 5ull << 32 | (uint64_t)tbi << 37 | (uint64_t)tbi << 38;
+                cpu.ttbr0_el1 = PT_PA, cpu.sctlr_el1 |= 1 | 1u << 14 | 1u << 15 | 1u << 26, cpu.vbar_el1 = STOP_VA;
+                hv_tlb_flush(&cpu);
+                m.stop_pc = STOP_VA + (el ? 0x200 : 0x400);
+                for (int k = 0; k < NODD; k++)
+                    for (int i = 0; i < NADDR; i += quick && !odd[k].branch && i > 40 ? 5 : 1) {
+                        if (!w) rng = (uint64_t)(k * 1000 + i) * 0x9e3779b97f4a7c15ull | 1;
+                        if (i % 40 == 0) { /* a good call and accesses first, so the caches hold something; then often nothing */
+                            cpu.el = (uint32_t)el, cpu.spsel = (uint32_t)el, cpu.pc = CODE_VA + 4096, cpu.sp = DATA_VA + 256;
+                            at_odd = -1, at_way = w, hv_run(&cpu);
+                            if (i % 80 == 0) hv_tlb_flush_va(&cpu, DATA_VA);
+                        }
+                        if (!w || i >= 120) addr[k][i] = odd_address(i, el); /* the salts are each way's own */
+                        uint64_t a = addr[k][i];
+                        OddResult r = {0};
+                        cpu.el = (uint32_t)el, cpu.spsel = (uint32_t)el, cpu.pc = CODE_VA + (uint64_t)k * 16;
+                        cpu.pstate_extra = 0, cpu.esr_el1 = cpu.far_el1 = cpu.elr_el1 = 0;
+                        for (int x = 0; x < 31; x++) cpu.x[x] = x == 2 ? 0 : 0x1111111111111111ull * (uint64_t)(x & 15);
+                        cpu.x[1] = cpu.x[30] = a, cpu.sp = odd[k].sp ? a : DATA_VA + 512;
+                        at_way = w, at_odd = k, at_addr = a;
+                        r.end = hv_run(&cpu);
+                        r.esr = cpu.esr_el1, r.far = cpu.far_el1, r.elr = cpu.elr_el1, r.sp = el ? cpu.sp : cpu.sp_el0;
+                        memcpy(r.x, cpu.x, sizeof r.x);
+                        cases++;
+                        if (!w) { want[k][i] = r; continue; }
+                        if (i >= 120 && i < 152) { /* the reference had other addresses here: this is an abort, or a page there is */
+                            HvWalk wk;
+                            hv_mmu_walk(&cpu, a, odd[k].branch ? HV_ACC_EXEC : HV_ACC_READ, el, &wk);
+                            int aligned = !(a & 3), no_access = (odd[k].insn >> 24) == 0xd5 || odd[k].insn == 0xf9800020u;
+                            if (wk.fsc && r.end == HV_EXIT_HALT && !no_access && (odd[k].branch && !aligned ? r.esr >> 26 != 0x22 : r.far != a || (r.esr >> 26 | 5) != 0x25)) {
+                                if ((r.esr & 0x3f) != 0x21) printf("  FAIL el%d tbi%d way %d, %08x at %llx: esr %llx far %llx\n", el, tbi, w, odd[k].insn, (unsigned long long)a, (unsigned long long)r.esr, (unsigned long long)r.far), failures++;
+                            }
+                            continue;
+                        }
+                        if (memcmp(&want[k][i], &r, sizeof r) && failures++ < 8)
+                            printf("  FAIL el%d tbi%d way %d, %08x at %llx: esr %llx far %llx elr %llx sp %llx, not %llx %llx %llx %llx\n", el, tbi, w, odd[k].insn, (unsigned long long)a,
+                                   (unsigned long long)r.esr, (unsigned long long)r.far, (unsigned long long)r.elr, (unsigned long long)r.sp, (unsigned long long)want[k][i].esr,
+                                   (unsigned long long)want[k][i].far, (unsigned long long)want[k][i].elr, (unsigned long long)want[k][i].sp);
+                    }
+            }
+    m.slow_mem = 0, m.chain = 1;
+    printf("Odd addresses: %d cases, %d failures\n", cases, failures);
+    return failures;
+}
+
 int main(void) {
     const char *env = getenv("MEMFUZZ");
     int programs = env ? atoi(env) : 400;
@@ -184,5 +305,5 @@ int main(void) {
         aborts += want.esr != 0;
     }
     printf("Memory fuzz: %d programs, %d ended by an abort, %d failures\n", programs, aborts, failures);
-    return failures != 0;
+    return failures != 0 || odd_addresses(!env) != 0;
 }
