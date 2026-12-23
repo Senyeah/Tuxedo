@@ -385,7 +385,7 @@ static uint64_t cross_addend(Emit *e, uint64_t target) {
     int table = !(e->flags & HV_BLOCK_EL1) ? 0 : (e->flags & HV_BLOCK_PAN) ? 2 : 1;
     const HvTlbEntry *te = hv_tlb_ent(cpu, (target >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
     uint64_t tpage = target & ~((1ull << HV_TLB_PAGE_BITS) - 1);
-    if (te->exec_tag == hv_exec_key(tpage, te->addend)) return (uint64_t)te->addend;
+    if (hv_exec_hit(te, tpage)) return (uint64_t)te->addend;
     HvWalk w;
     hv_mmu_walk(cpu, target, HV_ACC_EXEC, (e->flags & HV_BLOCK_EL1) ? 1 : 0, &w);
     if (w.fsc || w.block_size < (1ull << HV_TLB_PAGE_BITS)) return 0;
@@ -1134,11 +1134,11 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
     if (win) {
         /* The stack window, whose place is known: tag and addend with one LDP (HvSpWin). The tag is the page's own VA and
            the check wants alignment: the TLB's check would take a page's last 15 bytes for the next page's, which only
-           the slot number tells apart. */
-        uint32_t at = HV_CPU_SPWIN(el_idx);
-        put(e, op.store ? LDP_X(U, T, 28, at + 8) : LDP_X(T, U, 28, at));
+           the slot number tells apart. An empty window's addend has a low bit set. */
+        uint32_t k = (uint32_t)__builtin_ctz(op.bytes);
+        put(e, LDP_X(T, U, 28, HV_CPU_SPWIN(el_idx) + (op.store ? 16u : 0)));
         put(e, SUB_X(T, A, T));
-        put(e, 0x92400000u | 50u << 16 | (49u + (uint32_t)__builtin_ctz(op.bytes)) << 10 | (uint32_t)T << 5 | (uint32_t)T); /* and T, T, #~(0x3fff & ~(bytes - 1)): in the page and aligned */
+        put(e, BFM_X(T, U, (64 - k) & 63, 13 - k)); /* bfi T, U, #k, #(14 - k): the addend's low bits over the offset's, but for those that must be 0 to be aligned */
         put(e, CBNZ_X(T));
         put_ool(e, (Ool){.kind = OOL_SPWIN, .pc = pc, .insn = insn, .nrestore = 3, .restore = {A, T, U}, .addr = (uint8_t)A,
                          .t = (uint8_t)T, .u = (uint8_t)U, .bytes = (uint8_t)op.bytes, .table = (uint8_t)el_idx, .retry = retry,

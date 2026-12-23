@@ -216,7 +216,7 @@ static void linux_remote(HvMachine *m) {
 static int spwin_move(HvCpu *c, uint64_t va, int t, int write) {
     return hv_tlb_refill(c, va, HV_REFILL_SP | 1u << 9 | (uint32_t)write | (uint32_t)t << 1 | 7u << 3) == 0;
 }
-static int spwin_on(const HvCpu *c, uint64_t va, int t) { return c->spwin[t].read_tag == va; }
+static int spwin_on(const HvCpu *c, uint64_t va, int t) { return c->spwin[t].read_tag == va && c->spwin[t].read_addend != HV_SPWIN_NONE; }
 
 /* The stack windows (HvSpWin): each goes with the TLB entry it copies, whatever drops that, and keeps its permissions. */
 static void stack_windows(HvMachine *m) {
@@ -237,11 +237,11 @@ static void stack_windows(HvMachine *m) {
     c.el = 1;
     msr(&c, MSR_TTBR1, rK | (uint64_t)A << 48);
     msr(&c, MSR_TTBR0, rA);
-    check_that(c.spwin[0].read_tag == HV_TLB_INVALID && c.spwin[1].write_tag == HV_TLB_INVALID, "window: a reset leaves one valid");
+    check_that(c.spwin[0].read_addend == HV_SPWIN_NONE && c.spwin[1].write_addend == HV_SPWIN_NONE, "window: a reset leaves one valid");
 
 #define BOTH() (spwin_move(&c, U, 0, 1) && spwin_move(&c, K, 1, 1))
     check_that(BOTH() && spwin_on(&c, U, 0) && spwin_on(&c, K, 1) && !spwin_on(&c, U, 1), "window: not where the access was");
-    check_that((uint8_t *)(uintptr_t)(U + (uint64_t)c.spwin[0].addend) == pt + (D - PT_PA), "window: the wrong page");
+    check_that((uint8_t *)(uintptr_t)(U + (uint64_t)c.spwin[0].read_addend) == pt + (D - PT_PA), "window: the wrong page");
     check_that(c.spwin_credit == HV_SPWIN_CREDIT, "window: no credit after a move");
     check_that(spwin_move(&c, U, 0, 0) && spwin_on(&c, U, 0), "window: a copy of a live entry failed");
 
@@ -269,7 +269,7 @@ static void stack_windows(HvMachine *m) {
     held = 0;
     check_that(hv_tlbi_drop_remote_va(&c, 0xc000, A, &held) == 1 && !held, "remote: a CPU without the page is waited for");
     HvTlbEntry *slot = hv_tlb_ent(&c, 1, 0), was = *slot;
-    slot->read_tag = slot->write_tag = HV_TLB_INVALID; /* another page took the slot: only the window has it */
+    slot->read_tag = slot->write_tag = hv_tlb_none(1); /* another page took the slot: only the window has it */
     check_that(hv_tlbi_drop_remote_va(&c, U, A, &held) == 1 && held, "remote: a CPU with the page in its window is not waited for");
     held = 0, *slot = was;
     check_that(hv_tlbi_drop_remote_range(&c, 0, 8, A, &held) == 1 && held, "remote: a CPU with a page of the range is not waited for");
@@ -285,10 +285,10 @@ static void stack_windows(HvMachine *m) {
     linux_switch(&c, empty, rK, rA, A);
 
     /* Permissions: a read-only page has no write tag, and a write to it is not let through. */
-    check_that(spwin_move(&c, V, 0, 0) && spwin_on(&c, V, 0) && c.spwin[0].write_tag == HV_TLB_INVALID, "window: a read-only page is writable");
+    check_that(spwin_move(&c, V, 0, 0) && spwin_on(&c, V, 0) && c.spwin[0].write_addend == HV_SPWIN_NONE, "window: a read-only page is writable");
     check_that(!spwin_move(&c, V, 0, 1), "window: a write to a read-only page was let through");
     *v_desc = (D + 0x4000) | PAGE | AF | AP(1); /* made writable: no TLBI is needed for that */
-    check_that(spwin_move(&c, V, 0, 1) && c.spwin[0].write_tag == V, "window: a page made writable stays read-only");
+    check_that(spwin_move(&c, V, 0, 1) && c.spwin[0].write_tag == V && c.spwin[0].write_addend != HV_SPWIN_NONE, "window: a page made writable stays read-only");
 
     /* The stack's page becomes code: writes must take the slow path, before and after. */
     HvRam *r = hv_ram_lookup(m, D);
@@ -296,12 +296,12 @@ static void stack_windows(HvMachine *m) {
     check_that(BOTH(), "window: refill");
     r->code_pages[pg] = 1;
     hv_tlb_protect_code_page(&c, r, pg);
-    check_that(c.spwin[0].write_tag == HV_TLB_INVALID && spwin_on(&c, U, 0) && c.spwin[1].write_tag != HV_TLB_INVALID, "window: a page that became code");
-    check_that(!spwin_move(&c, U, 0, 1) && c.spwin[0].write_tag == HV_TLB_INVALID, "window: writes to a code page let through");
+    check_that(c.spwin[0].write_addend == HV_SPWIN_NONE && spwin_on(&c, U, 0) && c.spwin[1].write_addend != HV_SPWIN_NONE, "window: a page that became code");
+    check_that(!spwin_move(&c, U, 0, 1) && c.spwin[0].write_addend == HV_SPWIN_NONE, "window: writes to a code page let through");
     HvTlbEntry *e = hv_tlb_ent(&c, 1, 0); /* a write tag that the protector has not got to yet */
     e->write_tag = U - HV_TLB_ADJ;
-    check_that(spwin_move(&c, U, 0, 0) && c.spwin[0].write_tag == HV_TLB_INVALID, "window: copied a write tag of a code page");
-    e->write_tag = HV_TLB_INVALID;
+    check_that(spwin_move(&c, U, 0, 0) && c.spwin[0].write_addend == HV_SPWIN_NONE, "window: copied a write tag of a code page");
+    e->write_tag = hv_tlb_none(1);
     r->code_pages[pg] = 0;
 #undef BOTH
 }
@@ -485,7 +485,7 @@ int main(void) {
     hv_mmu_access(&cpu, 0x100004000, HV_ACC_READ, 1, &pa);
     checks++;
     /* 0x40008000 is not RAM here, so nothing may be filled */
-    if ((*hv_tlb_ent(&cpu, (0x100004000 >> 14) & (HV_TLB_SIZE - 1), 1)).read_tag != HV_TLB_INVALID) {
+    if (hv_tag_ok(hv_tlb_ent(&cpu, (0x100004000 >> 14) & (HV_TLB_SIZE - 1), 1)->read_tag)) {
         printf("  FAIL TLB filled for non-RAM\n");
         failures++;
     }
@@ -504,7 +504,7 @@ int main(void) {
     hv_tlb_flush(&cpu);
     hv_mmu_access(&cpu, 0x12345678, HV_ACC_READ, 1, &pa);
     checks++;
-    if ((*hv_tlb_ent(&cpu, (0x12345678 >> 14) & (HV_TLB_SIZE - 1), 1)).read_tag != HV_TLB_INVALID) {
+    if (hv_tag_ok(hv_tlb_ent(&cpu, (0x12345678 >> 14) & (HV_TLB_SIZE - 1), 1)->read_tag)) {
         printf("  FAIL a 4K mapping went into the 16K TLB\n");
         failures++;
     }
@@ -537,7 +537,7 @@ int main(void) {
             hv_sysreg_sys(&cpu, 0xd5088221u, 0); /* tlbi rvae1is, x1 */
             for (int k = 0; k < 8; k++) {
                 uint64_t va = bases[b] + ((uint64_t)k << 14);
-                int dropped = (*hv_tlb_ent(&cpu, (va >> 14) & (HV_TLB_SIZE - 1), table)).read_tag == HV_TLB_INVALID;
+                int dropped = !hv_tag_ok(hv_tlb_ent(&cpu, (va >> 14) & (HV_TLB_SIZE - 1), table)->read_tag);
                 checks++;
                 if (dropped != (k < 6)) {
                     printf("  FAIL range TLBI, base %llx page %d: %s\n", (unsigned long long)bases[b], k,
@@ -571,7 +571,7 @@ int main(void) {
             hv_sysreg_sys(&cpu, 0xd5088221u, 0); /* tlbi rvae1is, x1 */
             for (int k = 0; k < 6; k++) {
                 uint64_t va = base + ((uint64_t)ks[k] << 14);
-                int dropped = hv_tlb_ent(&cpu, (va >> 14) & (HV_TLB_SIZE - 1), 1)->read_tag == HV_TLB_INVALID;
+                int dropped = !hv_tag_ok(hv_tlb_ent(&cpu, (va >> 14) & (HV_TLB_SIZE - 1), 1)->read_tag);
                 checks++;
                 if (dropped != (ks[k] < (int32_t)ranges[r].pages)) {
                     printf("  FAIL big kernel range %u pages, page %d: %s\n", ranges[r].pages, ks[k], dropped ? "dropped" : "kept");
@@ -579,7 +579,7 @@ int main(void) {
                 }
             }
             checks++;
-            if (hv_tlb_ent(&cpu, (uva >> 14) & (HV_TLB_SIZE - 1), 0)->read_tag == HV_TLB_INVALID) {
+            if (!hv_tag_ok(hv_tlb_ent(&cpu, (uva >> 14) & (HV_TLB_SIZE - 1), 0)->read_tag)) {
                 printf("  FAIL big kernel range %u pages dropped a process's entry\n", ranges[r].pages);
                 failures++;
             }
@@ -748,8 +748,8 @@ int main(void) {
             HvTlbStash *st = &p2->stash[0];
             st->ttbr0 = 5ull << 48 | 0x4000;
             st->n = 2;
-            st->ent[0] = (HvTlbEntry){.read_tag = base + (40ull << 14) - HV_TLB_ADJ, .write_tag = HV_TLB_INVALID, .exec_tag = HV_TLB_INVALID};
-            st->ent[1] = (HvTlbEntry){.read_tag = base + (200ull << 14) - HV_TLB_ADJ, .write_tag = HV_TLB_INVALID, .exec_tag = HV_TLB_INVALID};
+            st->ent[0] = (HvTlbEntry){.read_tag = base + (40ull << 14) - HV_TLB_ADJ, .write_tag = hv_tlb_none(0), .exec_tag = HV_EXEC_NONE};
+            st->ent[1] = (HvTlbEntry){.read_tag = base + (200ull << 14) - HV_TLB_ADJ, .write_tag = hv_tlb_none(0), .exec_tag = HV_EXEC_NONE};
             p2->nreq = 0, p2->req_flags = 0;
             p2->tlb_live = knob; /* one that is asleep gets a big range queued whatever the setting */
             cpu.el = 1;
@@ -768,7 +768,7 @@ int main(void) {
             if (!knob) hv_cpu_process_requests(&cpu2); /* what it does when it next runs */
             for (int k = 0; k < 6; k++) {
                 uint64_t va = base + ((uint64_t)ks[k] << 14);
-                int dropped = hv_tlb_ent(&cpu2, (va >> 14) & (HV_TLB_SIZE - 1), 0)->read_tag == HV_TLB_INVALID;
+                int dropped = !hv_tag_ok(hv_tlb_ent(&cpu2, (va >> 14) & (HV_TLB_SIZE - 1), 0)->read_tag);
                 checks++;
                 if (dropped != (ks[k] < 64)) {
                     printf("  FAIL remote range (knob %d), page %d: %s\n", knob, ks[k], dropped ? "dropped" : "kept");
@@ -777,8 +777,8 @@ int main(void) {
             }
             if (knob) { /* the stash is the dropping CPU's job only on this path; the target's own TLBI handles it otherwise */
                 checks += 2;
-                if (st->ent[0].read_tag != HV_TLB_INVALID) printf("  FAIL remote range kept a stashed page in the range\n"), failures++;
-                if (st->ent[1].read_tag == HV_TLB_INVALID) printf("  FAIL remote range dropped a stashed page past the range\n"), failures++;
+                if (hv_tag_ok(st->ent[0].read_tag)) printf("  FAIL remote range kept a stashed page in the range\n"), failures++;
+                if (!hv_tag_ok(st->ent[1].read_tag)) printf("  FAIL remote range dropped a stashed page past the range\n"), failures++;
             }
             st->ttbr0 = 0, st->n = 0;
         }

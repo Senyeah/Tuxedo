@@ -231,7 +231,7 @@ static uint32_t wfe(HvCpu *cpu) {
     const HvTlbEntry *e = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), hv_tlb_table(cpu, cpu->el));
     uint64_t page = va & ~((1ull << HV_TLB_PAGE_BITS) - 1);
     if (spin || va == ~0ull || (size != 1 && size != 2 && size != 4 && size != 8) || (va & (size - 1)) ||
-        e->read_tag == HV_TLB_INVALID || e->read_tag + HV_TLB_ADJ != page) {
+        !hv_tag_ok(e->read_tag) || e->read_tag + HV_TLB_ADJ != page) {
         __atomic_store_n(&cpu->exit_req, 1, __ATOMIC_RELAXED); /* let another CPU run: the dispatcher's way */
         return 0;
     }
