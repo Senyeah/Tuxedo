@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 /// One display on the iPad's USB-C port. It has a window only while the picture is on it: with no window of ours, iPadOS mirrors the iPad.
+/// iOS 27 connects it through the scene accessory of ScreenHostingController, earlier systems through Info.plist.
 @MainActor
 final class ExternalDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate {
     private let id = UUID()

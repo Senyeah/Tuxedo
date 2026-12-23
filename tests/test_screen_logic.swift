@@ -237,6 +237,9 @@ struct ScreenLogicTests {
         check(WindowFit.fillsScreen(window: CGSize(width: 1133, height: 744), screen: CGSize(width: 1133, height: 744))
               && WindowFit.fillsScreen(window: CGSize(width: 1132.5, height: 744), screen: CGSize(width: 1133, height: 744))
               && !WindowFit.fillsScreen(window: CGSize(width: 1000, height: 744), screen: CGSize(width: 1133, height: 744)), "window fit")
+        check(PointerLockRetry.needed(wanted: true, held: false, active: true), "a refused lock is asked for again")
+        check(!PointerLockRetry.needed(wanted: true, held: true, active: true) && !PointerLockRetry.needed(wanted: false, held: false, active: true)
+              && !PointerLockRetry.needed(wanted: true, held: false, active: false), "no second request for a held, unwanted or background lock")
     }
 
     static func cursor() {

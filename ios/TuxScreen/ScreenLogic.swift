@@ -185,6 +185,13 @@ enum WindowFit {
     }
 }
 
+/// When to ask iPadOS for the pointer lock again. iPadOS can refuse a request and then not look at it again.
+enum PointerLockRetry {
+    static let interval: TimeInterval = 1
+
+    static func needed(wanted: Bool, held: Bool, active: Bool) -> Bool { wanted && active && !held }
+}
+
 /// Whether a point lies near a corner of a rectangle that starts at the origin. The window resize zones are at the corners.
 enum TouchCorner {
     static let radius: CGFloat = 60

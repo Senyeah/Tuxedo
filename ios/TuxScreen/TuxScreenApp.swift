@@ -71,6 +71,12 @@ final class ScreenWindow: UIWindow {
 final class ScreenHostingController: UIHostingController<RootView> {
     private let model: ScreenModel
     private var changes: AnyCancellable?
+    private var observers: [NSObjectProtocol] = []
+    private var displayAccessory: Any?
+    private var lockRetry: Timer?
+    private var lockTries = 0
+    /// True for a moment in each retry: iPadOS sees the next request as a change.
+    private var lockWithdrawn = false
 
     @MainActor
     init(model: ScreenModel) {
@@ -80,10 +86,29 @@ final class ScreenHostingController: UIHostingController<RootView> {
             self?.setNeedsUpdateOfPrefersPointerLocked()
             self?.setNeedsUpdateOfHomeIndicatorAutoHidden()
             self?.setNeedsStatusBarAppearanceUpdate()
+            self?.checkLock()
+        }
+        observers = [UIPointerLockState.didChangeNotification, UIScene.didActivateNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkLock() }
+            }
         }
     }
 
     @MainActor required dynamic init?(coder aDecoder: NSCoder) { fatalError("made in code") }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+    /// From iOS 27 a display's scene comes only to an app that registers this. Earlier systems use Info.plist's entry.
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        guard #available(iOS 27.0, *) else { return }
+        let config = UISceneConfiguration(name: "External Display", sessionRole: .windowExternalDisplayNonInteractive)
+        config.delegateClass = ExternalDisplaySceneDelegate.self
+        let registration = registerSceneAccessory(.externalNonInteractive(sceneConfiguration: config))
+        displayAccessory = registration
+        ScreenLog.log("display", "scene accessory registered for a display: available=\(registration.isAvailable) enabled=\(registration.isEnabled)")
+    }
 
     /// The new screen size is known here, before the scene changes. Pin only while the window fills the screen.
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -101,5 +126,50 @@ final class ScreenHostingController: UIHostingController<RootView> {
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .all }
-    override var prefersPointerLocked: Bool { MainActor.assumeIsolated { model.screen == .picture && model.settings.sendMouse && !model.settingsOpen } }
+    override var prefersPointerLocked: Bool { wantsLock && !lockWithdrawn }
+
+    private var wantsLock: Bool { MainActor.assumeIsolated { model.screen == .picture && model.settings.sendMouse && !model.settingsOpen } }
+
+    // MARK: pointer lock retry
+
+    /// Runs the retry timer only while the lock is wanted and iPadOS does not give it.
+    private func checkLock() {
+        let scene = view.window?.windowScene
+        let held = scene?.pointerLockState?.isLocked == true
+        guard PointerLockRetry.needed(wanted: wantsLock, held: held, active: scene?.activationState == .foregroundActive) else {
+            if lockTries > 0 { ScreenLog.log("mouse", "pointer lock retry stopped after \(lockTries) tries: \(held ? "held" : "not wanted now")") }
+            lockRetry?.invalidate()
+            lockRetry = nil
+            lockTries = 0
+            return
+        }
+        guard lockRetry == nil else { return }
+        lockRetry = Timer.scheduledTimer(withTimeInterval: PointerLockRetry.interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.askLockAgain() }
+        }
+    }
+
+    /// Withdraws the request and makes it again. A request with no change does not make iPadOS decide again.
+    private func askLockAgain() {
+        checkLock()
+        guard lockRetry != nil else { return }
+        lockTries += 1
+        if lockTries <= 5 || lockTries % 30 == 0 { ScreenLog.log("mouse", "pointer lock not given, try \(lockTries): \(lockReport())") }
+        lockWithdrawn = true
+        setNeedsUpdateOfPrefersPointerLocked()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.lockWithdrawn = false
+            self?.setNeedsUpdateOfPrefersPointerLocked()
+        }
+    }
+
+    /// What iPadOS can hold against the lock, for the log.
+    private func lockReport() -> String {
+        let window = view.window
+        let scenes = UIApplication.shared.connectedScenes.map { "\($0.session.role.rawValue):\($0.activationState.rawValue)" }.sorted()
+        let fills = MainActor.assumeIsolated { model.windowFillsScreen }
+        var text = "key=\(window?.isKeyWindow == true) fillsScreen=\(fills) presented=\(presentedViewController.map { String(describing: type(of: $0)) } ?? "none") scenes=\(scenes)"
+        if #available(iOS 27.0, *), let r = displayAccessory as? UISceneAccessoryRegistration { text += " display available=\(r.isAvailable)" }
+        return text
+    }
 }
