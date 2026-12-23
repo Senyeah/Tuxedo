@@ -335,6 +335,29 @@ static void whole_words(void) {
     hv_machine_free(&m);
 }
 
+/* ---- one address rewritten again and again: its dead translations must not be walked ---- */
+
+static void rewritten(void) {
+    begin();
+    m.stop_pc = PAGE(8);
+    uint32_t wrong = 0, longest = 0;
+    for (uint32_t i = 0; i < 3000; i++) {
+        uint32_t code[2] = {0xd2800000u | (i & 0xffff) << 5, 0xd65f03c0};
+        hv_phys_write(&m, PAGE(0), code, 8);
+        cpu.pc = PAGE(0), cpu.x[30] = PAGE(8);
+        hv_run(&cpu);
+        wrong += cpu.x[0] != (i & 0xffff);
+    }
+    for (int h = 0; h < HV_BLOCK_HASH; h++) {
+        uint32_t n = 0;
+        for (HvBlock *b = m.hash[h]; b; b = b->next) n++;
+        if (n > longest) longest = n;
+    }
+    check(!wrong, "rewritten code ran as it was");
+    check(longest < 16, "dead translations stay in the block hash");
+    hv_machine_free(&m);
+}
+
 /* ---- a loop made of returns only: a kick must end it ---- */
 
 static _Atomic int left;
@@ -394,6 +417,11 @@ static void *moves_in_loop(void *k) {
     moved_in_loop((intptr_t)k & 2 ? 16 : 0, (intptr_t)k & 1);
     return NULL;
 }
+static void *rewrites(void *k) {
+    (void)k;
+    rewritten();
+    return NULL;
+}
 static void *returns(void *k) {
     return_loop((int)(intptr_t)k);
     return NULL;
@@ -417,6 +445,7 @@ int main(void) {
     for (int i = 0; i < 4; i++) apart(moves_in_loop, i);
     apart(patched, 0);
     apart(words_apart, 0);
+    apart(rewrites, 0);
     apart(returns, 0);
     apart(returns, 16);
     printf("Code that changes: %d checks, %d failures\n", checks, failures);
