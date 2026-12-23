@@ -901,6 +901,7 @@ struct FirstStartPlan: Codable, Equatable, Hashable {
     static let accountStep = "user.setup"
     static let hostNameStep = "hostname.set"
     static let desktopStep = "desktop.install"
+    static let sshStep = "ssh.configure"
 
     var userName: String
     var hostName: String
@@ -912,19 +913,21 @@ struct FirstStartPlan: Codable, Equatable, Hashable {
     var created: Date
     var steps: [Step]
 
-    init(userName: String, hostName: String, desktop: Desktop = .none, signInAutomatically: Bool = true, protectedByFaceID: Bool = true,
-         created: Date = Date()) {
+    init(userName: String, hostName: String, desktop: Desktop = .none, ssh: Bool = false, signInAutomatically: Bool = true,
+         protectedByFaceID: Bool = true, created: Date = Date()) {
         self.userName = userName
         self.hostName = hostName
         self.desktop = desktop
         self.signInAutomatically = signInAutomatically
         self.protectedByFaceID = protectedByFaceID
         self.created = created
-        steps = Self.initialSteps(desktop: desktop)
+        steps = Self.initialSteps(desktop: desktop, ssh: ssh)
     }
 
-    static func initialSteps(desktop: Desktop) -> [Step] {
+    /// SSH comes after the account and before the desktop.
+    static func initialSteps(desktop: Desktop, ssh: Bool = false) -> [Step] {
         var ids = [accountStep, hostNameStep]
+        if ssh { ids.append(sshStep) }
         if desktop != .none { ids.append(desktopStep) }
         return ids.map { Step(id: $0) }
     }

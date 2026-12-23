@@ -76,6 +76,10 @@ struct ConnectProbe {
     var progressing: () -> Bool
     var cancelled: () -> Bool
     var cancel: () -> Void
+    /// Where the connect is, for the start screen.
+    var phase: () -> ConnectPhase = { .idle }
+    /// Fresh facts before the connect. True: give the start screen's note a moment before another app opens.
+    var prepare: @MainActor (UUID) async -> Bool = { _ in false }
 
     @MainActor static let real = ConnectProbe(
         isLive: { Readiness.shared.isLive },
@@ -83,11 +87,14 @@ struct ConnectProbe {
         begin: { Readiness.shared.connect() },
         progressing: { let r = Readiness.shared; return r.starting || r.machine.connectPending || r.machine.connect.isActive },
         cancelled: { if case .cancelled = Readiness.shared.machine.connect { return true }; return false },
-        cancel: { Readiness.shared.cancelConnect() })
+        cancel: { Readiness.shared.cancelConnect() },
+        phase: { let r = Readiness.shared; return r.starting || r.machine.connectPending ? .checking : r.machine.connect },
+        prepare: { await StartModel.shared.prepare(for: $0) })
 }
 
 /// The actions and the derived state behind the Machines screens. The session screen is still the present SessionView,
-/// shown by RootView while `running` is set. Row states are computed here, when an input changes, never in a view body.
+/// shown by RootView while `running` is set, under the start screen until Linux draws.
+/// Row states are computed here, when an input changes, never in a view body.
 @MainActor
 final class MachinesController: ObservableObject {
     static let shared = MachinesController()
@@ -102,8 +109,6 @@ final class MachinesController: ObservableObject {
     @Published var showStorage = false
     @Published var showNotices = false
     @Published var showAddExisting = false
-    /// The present MachineSettingsView, until Configuration is rebuilt.
-    @Published var configure: UUID?
     /// The one source of truth for the open page, on iPhone and iPad.
     @Published var selection: UUID?
     @Published private(set) var queued: UUID?
@@ -113,6 +118,9 @@ final class MachinesController: ObservableObject {
     @Published private(set) var gateOpen = false
     @Published private(set) var free: Int64 = 0
     @Published private(set) var toast: Toast?
+    /// When the power key was pressed, and when the person last chose Keep Waiting.
+    @Published private(set) var shutdownSince: Date?
+    @Published private(set) var keptWaitingAt: Date?
 
     struct Toast: Equatable, Identifiable {
         var id = UUID()
@@ -122,6 +130,7 @@ final class MachinesController: ObservableObject {
 
     private let machines = Machines.shared
     private let owner = SessionOwner.shared
+    private let starter = StartModel.shared
     var probe = ConnectProbe.real
     private var waitTask: Task<Void, Never>?
     private var overdueTask: Task<Void, Never>?
@@ -182,6 +191,7 @@ final class MachinesController: ObservableObject {
         if open != gateOpen { gateOpen = open }
         // The overdue state comes from the clock: one wake-up when the 30 s are over, not a timer on the list.
         if owner.phase == .shuttingDown {
+            if shutdownSince == nil { (shutdownSince, keptWaitingAt) = (Date(), nil) }
             if overdueTask == nil {
                 overdueTask = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: UInt64((SessionMachine.shutdownWait + 1) * 1e9))
@@ -190,7 +200,10 @@ final class MachinesController: ObservableObject {
                     self?.recompute()
                 }
             }
-        } else if let task = overdueTask { task.cancel(); overdueTask = nil }
+        } else {
+            if shutdownSince != nil { (shutdownSince, keptWaitingAt) = (nil, nil) }
+            if let task = overdueTask { task.cancel(); overdueTask = nil }
+        }
     }
 
     func machine(_ id: UUID) -> VirtualMachine? {
@@ -271,11 +284,11 @@ final class MachinesController: ObservableObject {
     func dismissToast() { toast = nil }
 
     private var sheetOpen: Bool {
-        showInstall || installing != nil || showSettings || showStorage || showNotices || configure != nil || owner.showDetails || (prompt?.isSheet ?? false)
+        showInstall || installing != nil || showSettings || showStorage || showNotices || owner.showDetails || (prompt?.isSheet ?? false)
     }
 
     private func dismissSheets() {
-        showInstall = false; installing = nil; showSettings = false; showStorage = false; showNotices = false; configure = nil
+        showInstall = false; installing = nil; showSettings = false; showStorage = false; showNotices = false
         owner.showDetails = false
         if prompt?.isSheet == true { prompt = nil }
     }
@@ -297,7 +310,7 @@ final class MachinesController: ObservableObject {
     // MARK: Start
 
     func start(_ m: VirtualMachine) {
-        if let refusal = machines.startRefusal(m.id) { say(refusal.message); return }
+        if let refusal = machines.startRefusal(m.id) { starter.drop(m.id); say(refusal.message); return }
         if let other = connecting, other != m.id { say(MachineText.startingFirst(machine(other)?.name ?? m.name)); return }
         if let other = queued, other != m.id { say(MachineText.startingFirst(machine(other)?.name ?? m.name)); return }
         if let held = owner.core.machine, owner.phase != .off {
@@ -305,9 +318,16 @@ final class MachinesController: ObservableObject {
             return
         }
         let free = readFree()
-        if GuestMemory.plan(m, free: free).ramMB < 1024 { present(.lowSpace(free: free)); return }
-        if probe.isLive() { show(m); return }
-        if probe.needsSetup() { afterSheets { JITCoordinator.shared.showSetup = true }; return }
+        if GuestMemory.plan(m, free: free).ramMB < 1024 { starter.drop(m.id); present(.lowSpace(free: free)); return }
+        let live = probe.isLive()
+        if !live, probe.needsSetup() { starter.drop(m.id); afterSheets { JITCoordinator.shared.showSetup = true }; return }
+        dismissSheets()
+        starter.begin(m)
+        if live {
+            starter.live(for: m.id)
+            show(m)
+            return
+        }
         connect(then: m)
     }
 
@@ -328,28 +348,39 @@ final class MachinesController: ObservableObject {
     }
 
     /// Readiness connect, then the session. The loop follows the readiness machine to a terminal state; it never times it.
+    /// The start screen says why a connect failed, so nothing is saved on the machine.
     private func connect(then m: VirtualMachine) {
         guard connecting == nil else { return }
         connecting = m.id
         hold()
-        probe.begin()
         waitTask?.cancel()
         waitTask = Task { [weak self] in
+            if await self?.probe.prepare(m.id) == true { try? await Task.sleep(nanoseconds: 1_000_000_000) } // the note is read first
+            guard !Task.isCancelled, self?.connecting == m.id else { return }
+            self?.probe.begin()
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 guard let self, self.connecting == m.id else { return }
-                if self.probe.isLive() { self.connecting = nil; self.show(m); return }
+                if self.probe.isLive() {
+                    self.connecting = nil
+                    self.starter.live(for: m.id)
+                    self.show(m)
+                    return
+                }
+                self.starter.connect(self.probe.phase(), for: m.id)
                 if self.probe.progressing() { continue }
                 // Idle with no JIT: the connect ended without it (failed, cancelled, or refused).
                 self.connecting = nil
-                if self.probe.cancelled() { return }
-                self.machines.setIssue(.other, detail: MachineText.connectFailed, of: m.id)
+                if self.probe.cancelled() { self.starter.drop(m.id); return }
+                if self.starter.progress?.failure == nil { self.starter.connect(.failed(.other("Linux was not allowed.")), for: m.id) }
                 return
             }
         }
     }
 
     private func queueStart(_ next: VirtualMachine, after held: UUID) {
+        dismissSheets()
+        starter.begin(next, after: machine(held))
         queued = next.id
         hold()
         waitTask?.cancel()
@@ -371,6 +402,7 @@ final class MachinesController: ObservableObject {
                 default: // the power key did not take: the guest is not ready for it
                     if elapsed > 3 {
                         self.queued = nil
+                        self.starter.drop(next.id)
                         self.say(MachineText.stillStarting(self.machine(held)?.name ?? "The machine"))
                         self.present(.forceStop(held))
                         return
@@ -393,10 +425,42 @@ final class MachinesController: ObservableObject {
     /// Cancel on a waiting row.
     func cancelWait(_ id: UUID) {
         guard Date() >= heldUntil else { return } // the control changed under the finger a moment ago
+        endWait(id)
+    }
+
+    private func endWait(_ id: UUID) {
+        guard queued == id || connecting == id else { return }
         if queued == id { queued = nil }
         if connecting == id { connecting = nil; probe.cancel() }
         waitTask?.cancel()
+        starter.drop(id)
     }
+
+    // MARK: Start screen
+
+    /// Cancel before Linux runs: the wait goes, or the screen of a session that has not booted.
+    func abandonStart(_ id: UUID, way: StartProgress.CancelWay) {
+        endWait(id)
+        if way != .wait, running?.id == id { running = nil }
+        starter.drop(id)
+    }
+
+    /// Cancel after the boot, once confirmed.
+    func forceStartStop(_ id: UUID) {
+        if owner.core.machine == id { owner.forceStop() }
+        if running?.id == id { running = nil }
+        starter.drop(id)
+    }
+
+    func retryStart(_ m: VirtualMachine) {
+        if owner.core.machine == m.id, owner.phase == .failed { owner.restart(); return }
+        endWait(m.id) // a VPN connect that stalled still waits
+        starter.drop(m.id)
+        start(m)
+    }
+
+    /// Another full wait before Force Stop is offered again.
+    func keepWaiting() { keptWaitingAt = Date() }
 
     /// The Start control becomes Cancel: ignore taps for a moment so a double tap does not cancel.
     private func hold() { heldUntil = Date().addingTimeInterval(0.5) }
@@ -408,6 +472,7 @@ final class MachinesController: ObservableObject {
     /// The Machines button of a running machine. Linux keeps running, unless the machine says otherwise.
     func leave() {
         guard let m = owner.current else { running = nil; return }
+        MachinePreview.saveNow(for: m) // the card shows what was just left
         switch m.onClose ?? .keepRunning {
         case .keepRunning: afterSheets { [weak self] in self?.running = nil }
         case .askMe: present(.leave(m.id))

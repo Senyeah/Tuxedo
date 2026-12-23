@@ -98,6 +98,7 @@ struct FirstStartRunner {
             case tools
             case account(name: String)
             case hostName(String)
+            case ssh
             case desktop(String)
 
             var id: String {
@@ -105,6 +106,7 @@ struct FirstStartRunner {
                 case .tools: return FirstStartText.toolsStepID
                 case .account: return FirstStartPlan.accountStep
                 case .hostName: return FirstStartPlan.hostNameStep
+                case .ssh: return FirstStartPlan.sshStep
                 case .desktop: return FirstStartPlan.desktopStep
                 }
             }
@@ -122,6 +124,8 @@ struct FirstStartRunner {
                 case .tools: return .additionsInstall
                 case .account(let name): return .userSetup(name: name, password: password, sudo: true, autologin: true, lockRoot: true)
                 case .hostName(let name): return .hostnameSet(name: name)
+                // Password sign-in on: the new account has no key.
+                case .ssh: return .sshConfigure(enabled: true, port: 22, passwordAuth: true, rootLogin: false, authorizedKey: nil)
                 case .desktop(let id): return .desktopInstall(id: id)
                 }
             })
@@ -140,6 +144,10 @@ struct FirstStartRunner {
         var line: String?
         /// Why a failed row failed.
         var reason: String?
+        /// How long a done step took in this session, or how long the running one has run.
+        var seconds: Int?
+        /// What the guest reports for the running step.
+        var percent: Int?
     }
 
     // MARK: State
@@ -152,6 +160,9 @@ struct FirstStartRunner {
     private(set) var imageIsDesktop = false
     private(set) var log: [String] = []
     private(set) var rebootNeeded = false
+    /// Row id to the active time its step took.
+    private(set) var took: [String: TimeInterval] = [:]
+    private var began: [String: TimeInterval] = [:]
     private var phaseSince: TimeInterval = 0
     private var lastTick: TimeInterval?
     private var background = false
@@ -254,6 +265,8 @@ struct FirstStartRunner {
         toolsCode = nil
         reachedTools = false
         reachedJob = false
+        took = [:]
+        began = ["start": activeTime]
         enter(.startingLinux)
         var out: [Effect] = [saveEffect, .keepAwake(true), .setIssue(nil, detail: nil)]
         if accountDone { out.append(.deleteSecret) }
@@ -336,7 +349,7 @@ struct FirstStartRunner {
         case .startingLinux:
             if openSteps.isEmpty { return out + finish() }
             out.append(.insertMedia)
-            reachedTools = true
+            reachTools()
             enter(.preparingTools)
         case .attention(.stepFailed) where r.caps.network && wasDown && networkRetryLeft > 0 && canRetryAutomatically:
             if sheetOpen {
@@ -365,6 +378,7 @@ struct FirstStartRunner {
             switch s.id {
             case FirstStartPlan.accountStep: steps.append(.account(name: plan.userName))
             case FirstStartPlan.hostNameStep: steps.append(.hostName(plan.hostName))
+            case FirstStartPlan.sshStep: steps.append(.ssh)
             case FirstStartPlan.desktopStep: steps.append(.desktop(plan.desktop.rawValue))
             default: break
             }
@@ -373,10 +387,10 @@ struct FirstStartRunner {
         if steps.contains(where: { if case .account = $0 { return true } else { return false } }) {
             switch secretState {
             case .absent:
-                reachedJob = true // the tools were ready; only the password is missing
+                reachJob() // the tools were ready; only the password is missing
                 return attention(.passwordMissing, issue: .setupNeedsPassword)
             case .notRead, .unknown:
-                reachedJob = true
+                reachJob()
                 return attention(.passwordNotRead, issue: .setupNeedsAttention)
             case .found:
                 break
@@ -387,10 +401,29 @@ struct FirstStartRunner {
                   pct: Array(repeating: nil, count: steps.count), since: Array(repeating: nil, count: steps.count),
                   counted: Array(repeating: false, count: steps.count))
         stopping = false
-        reachedTools = true
-        reachedJob = true
+        reachTools()
+        reachJob()
         enter(.jobSet)
         return [.sendJob(spec, silent: silent)]
+    }
+
+    private mutating func end(_ id: String) {
+        guard let at = began[id] else { return }
+        took[id] = activeTime - at
+        began[id] = nil
+    }
+
+    private mutating func reachTools() {
+        guard !reachedTools else { return }
+        reachedTools = true
+        end("start")
+        began["prepare"] = activeTime
+    }
+
+    private mutating func reachJob() {
+        guard !reachedJob else { return }
+        reachedJob = true
+        end("prepare")
     }
 
     /// The adapter could not hand the job to the engine, or could not read the password for it.
@@ -429,6 +462,7 @@ struct FirstStartRunner {
             if !j.counted[i] {
                 j.counted[i] = true
                 j.since[i] = activeTime
+                began[spec.id] = activeTime
                 if let k = index(spec.id) {
                     plan.steps[k].status = .running
                     plan.steps[k].attempts += 1
@@ -440,6 +474,7 @@ struct FirstStartRunner {
             if let pct { j.pct[i] = min(max(pct, 0), 100) }
         case .ok:
             j.status[i] = .done
+            end(spec.id)
             if spec == .tools { toolsStatus = .done }
             if mark(spec.id, .done) { out.append(saveEffect) }
             if spec.id == FirstStartPlan.accountStep { out.append(.deleteSecret) }
@@ -608,8 +643,11 @@ struct FirstStartRunner {
         advance(now)
         plan.skipOpenSteps()
         job = nil
+        let out: [Effect] = [saveEffect, .deleteSecret, .dismissAccountPrompt]
+        // A desktop that is in already still needs its restart.
+        if rebootNeeded { return out + finish() }
         enter(.closed)
-        return [saveEffect, .deleteSecret, .dismissAccountPrompt, .setIssue(nil, detail: nil), .keepAwake(false)]
+        return out + [.setIssue(nil, detail: nil), .keepAwake(false)]
     }
 
     /// The engine stopped or Force Stop came: nothing runs; the next Start builds a new job.
@@ -645,6 +683,8 @@ struct FirstStartRunner {
             if stall == .linuxInstallingTools { start.line = FirstStartText.linuxInstallingTools }
             if stall == .linuxNoAnswer { start.line = FirstStartText.linuxNoAnswer }
         }
+        if start.state == .done { start.seconds = took["start"].map { Int($0) } }
+        if start.state == .running { start.seconds = began["start"].map { Int(activeTime - $0) } }
         rows.append(start)
         var prepare = Row(id: "prepare", title: FirstStartText.preparingTools, state: reachedJob ? .done : (phase == .preparingTools ? .running : .pending))
         if phase == .preparingTools, stall == .toolsSlow { prepare.line = FirstStartText.toolsSlow }
@@ -652,10 +692,13 @@ struct FirstStartRunner {
             prepare.state = .attention
             prepare.reason = FirstStartText.toolsNotReady
         }
+        if prepare.state == .done { prepare.seconds = took["prepare"].map { Int($0) } }
+        if prepare.state == .running { prepare.seconds = began["prepare"].map { Int(activeTime - $0) } }
         rows.append(prepare)
         if let tools = toolsRow { rows.append(tools) }
         for s in plan.steps { rows.append(stepRow(s)) }
-        func firstOpen() -> Int? { rows.firstIndex { $0.id != "start" && $0.id != "prepare" && $0.id != FirstStartText.toolsStepID && $0.state == .pending } }
+        if let restart = Self.restartRow(plan, needed: rebootNeeded) { rows.append(restart) }
+        func firstOpen() -> Int? { rows.firstIndex { !["start", "prepare", FirstStartText.toolsStepID, FirstStartText.restartStepID].contains($0.id) && $0.state == .pending } }
         switch phase {
         case .attention(.noAnswer):
             if let i = firstOpen() { rows[i].state = .failed; rows[i].reason = FirstStartText.noAnswerAfterJob }
@@ -676,13 +719,30 @@ struct FirstStartRunner {
         return rows
     }
 
+    /// The step the page shows first (running, else failed, else the next one), and the others in order.
+    static func split(_ rows: [Row]) -> (active: Row?, rest: [Row]) {
+        let i = rows.firstIndex { $0.state == .running } ?? rows.firstIndex { $0.state == .failed || $0.state == .attention }
+            ?? rows.firstIndex { $0.state == .pending }
+        guard let i else { return (nil, rows) }
+        var rest = rows
+        let active = rest.remove(at: i)
+        return (active, rest)
+    }
+
+    /// The last row of a plan whose desktop Linux still has to restart into.
+    static func restartRow(_ plan: FirstStartPlan, needed: Bool) -> Row? {
+        guard plan.desktop != .none, needed || plan.steps.contains(where: { $0.id == FirstStartPlan.desktopStep && $0.status != .done && $0.status != .skipped }) else { return nil }
+        return Row(id: FirstStartText.restartStepID, title: FirstStartText.restartStep(plan.desktop), state: .pending)
+    }
+
     private var toolsRow: Row? {
         guard toolsNeeded || toolsStatus != nil else { return nil }
         var row = Row(id: FirstStartText.toolsStepID, title: FirstStartText.updatingTools, state: toolsStatus ?? .pending)
         if let k = jobIDs.firstIndex(of: FirstStartText.toolsStepID), let j = job {
             row.state = j.status[k] == .pending ? (toolsStatus ?? .pending) : j.status[k]
-            if row.state == .running { row.line = runningLine(j, k, id: row.id) }
+            if row.state == .running { fill(&row, j, k) }
         }
+        if row.state == .done { row.seconds = took[row.id].map { Int($0) } }
         if row.state == .failed { row.reason = FirstStartText.reason(code: toolsCode).replacingOccurrences(of: "{device}", with: device) }
         return row
     }
@@ -692,16 +752,23 @@ struct FirstStartRunner {
         switch s.status {
         case .done, .skipped:
             row.state = .done
+            row.seconds = took[s.id].map { Int($0) }
         case .failed:
             row.state = .failed
             row.reason = FirstStartText.reason(code: s.code).replacingOccurrences(of: "{device}", with: device)
         case .running, .pending:
             if let j = job, let k = jobIDs.firstIndex(of: s.id), j.status[k] == .running {
                 row.state = .running
-                row.line = runningLine(j, k, id: s.id)
+                fill(&row, j, k)
             }
         }
         return row
+    }
+
+    private func fill(_ row: inout Row, _ j: Job, _ k: Int) {
+        row.line = runningLine(j, k, id: row.id)
+        row.seconds = j.since[k].map { Int(activeTime - $0) }
+        row.percent = j.pct[k]
     }
 
     private func runningLine(_ j: Job, _ k: Int, id: String) -> String? {
@@ -710,8 +777,6 @@ struct FirstStartRunner {
             return FirstStartText.waitingForInternet(seconds: Int(min(activeTime - (j.since[k] ?? activeTime), Self.networkWaitMax)))
         }
         if let p = j.pct[k] { return FirstStartText.installing(percent: p) }
-        let minutes = Int((activeTime - (j.since[k] ?? activeTime)) / 60)
-        if minutes >= 1 { return FirstStartText.runningFor(minutes: minutes) }
         if id == FirstStartPlan.accountStep, imageIsDesktop, plan.desktop == .none { return FirstStartText.desktopRestartsOnce }
         return nil
     }
@@ -723,7 +788,7 @@ struct FirstStartRunner {
         return FirstStartText.counter(n, of: all.count)
     }
 
-    var timeLine: String? { FirstStartText.timeLine(plan.desktop) }
+    var subtitle: String { FirstStartText.subtitle(counter, plan.desktop) }
 
     var title: String { FirstStartText.title(machineName) }
 
@@ -773,11 +838,25 @@ struct SetupSheet: Equatable {
     var reason: String?
     var explanation: String
     var extra: String?
+    /// The warning of an account that has no password yet.
+    var accountOpenNote: String?
     var primary: Primary
     var canChangeAccount: Bool
     var machineName: String
 
     var canTryAgain: Bool { primary == .tryAgain }
+    /// What failed, and what works all the same.
+    var headline: String
+    var summary: String
+    /// The action that gives up the unfinished steps, and its alert.
+    var skip: Skip
+
+    struct Skip: Equatable {
+        var button: String
+        var title: String
+        var message: String
+        var confirm: String
+    }
 
     init(plan: FirstStartPlan, attention: FirstStartRunner.Attention?, rows: [FirstStartRunner.Row], reason: String? = nil, machineName: String, device: String = "iPhone") {
         self.rows = rows
@@ -785,6 +864,7 @@ struct SetupSheet: Equatable {
         let account = plan.steps.first { $0.id == FirstStartPlan.accountStep }
         let accountDone = account.map { $0.status == .done || $0.status == .skipped } ?? true
         explanation = accountDone ? FirstStartText.accountDoneLine : FirstStartText.accountOpenLine(device: device)
+        accountOpenNote = accountDone ? nil : explanation
         let repeated = plan.steps.contains { $0.status == .failed && $0.attempts >= 2 }
         extra = repeated ? FirstStartText.goodConnection : nil
         self.reason = rows.contains { $0.reason == reason } ? nil : reason
@@ -793,6 +873,36 @@ struct SetupSheet: Equatable {
         case .passwordMissing?: primary = .changeAccount
         case .passwordNotRead?: primary = .unlock
         default: primary = .tryAgain
+        }
+        let open = plan.steps.filter { $0.status != .done && $0.status != .skipped }.map(\.id)
+        let failed = plan.steps.contains { $0.status == .failed }
+        let desktopOnly = open == [FirstStartPlan.desktopStep]
+        let name = FirstStartText.desktopShort(plan.desktop)
+        if desktopOnly, failed {
+            headline = FirstStartText.notInstalled(name)
+            summary = FirstStartText.onlyDesktopMissing
+        } else if accountDone, open == [FirstStartPlan.sshStep], failed {
+            headline = FirstStartText.sshNotSet
+            summary = FirstStartText.onlySSHMissing
+        } else if attention == .stepFailed, reason == nil, !rows.contains(where: { $0.reason != nil }),
+                  plan.steps.allSatisfy({ $0.status == .pending && $0.attempts == 0 }) {
+            headline = FirstStartText.notStarted
+            summary = FirstStartText.startsAtFirstStart
+        } else {
+            let problem = failed || reason != nil || rows.contains { $0.reason != nil } || attention.map { $0 != .stepFailed } == true
+            headline = problem ? FirstStartText.notFinished : FirstStartText.stopped
+            switch attention {
+            case .noAnswer?: summary = FirstStartText.startedNoAnswer
+            case .toolsNotReady?, .jobNotSent?: summary = FirstStartText.linuxStarted
+            default: summary = accountDone ? FirstStartText.accountWorks : FirstStartText.linuxWorks
+            }
+        }
+        if desktopOnly {
+            skip = Skip(button: FirstStartText.terminalOnly, title: FirstStartText.terminalOnlyTitle,
+                        message: FirstStartText.terminalOnlyMessage, confirm: FirstStartText.terminalOnly)
+        } else {
+            skip = Skip(button: FirstStartText.skipSteps, title: FirstStartText.skipTitle,
+                        message: accountDone ? FirstStartText.skipDoneMessage : FirstStartText.skipMessage, confirm: FirstStartText.skipConfirm)
         }
     }
 
@@ -819,6 +929,7 @@ struct SetupSheet: Equatable {
             }
             rows.append(row)
         }
+        if let restart = FirstStartRunner.restartRow(plan, needed: false) { rows.append(restart) }
         return SetupSheet(plan: plan, attention: passwordMissing ? .passwordMissing : .stepFailed, rows: rows, reason: reason, machineName: machineName, device: device)
     }
 }

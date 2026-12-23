@@ -32,7 +32,11 @@ struct SetUpLinuxTests {
     static func page(_ m: ReadinessMachine, _ e: SetUpLinuxEnvironment = env, code: String? = nil, limited: Bool = false) -> SetUpLinuxPage {
         SetUpLinuxModel.page(machine: m, env: e, pairing: SetUpLinuxPairingView(code: code, backgroundLimited: limited))
     }
-    static func row(_ p: SetUpLinuxPage, _ s: SetupStep) -> SetUpLinuxRow { p.rows.first { $0.step == s }! }
+    /// The check and the test are one row.
+    static func row(_ p: SetUpLinuxPage, _ s: SetupStep) -> SetUpLinuxRow {
+        let last: Set<SetupStep> = [.check, .test]
+        return p.rows.first { $0.step == s || (last.contains(s) && last.contains($0.step)) }!
+    }
 
     static let timeoutText = "Timed out connecting to 10.7.0.1:49152"
 
@@ -50,8 +54,20 @@ struct SetUpLinuxTests {
         otherWays()
         startTexts()
         wording()
+        firstRun()
         print("set-up-linux: \(checks - failures) of \(checks) checks passed")
         if failures > 0 { exit(1) }
+    }
+
+    // The first page of a new install: the next part is clear after each one.
+    static func firstRun() {
+        eq(FirstRunModel.parts(allowed: false).map(\.state), [.now, .later, .later])
+        eq(FirstRunModel.parts(allowed: true).map(\.state), [.done, .now, .later])
+        eq(FirstRunModel.parts(allowed: false).map(\.title), ["Allow Linux", "Create a machine", "Start it"])
+        eq(FirstRunModel.allowed(.done), true)
+        eq(FirstRunModel.allowed(.otherMethod(.stikDebug)), true)
+        eq(FirstRunModel.allowed(.steps), false)
+        eq(FirstRunModel.allowed(.notSupported(.chipTooOld)), false)
     }
 
     // MARK: Which mode
@@ -169,9 +185,11 @@ struct SetUpLinuxTests {
         var p = page(m)
         eq(p.current, .allowPairing)
         eq(p.primary, SetUpLinuxButton(action: .startPairing, title: "Start Pairing"))
-        eq(p.rows.map(\.stateWord), ["Waiting", "Waiting", "Waiting", "Waiting"])
+        eq(p.rows.map(\.stateWord), ["Next", "Later", "Later"])
+        eq(p.stepLine, "Step 1 of 3: Pair")
+        eq(p.rows.map(\.hint), [nil, "Opens the App Store", "About 1 minute, by itself"])
         expect(p.rows.filter { !$0.detail.isEmpty }.map(\.step) == [.allowPairing], "only the current row shows detail")
-        eq(p.rows.map(\.title), ["Allow Pairing", "Get LocalDevVPN", "Check This iPhone", "Test Linux"])
+        eq(p.rows.map(\.title), ["Pair", "Get LocalDevVPN", "Test Linux"])
         eq(p.secondary?.title, "Other Ways to Allow Linux")
         eq(p.intro.count, 1)
 
@@ -215,7 +233,7 @@ struct SetUpLinuxTests {
         eq(p.mode, .done)
         eq(p.current, nil)
         eq(p.primary?.title, "Done")
-        eq(p.rows.map(\.stateWord), ["Done", "Done", "Done", "Done"])
+        eq(p.rows.map(\.stateWord), ["Done", "Done", "Done"])
     }
 
     static func step1() {
@@ -223,16 +241,31 @@ struct SetUpLinuxTests {
         _ = m.handle(.startPairing)
         var p = page(m)
         eq(row(p, .allowPairing).state, .working)
-        eq(row(p, .allowPairing).detail.first, "Open Settings.", "steps before the code arrives")
+        eq(p.path, ["Settings", "Privacy & Security", "Developer Mode", "Pair with Tuxedo"], "the path stays on the page")
+        eq(row(p, .allowPairing).detail, ["Tap Pair with Tuxedo in Settings to get the code."], "before the code arrives")
         eq(row(p, .allowPairing).code, nil)
-        eq(row(p, .allowPairing).note, "Pairing stops after 5 minutes.")
-        eq(row(p, .allowPairing).buttons.map(\.title), ["Open Settings", "Cancel Pairing"])
-        eq(p.primary, nil, "no prominent button while pairing")
+        eq(row(p, .allowPairing).note, nil, "the time left says it")
+        eq(p.primary, SetUpLinuxButton(action: .openSettings, title: "Open Settings"), "the main button opens Settings")
+        eq(row(p, .allowPairing).buttons.map(\.title), ["Cancel Pairing"])
+        eq(p.footnote, nil)
         p = page(m, code: "482196")
         eq(row(p, .allowPairing).code, "482196")
-        eq(row(p, .allowPairing).detail, ["Enter this code in Settings."])
+        eq(row(p, .allowPairing).detail, [])
+        eq(p.path.count, 4)
         p = page(m, code: nil, limited: true)
-        expect(row(p, .allowPairing).detail.contains { $0.contains("only 30 seconds") }, "background limit text")
+        eq(p.footnote, "Open Settings at once, because Tuxedo can wait 30 seconds.", "background limit text")
+        eq(SetUpLinuxModel.codeNote(secondsLeft: 252, hasCode: true, notifies: true), "4:12 left. The code is in a notification too.")
+        eq(SetUpLinuxModel.codeNote(secondsLeft: 252, hasCode: true, notifies: false), "4:12 left.", "no claim without permission")
+        eq(SetUpLinuxModel.codeNote(secondsLeft: 9, hasCode: false, notifies: true), "0:09 left.")
+        eq(SetUpLinuxModel.codeNote(secondsLeft: nil, hasCode: false, notifies: true), nil)
+        // Paired with LocalDevVPN up: the last step starts by itself.
+        var next = machine(facts(paired: false))
+        _ = next.handle(.startPairing)
+        _ = next.handle(.pairingFinished)
+        eq(page(next).current, .check)
+        eq(row(page(next), .check).state, .working)
+        eq(page(next).stepLine, "Step 3 of 3: Test Linux")
+        eq(page(next).path, [])
 
         // Each failure: its text and its buttons (design 3.1b).
         let cases: [(PairingFailure, String, [String])] = [
@@ -418,7 +451,9 @@ struct SetUpLinuxTests {
             if let primary = p.primary {
                 expect(!p.rows.contains { $0.buttons.contains(primary) }, "primary repeated: \(primary)")
             }
-            if let cur = p.current, case .working = s.state(of: cur) { eq(p.primary, nil, "working \(cur)") }
+            if let cur = p.current, case .working = s.state(of: cur) {
+                eq(p.primary?.action, cur == .allowPairing ? .openSettings : nil, "working \(cur)")
+            }
         }
     }
 
@@ -460,7 +495,8 @@ struct SetUpLinuxTests {
         eq(SetUpLinuxModel.resumeStep(afterKillIn: m), .test, "done, then killed: step 4 runs again")
         eq(page(relaunched).mode, .steps)
         eq(row(page(relaunched), .allowPairing).stateWord, "Done")
-        eq(row(page(relaunched), .check).stateWord, "Done")
+        eq(relaunched.state(of: .check), .done)
+        eq(row(page(relaunched), .test).stateWord, "Next", "the merged row waits for the test")
 
         // A saved check without a pairing file does not count.
         let orphan = SetUpLinuxModel.afterKill(machine(facts(paired: false, checked: true)))

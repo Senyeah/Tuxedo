@@ -3,15 +3,14 @@
 import SwiftUI
 
 /// Debug builds only: launch environment and drive commands that put the New Machine assistant in a state.
-///   TUX_UI_NM="system=plasma;fill=1;page=setup|customize|folders;touched=1"   the model, filled with made-up values
-///   TUX_UI_NM_LIST=loading|offline|empty|bad|newer|custom                    the System page's list state
-///   TUX_UI_NM_SCROLL=storage                                                 Set Up scrolls to its Storage section
+///   TUX_UI_NM="system=plasma;fill=1;ssh=1;page=hardware|folders;touched=1"    the model, filled with made-up values
+///   TUX_UI_NM_LIST=loading|offline|empty|bad|newer|custom                    the state of the system list
 ///   TUX_UI_NM_FREE=BYTES                                                     a made-up free space
 ///   TUX_UI_ROUTE=installing:down|check|hold|wifi|internet|storage|other|disk|openapp|prep|finish|ready|stopping|
 ///                fail-server|fail-notfound|fail-damaged|fail-storage|fail-newer|fail-prepare
 ///   TUX_UI_NM_ALERT=cancel|cancel-unpack|cancel-shared                        the cancel alert over that page
 /// Drive commands (TUX_UI_DRIVE): assistant, nm-system ID, nm-name TEXT, nm-user TEXT, nm-password (a made-up one, never logged),
-/// nm-page setup|customize|back, nm-create, nm-close, installing NAME, keychain NAME, plan NAME, mobiledata NAME on|off, mobilelog.
+/// nm-page hardware|back, nm-create, nm-close, installing NAME, keychain NAME, plan NAME, mobiledata NAME on|off, mobilelog.
 /// TUX_UI_METERED=1 makes every network path metered (a Mac has none), so Wi-Fi only holds a download.
 @MainActor
 final class NewMachineDebug: ObservableObject {
@@ -22,8 +21,6 @@ final class NewMachineDebug: ObservableObject {
     @Published var installing: String?
     /// Machines the drive script made, by name, so a check can name one that was cancelled.
     static var created: [String: UUID] = [:]
-
-    static var scrollsToStorage: Bool { env["TUX_UI_NM_SCROLL"] == "storage" }
 
     static var forcedFree: Int64? { env["TUX_UI_NM_FREE"].flatMap { Int64($0) } }
 
@@ -50,18 +47,18 @@ final class NewMachineDebug: ObservableObject {
         if values["fixture"] != nil || store.model.images.isEmpty { store.model.images = fixtureImages() }
         if let id = values["system"], let system = NewMachineSystem(rawValue: id) { store.model.choose(system) }
         if values["fill"] != nil { fill(store) }
-        if values["touched"] != nil { store.touched = [.name, .user, .password, .confirm] }
+        if values["touched"] != nil { store.touched = [.name, .user, .password] }
         if let user = values["user"] { store.model.userName = user }
         if let name = values["name"] { store.model.rename(name) }
         if values["folder"] != nil { store.model.folders = [SharedFolder(name: "Projects", bookmark: Data([1]), displayPath: "iCloud Drive › Projects")] }
         if values["memory"] != nil { store.model.memoryText = values["memory"] ?? "4" }
+        if values["ssh"] != nil { store.model.allowSSH = true }
         if let page = values["page"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                 TuxLog.log("ui-drive", "assistant page \(page)")
                 switch page {
-                case "setup": store.path = [.setUp]
-                case "customize": store.path = [.setUp, .customize]
-                case "folders": store.path = [.setUp, .customize, .folders]
+                case "customize", "hardware": store.path = [.hardware]
+                case "folders": store.path = [.folders]
                 default: break
                 }
             }
@@ -70,7 +67,6 @@ final class NewMachineDebug: ObservableObject {
 
     static func fill(_ store: NewMachineStore) {
         store.model.password = "fixture1"
-        store.model.confirm = "fixture1"
     }
 
     static func fixtureImages() -> [LinuxImage] {
@@ -135,8 +131,7 @@ final class NewMachineDebug: ObservableObject {
         case "nm-password": if let store { fill(store) }
         case "nm-page":
             switch arg {
-            case "setup": store?.path = [.setUp]
-            case "customize": store?.path = [.setUp, .customize]
+            case "customize", "hardware": store?.path = [.hardware]
             default: store?.path = []
             }
         case "nm-create":
@@ -174,9 +169,9 @@ struct NewMachineInstallingFixture: View {
 
     var body: some View {
         NavigationStack {
-            NewMachineInstallingBody(name: "Debian Desktop", lines: NewMachineDebug.lines(key) ?? InstallingModel.lines(InstallingModel.Facts()), desktop: true,
-                                     savedPassword: true, mobileData: $mobile)
-                .navigationTitle("Debian Desktop")
+            NewMachineInstallingBody(name: "Debian Desktop", lines: NewMachineDebug.lines(key) ?? InstallingModel.lines(InstallingModel.Facts()),
+                                     savedPassword: key == "ready", mobileData: $mobile, secondsLeft: key == "down" ? 20 : nil, network: key == "down" ? "Wi-Fi" : nil,
+                                     rows: InstallRows(hardware: "4 processors, 8 GB", folders: "None", network: "SSH on"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Hide") { dismiss() } } }
                 .modifier(CancelInstallAlert(name: "Debian Desktop", info: NewMachineDebug.cancelInfo(NewMachineDebug.alertKind ?? ""), isPresented: $alert) { _ in })
@@ -197,17 +192,7 @@ struct NewMachineDebugSheets: ViewModifier {
     struct Key: Identifiable { let id: String }
 }
 
-#Preview("System, list") {
-    NavigationStack { NewMachineSystemList(model: NewMachineModel(images: NewMachineDebug.fixtureImages(), extraMB: ["plasma": 455, "xfce": 95]), list: .list) }
-}
-
-#Preview("System, loading") {
-    NavigationStack { NewMachineSystemList(model: NewMachineModel(), list: .loading) }
-}
-
-#Preview("System, offline") {
-    NavigationStack { NewMachineSystemList(model: NewMachineModel(), list: .failed(title: "Tuxedo cannot load the list of systems.", hint: "Check your internet connection.")) }
-}
+#Preview("New Machine") { NewMachineFlow() }
 
 #Preview("Installing, downloading") {
     NewMachineInstallingFixture(key: "down")

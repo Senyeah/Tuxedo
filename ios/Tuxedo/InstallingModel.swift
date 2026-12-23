@@ -64,7 +64,7 @@ enum InstallingModel {
             if f.checking || f.phase == .checking {
                 return InstallingLines(stage: "Checking the file", detail: nil, reason: nil, fraction: f.fraction, action: .none)
             }
-            return InstallingLines(stage: "Downloading", detail: bytes, reason: nil, fraction: f.fraction, action: .pause)
+            return InstallingLines(stage: "Downloading Debian", detail: bytes, reason: nil, fraction: f.fraction, action: .pause)
         case .onHold(let done, let total):
             return InstallingLines(stage: "On hold", detail: pair(done, of: total), reason: nil, fraction: f.fraction, action: .resume)
         case .openApp:
@@ -93,10 +93,34 @@ enum InstallingModel {
         default: return "Resume"
         }
     }
+}
 
-    /// The line under the bar: what Linux does at the first start.
-    static func firstStartLine(desktop: Bool) -> String {
-        desktop ? "After the download, Linux sets up your account and the desktop the first time it starts."
-                : "After the download, Linux sets up your account the first time it starts."
+/// The time left of a download, from the bytes of the last seconds. nil until it can be measured, and while it stalls.
+struct TransferRate: Equatable {
+    static let window: TimeInterval = 10
+    static let minimum: TimeInterval = 3
+    private var samples: [(at: TimeInterval, bytes: Int64)] = []
+
+    static func == (a: TransferRate, b: TransferRate) -> Bool { a.samples.map(\.at) == b.samples.map(\.at) && a.samples.map(\.bytes) == b.samples.map(\.bytes) }
+
+    mutating func add(_ bytes: Int64, at now: TimeInterval) {
+        if let last = samples.last, bytes < last.bytes { samples = [] }
+        samples.append((now, bytes))
+        samples.removeAll { now - $0.at > Self.window }
+    }
+
+    mutating func reset() { samples = [] }
+
+    func secondsLeft(total: Int64) -> Int? {
+        guard let first = samples.first, let last = samples.last, last.at - first.at >= Self.minimum,
+              last.bytes > first.bytes, total > last.bytes else { return nil }
+        let rate = Double(last.bytes - first.bytes) / (last.at - first.at)
+        return max(1, Int((Double(total - last.bytes) / rate).rounded(.up)))
+    }
+
+    static func text(_ seconds: Int) -> String {
+        if seconds < 60 { return "About \(seconds) s left" }
+        if seconds < 3600 { return "About \((seconds + 59) / 60) min left" }
+        return "About \(seconds / 3600) h \(seconds % 3600 / 60) min left"
     }
 }

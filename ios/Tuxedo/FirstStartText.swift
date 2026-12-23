@@ -3,9 +3,10 @@ import Foundation
 
 /// Every text of first-start setup. Pure. None takes the password.
 enum FirstStartText {
-    static let startingLinux = "Starting Linux"
-    static let preparingTools = "Preparing Tuxedo Additions"
-    static let updatingTools = "Updating Tuxedo Additions"
+    static let startingLinux = "Start Linux"
+    static let preparingTools = "Prepare Tuxedo Additions"
+    static let updatingTools = "Update Tuxedo Additions"
+    static let restartStepID = "restart"
     static let toolsStepID = "additions.install"
 
     static func desktopTitle(_ desktop: FirstStartPlan.Desktop) -> String {
@@ -16,34 +17,46 @@ enum FirstStartText {
         }
     }
 
+    static func desktopShort(_ desktop: FirstStartPlan.Desktop) -> String {
+        desktop == .plasma ? "Plasma" : desktopTitle(desktop)
+    }
+
     static func stepTitle(_ id: String, desktop: FirstStartPlan.Desktop) -> String {
         switch id {
         case toolsStepID: return updatingTools
-        case FirstStartPlan.accountStep: return "Creating your account"
-        case FirstStartPlan.hostNameStep: return "Naming the machine"
-        case FirstStartPlan.desktopStep: return "Installing \(desktopTitle(desktop))"
-        default: return "Setting up"
+        case FirstStartPlan.accountStep: return "Create your account"
+        case FirstStartPlan.hostNameStep: return "Name the machine"
+        case FirstStartPlan.sshStep: return "Set up SSH"
+        case FirstStartPlan.desktopStep: return "Install \(desktopTitle(desktop))"
+        default: return "Set up"
         }
     }
 
+    static func restartStep(_ desktop: FirstStartPlan.Desktop) -> String { "Restart into \(desktopShort(desktop))" }
+
     static func counter(_ n: Int, of total: Int) -> String { "Step \(n) of \(total)" }
 
-    static func title(_ machine: String) -> String { "Setting Up \u{201C}\(machine)\u{201D}" }
+    static func title(_ machine: String) -> String { "Setting up \(machine)" }
+    static let longTotal = "15 minutes or more in total."
+
+    static func subtitle(_ counter: String, _ desktop: FirstStartPlan.Desktop) -> String {
+        desktop == .none ? "\(counter)." : "\(counter). \(longTotal)"
+    }
+
+    /// "3 s", "6:10".
+    static func took(_ seconds: Int) -> String {
+        seconds < 60 ? "\(max(seconds, 0)) s" : clock(seconds)
+    }
+    static func clock(_ seconds: Int) -> String { "\(max(seconds, 0) / 60):" + String(format: "%02d", max(seconds, 0) % 60) }
 
     // MARK: Second lines
 
     static func waitingForInternet(seconds: Int) -> String { "Waiting for the internet, \(seconds) seconds." }
     static func installing(percent: Int) -> String { "Installing, \(percent) percent." }
-    static func runningFor(minutes: Int) -> String { "Running for \(minutes) \(minutes == 1 ? "minute" : "minutes")." }
     static let stepSlow = "This step is slow but still running."
     static let desktopRestartsOnce = "The desktop restarts once."
 
-    /// Only a desktop that Linux installs has a time line.
-    static func timeLine(_ desktop: FirstStartPlan.Desktop) -> String? {
-        desktop == .none ? nil : "This can take 15 minutes or more."
-    }
-
-    static let keepOpen = "Keep Tuxedo open while this runs."
+    static let keepOpen = "Keep Tuxedo open."
 
     // MARK: Waits that run long
 
@@ -82,6 +95,24 @@ enum FirstStartText {
     // MARK: The sheet
 
     static let sheetTitle = "Setup Is Not Finished"
+    static func notInstalled(_ desktop: String) -> String { "\(desktop) is not installed" }
+    static let onlyDesktopMissing = "Linux and your account work. Only the desktop is missing."
+    static let sshNotSet = "SSH is not set up"
+    static let onlySSHMissing = "Linux and your account work. Only SSH is missing."
+    static let notFinished = "Setup is not finished"
+    static let stopped = "Setup stopped"
+    static let notStarted = "Setup has not started"
+    static let startsAtFirstStart = "Linux is set up when this machine first starts."
+    static let accountWorks = "Linux and your account work."
+    static let linuxWorks = "Linux works."
+    static let linuxStarted = "Linux started."
+    static let startedNoAnswer = "Linux started, but it does not answer now."
+    static let terminalOnly = "Use the Terminal Only"
+    static let terminalOnlyTitle = "Use the Terminal Only?"
+    static let terminalOnlyMessage = "Tuxedo does not install the desktop, and it forgets the saved password."
+    static let skipDoneMessage = "Tuxedo forgets these steps and the saved password."
+    static let showLog = "Show Log"
+    static let hideLog = "Hide Log"
     static let accountDoneLine = "The machine works, and Try Again runs the steps that are not done."
     static func accountOpenLine(device: String) -> String {
         "Until the account has a password, anyone who opens Tuxedo on this \(device) can use this machine."
@@ -90,10 +121,7 @@ enum FirstStartText {
     static let tryAgain = "Try Again"
     static let changeAccount = "Change Account Details"
     static let skipSteps = "Skip These Steps"
-    static let showDetails = "Show Details"
-    static let hideDetails = "Hide Details"
     static let copy = "Copy"
-    static let noDetails = "There is nothing in the log yet."
     static let skipTitle = "Skip the Unfinished Steps?"
     static let skipMessage = "Tuxedo forgets these steps and the saved password, and the first account keeps no password."
     static let skipConfirm = "Skip Steps"

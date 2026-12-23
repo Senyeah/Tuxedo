@@ -67,7 +67,8 @@ import SwiftUI
 #Preview("Settings") { SettingsScreen() }
 #Preview("Settings, dark") { SettingsScreen().preferredColorScheme(.dark) }
 #Preview("Settings, largest text") { SettingsScreen().environment(\.dynamicTypeSize, .accessibility5) }
-#Preview("Advanced") { NavigationStack { AdvancedSettingsScreen() } }
+#Preview("Engine") { NavigationStack { EngineScreen() } }
+#Preview("Input") { NavigationStack { InputSettingsScreen() } }
 #Preview("iPad Screens") { NavigationStack { IPadScreensScreen() } }
 #Preview("Licences") { NavigationStack { LicencesScreen() } }
 #Preview("Source code") { NavigationStack { SourceCodeScreen() } }

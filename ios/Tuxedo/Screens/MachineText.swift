@@ -79,7 +79,6 @@ enum MachineText {
     static let setupButton = "Set Up"
     static func lowStorage(free: Int64) -> String { "Machines need 3 GB free to start; this \(device) has \(MachineSize.string(free))." }
     static let freeUp = "Free Up Space"
-    static let connectFailed = "Set up Linux in Settings to start machines"
 
     // Empty
     static let emptyTitle = "No Machines"

@@ -46,6 +46,8 @@ import UserNotifications
     @Published private(set) var phase: Phase = .idle
     /// iOS refused the continued-processing task: Tuxedo can only wait briefly in the background.
     @Published private(set) var backgroundLimited = false
+    /// When the pairing in progress times out, for the page's countdown.
+    @Published private(set) var deadlineAt: Date?
 
     static var isSupported: Bool {
         ProcessInfo.processInfo.isOperatingSystemAtLeast(
@@ -84,6 +86,7 @@ import UserNotifications
         }
         self.session = session
         phase = .waiting
+        deadlineAt = Date().addingTimeInterval(Self.timeout)
         backgroundLimited = false
         log("started")
         requestNotifications()

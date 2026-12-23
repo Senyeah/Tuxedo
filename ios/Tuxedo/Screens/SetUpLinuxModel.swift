@@ -64,6 +64,8 @@ struct SetUpLinuxRow: Equatable {
     var code: String?
     var buttons: [SetUpLinuxButton]
     var note: String?
+    /// What a later step will do.
+    var hint: String?
 }
 
 struct SetUpLinuxPage: Equatable {
@@ -77,12 +79,20 @@ struct SetUpLinuxPage: Equatable {
     var intro: [String]
     /// Mode lines (Done, Not Supported, other method).
     var headline: [String]
+    /// "Step 1 of 3: Pair".
+    var stepLine: String? = nil
+    /// Where in Settings the code goes, while pairing runs.
+    var path: [String] = []
+    /// The line under the prominent button.
+    var footnote: String? = nil
 }
 
 /// What the page shows of the pairing in progress (the `OnDevicePairing` values the adapter copies).
 struct SetUpLinuxPairingView: Equatable {
     var code: String?
     var backgroundLimited = false
+    /// Notifications are allowed, so the code also arrives as one.
+    var notifies = false
 }
 
 enum SetUpLinuxModel {
@@ -109,14 +119,21 @@ enum SetUpLinuxModel {
                                   intro: [], headline: ["Linux works on this \(env.device)."])
         case .steps:
             let current = currentStep(m)
+            let pairingNow = current == .allowPairing && m.state(of: .allowPairing) == .working
             let button = current.flatMap { primary(for: $0, machine: m, env: env) }
             var rows = rows(machine: m, env: env, pairing: pairing, current: current)
             // The prominent button is not repeated inside its row.
             for i in rows.indices where rows[i].isCurrent { rows[i].buttons.removeAll { $0 == button } }
-            return SetUpLinuxPage(mode: mode, rows: rows, current: current,
-                                  primary: button,
-                                  secondary: SetUpLinuxButton(action: .otherWays, title: "Other Ways to Allow Linux"),
-                                  intro: intro, headline: [])
+            var page = SetUpLinuxPage(mode: mode, rows: rows, current: current,
+                                      primary: button,
+                                      secondary: SetUpLinuxButton(action: .otherWays, title: "Other Ways to Allow Linux"),
+                                      intro: intro, headline: [])
+            if let i = rows.firstIndex(where: \.isCurrent) { page.stepLine = "Step \(i + 1) of \(rows.count): \(rows[i].title)" }
+            if pairingNow {
+                page.path = settingsPath
+                if pairing.backgroundLimited { page.footnote = "Open Settings at once, because Tuxedo can wait 30 seconds." }
+            }
+            return page
         }
     }
 
@@ -146,35 +163,56 @@ enum SetUpLinuxModel {
 
     // MARK: Rows
 
-    static func title(_ step: SetupStep, device: String) -> String {
+    static let settingsPath = ["Settings", "Privacy & Security", "Developer Mode", "Pair with Tuxedo"]
+
+    static func title(_ step: SetupStep) -> String {
         switch step {
-        case .allowPairing: return "Allow Pairing"
+        case .allowPairing: return "Pair"
         case .getVPN: return "Get LocalDevVPN"
-        case .check: return "Check This \(device)"
-        case .test: return "Test Linux"
+        case .check, .test: return "Test Linux"
         }
     }
 
-    static func stateWord(_ state: StepState) -> String {
+    static func hint(_ step: SetupStep) -> String? {
+        switch step {
+        case .allowPairing: return nil
+        case .getVPN: return "Opens the App Store"
+        case .check, .test: return "About 1 minute, by itself"
+        }
+    }
+
+    /// VoiceOver's word. The next step and the later ones never share it.
+    static func stateWord(_ state: StepState, isCurrent: Bool) -> String {
         switch state {
-        case .waiting: return "Waiting"
+        case .waiting: return isCurrent ? "Next" : "Later"
         case .working: return "Working"
         case .done: return "Done"
         case .needsAttention: return "Needs attention"
         }
     }
 
+    /// "4:12 left. The code is in a notification too."
+    static func codeNote(secondsLeft: Int?, hasCode: Bool, notifies: Bool) -> String? {
+        var parts: [String] = []
+        if let s = secondsLeft { parts.append(String(format: "%d:%02d left.", max(s, 0) / 60, max(s, 0) % 60)) }
+        if hasCode, notifies { parts.append("The code is in a notification too.") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// Three parts: the check and the test of Linux are one for the person.
     private static func rows(machine m: ReadinessMachine, env: SetUpLinuxEnvironment, pairing: SetUpLinuxPairingView,
                              current: SetupStep?) -> [SetUpLinuxRow] {
-        SetupStep.allCases.map { step in
+        let last: SetupStep = m.state(of: .check) == .done ? .test : .check
+        return [.allowPairing, .getVPN, last].map { step in
             let state = m.state(of: step)
             let isCurrent = step == current
-            var row = SetUpLinuxRow(step: step, title: title(step, device: env.device), state: state,
-                                    stateWord: stateWord(state), isCurrent: isCurrent, detail: [], code: nil, buttons: [])
+            var row = SetUpLinuxRow(step: step, title: title(step), state: state,
+                                    stateWord: stateWord(state, isCurrent: isCurrent), isCurrent: isCurrent, detail: [], code: nil, buttons: [])
             guard isCurrent else {
                 if step == .allowPairing, state == .done, env.pairsOnDevice, m.facts.hasPairing {
                     row.buttons = [SetUpLinuxButton(action: .pairAgain, title: "Pair Again")]
                 }
+                if state != .done { row.hint = hint(step) }
                 return row
             }
             switch step {
@@ -191,17 +229,8 @@ enum SetUpLinuxModel {
                                     _ p: SetUpLinuxPairingView) {
         switch row.state {
         case .working:
-            if let code = p.code {
-                row.code = code
-                row.detail = ["Enter this code in Settings."]
-            } else {
-                row.detail = ["Open Settings.", "Tap Privacy & Security.", "Tap Developer Mode.",
-                              "Scroll down. Tap Pair with Tuxedo.", "Enter the code from Tuxedo."]
-            }
-            row.note = "Pairing stops after 5 minutes."
-            if p.backgroundLimited {
-                row.detail.append("Open Settings at once, because Tuxedo can wait only 30 seconds in the background.")
-            }
+            row.code = p.code
+            if p.code == nil { row.detail = ["Tap Pair with Tuxedo in Settings to get the code."] }
             row.buttons = [SetUpLinuxButton(action: .openSettings, title: "Open Settings"),
                            SetUpLinuxButton(action: .cancelPairing, title: "Cancel Pairing")]
         case .needsAttention(.pairing(let kind)):
@@ -280,6 +309,8 @@ enum SetUpLinuxModel {
         case (.allowPairing, .needsAttention(.pairing(let kind))):
             // The table's first button of each failure is the one to press.
             return pairingFailure(kind).buttons.last { $0.action != .openSettings }
+        case (.allowPairing, .working):
+            return SetUpLinuxButton(action: .openSettings, title: "Open Settings")
         case (.allowPairing, _):
             return nil
         case (.getVPN, _):

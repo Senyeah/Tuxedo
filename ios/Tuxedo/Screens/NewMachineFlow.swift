@@ -2,7 +2,7 @@
 import SwiftUI
 import Combine
 
-enum NewMachinePage: Hashable { case setUp, customize, folders }
+enum NewMachinePage: Hashable { case hardware, folders }
 
 /// What the System page shows for the list of systems.
 enum NewMachineList: Equatable {
@@ -15,7 +15,7 @@ enum NewMachineList: Equatable {
 /// except into the Keychain item.
 @MainActor
 final class NewMachineStore: ObservableObject {
-    enum Field: Hashable { case name, user, password, confirm }
+    enum Field: Hashable { case name, user, password }
 
     enum Problem: Identifiable {
         case keychain, noLongerAvailable, failed(String)
@@ -122,7 +122,7 @@ final class NewMachineStore: ObservableObject {
     /// Saves the plan and the password item, then queues the install. Returns the new machine's id.
     func create() async -> UUID? {
         refreshStorage()
-        guard !creating, canCreate else { touched.formUnion([.name, .user, .password, .confirm]); return nil }
+        guard !creating, canCreate else { touched.formUnion([.name, .user, .password]); return nil }
         guard let image = model.selected.image, model.selected.isAvailable else { problem = .noLongerAvailable; return nil }
         creating = true
         defer { creating = false }
@@ -147,17 +147,15 @@ final class NewMachineStore: ObservableObject {
         }
         TuxLog.log("newmachine", "created \(m.machineName): \(m.system.rawValue), plan saved, password item saved")
         model.password = ""
-        model.confirm = ""
         return id
     }
 }
 
 extension MachinesController {
-    /// The assistant made a machine: close it, open its page and the Installing sheet over it.
+    /// The assistant made a machine: close it and open the machine's page, which shows the install.
     func newMachineCreated(_ id: UUID) {
         showInstall = false
         selection = id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.installing = id }
     }
 
     /// "Add Existing Machine…" from the System page: the assistant closes, then the file picker of the list opens.
@@ -167,18 +165,17 @@ extension MachinesController {
     }
 }
 
-/// The assistant: iPhone full-screen cover or iPad form sheet, with a stack of its own.
+/// New Machine: iPhone full-screen cover or iPad form sheet, with a stack of its own.
 struct NewMachineFlow: View {
     @StateObject private var store = NewMachineStore()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack(path: $store.path) {
-            NewMachineSystemPage(store: store)
+            NewMachineForm(store: store)
                 .navigationDestination(for: NewMachinePage.self) { page in
                     switch page {
-                    case .setUp: NewMachineSetUpPage(store: store)
-                    case .customize: NewMachineCustomizePage(store: store)
+                    case .hardware: NewMachineCustomizePage(store: store)
                     case .folders: NewMachineFoldersPage(store: store)
                     }
                 }
