@@ -324,6 +324,12 @@ static void top_of_memory(HvMachine *m, HvCpu *cpu) {
         msr(cpu, 0xd5088621u, 2ull << 46 | (uint64_t)len[i].scale << 44 | (uint64_t)len[i].num << 39 | ((0 - pages) & 0x1fffffffffull)); /* tlbi rvae1, x1 */
         check_that(!tlb_has(cpu, TOP, 1, D), "top of memory: a TLBI by range left the last page");
     }
+    /* A range in 4 KB units that starts inside a 16 KB page and ends inside the next one. */
+    const uint64_t P = 0ull - 0x20000;
+    for (uint64_t i = 0; i < 4; i++) map(rK, 14, 36, P + i * 0x4000, 3, (D + i * 0x4000) | PAGE | AF, 0), hv_mmu_access(cpu, P + i * 0x4000, HV_ACC_READ, 1, &pa);
+    msr(cpu, 0xd5088621u, 1ull << 46 | ((P + 0x7000) >> 12 & 0x1fffffffffull)); /* 2 units: the last of page 1, the first of page 2 */
+    check_that(tlb_has(cpu, P, 1, D) && !tlb_has(cpu, P + 0x4000, 1, D + 0x4000) && !tlb_has(cpu, P + 0x8000, 1, D + 0x8000) && tlb_has(cpu, P + 0xc000, 1, D + 0xc000),
+               "a TLBI by range in 4 KB units");
 }
 
 /* E0PD (the virt board advertises it): EL0 and unprivileged accesses to a half with TCR.E0PDx set fault at level 0. */
