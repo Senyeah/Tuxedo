@@ -87,7 +87,7 @@ struct CameraIndicators: View {
     private func panel(_ r: VitalsFeed.Reading) -> some View {
         let upright = full.height > full.width
         let width = min(full.width - 32, 340)
-        let rows: [(String, String)] = [("Processors", IndicatorText.processors(r)), ("Memory", IndicatorText.memory(r))]
+        let rows: [(String, String)] = [("Processors", IndicatorText.processors(r, named: false)), ("Memory", IndicatorText.memory(r))]
             + (r.heat > 0 ? [("Temperature", HeatText.short(r.heat))] : [])
             + (externalSize.map { [("External display", "\($0.w) × \($0.h)")] } ?? [])
         return VStack(alignment: .leading, spacing: 10) {
@@ -98,8 +98,10 @@ struct CameraIndicators: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .font(.subheadline.weight(.medium))
         .foregroundStyle(.white)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2) // four rows fit a phone on its side
         .padding(.horizontal, 20).padding(.vertical, 16)
         .frame(width: width)
         .background(Color.black, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -117,9 +119,9 @@ struct CameraIndicators: View {
 /// The figures in words, with what the whole is.
 @MainActor
 enum IndicatorText {
-    static func processors(_ r: VitalsFeed.Reading) -> String {
+    static func processors(_ r: VitalsFeed.Reading, named: Bool = true) -> String {
         guard let share = r.processors.last else { return "Not known yet" }
-        return "\(Int((share * 100).rounded()))% of \(r.cpus) \(r.cpus == 1 ? "processor" : "processors")"
+        return "\(Int((share * 100).rounded()))% of \(r.cpus)" + (named ? (r.cpus == 1 ? " processor" : " processors") : "")
     }
 
     static func memory(_ r: VitalsFeed.Reading) -> String {

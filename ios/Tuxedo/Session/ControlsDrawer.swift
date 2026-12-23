@@ -55,6 +55,7 @@ struct ControlsDrawer: View {
                 .frame(width: bar.width, height: bar.height, alignment: .topLeading)
                 .opacity(DrawerMotion.controlsOpacity(offset: offset))
                 .transaction { if reduceMotion { $0.animation = .easeInOut(duration: 0.2) } }
+                .geometryGroup() // the fade is for the opacity only: the place changes at once
                 .allowsHitTesting(!state.hidden)
                 .accessibilityHidden(state.hidden)
         }
