@@ -124,8 +124,9 @@ struct MachineGuardTests {
 
     static func config() {
         typealias C = ConfigPolicy
-        let locked: Set<C.Item> = [.memory, .processors, .graphicsAcceleration, .videoDecode, .videoEncode, .disk]
-        let free: Set<C.Item> = [.name, .sharedFolders, .portForwards, .controlLinuxWith, .onClose, .requireFaceID]
+        let locked: Set<C.Item> = [.disk]
+        let free: Set<C.Item> = [.name, .memory, .processors, .graphicsAcceleration, .videoDecode, .videoEncode, .sharedFolders,
+                                 .portForwards, .controlLinuxWith, .onClose, .requireFaceID]
         check("every item is sorted", locked.union(free).union([.screenChoice]) == Set(C.Item.allCases))
         for phase in SessionPhase.allCases {
             for pad in [false, true] {

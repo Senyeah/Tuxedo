@@ -110,7 +110,7 @@ enum FolderPolicy {
         switch state {
         case .ready: return "Ready"
         case .unavailable: return "Unavailable"
-        case .pickAgain: return "Pick Again"
+        case .pickAgain: return "Choose Again"
         }
     }
 
@@ -130,7 +130,7 @@ enum FolderPolicy {
     }
 
     static func unreachableNotice(_ name: String) -> String {
-        "Tuxedo cannot reach \(name). Pick it again in Details, Folders."
+        "Tuxedo cannot reach \(name). Choose it again in the machine's Folders."
     }
 
     static func downloadingNotice(_ file: String) -> String { "Downloading \(file)…" }

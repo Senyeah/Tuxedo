@@ -2,70 +2,88 @@
 import SwiftUI
 import UIKit
 
-/// A Linux machine's folders from Files, in its settings: each at /media/tux/<name> in the guest.
-struct FoldersSection: View {
+/// A Linux machine's folders from Files: each at /media/tux/<name> in Linux.
+struct FoldersPage: View {
     let machine: UUID
+    @ObservedObject private var c = MachinesController.shared
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var session = FolderSession.shared
     @State private var picking = false
+    /// The lost folder the picker replaces; nil: a new folder.
+    @State private var replacing: UUID?
     @State private var error: String?
 
-    private var folders: [SharedFolder] { machines.all.first { $0.id == machine }?.folders ?? [] }
+    private var folders: [SharedFolder] { c.machine(machine)?.folders ?? [] }
     private var running: Bool { session.machine == machine }
+    private func state(_ f: SharedFolder) -> FolderPolicy.State? {
+        FolderPolicy.shownState(running: running ? session.states[f.id] : nil, lost: f.lost)
+    }
 
     var body: some View {
-        DeskHeading("Folders")
-        VStack(spacing: 0) {
-            ForEach(folders) { folder in
-                NavigationLink { FolderDetailView(machine: machine, id: folder.id) } label: { row(folder) }
-                Rectangle().fill(Desk.hairline).frame(height: 0.5)
-            }
-            Button { picking = true } label: {
-                HStack {
-                    Text("Add Folder").font(.system(size: 16))
-                    Spacer()
-                    Image(systemName: "folder.badge.plus")
+        let lost = folders.filter { state($0) == .pickAgain }
+        let rest = folders.filter { state($0) != .pickAgain }
+        List {
+            if !rest.isEmpty {
+                Section {
+                    ForEach(rest) { folder in
+                        NavigationLink { FolderDetailView(machine: machine, id: folder.id) } label: { row(folder) }
+                    }
+                } footer: {
+                    Text("Linux sees them in /media/tux.")
                 }
-                .foregroundStyle(folders.count < FolderPolicy.maxFolders ? Desk.accentLight : Desk.faint)
-                .padding(.horizontal, 17)
-                .padding(.vertical, 14)
-                .contentShape(Rectangle())
             }
-            .disabled(folders.count >= FolderPolicy.maxFolders)
+            ForEach(lost) { lostSection($0) }
+            if folders.isEmpty {
+                Section {
+                    Button("Add Folder") { pick(nil) }
+                } footer: {
+                    Text("Linux sees shared folders in /media/tux.")
+                }
+            }
+            if let error { Section { Text(error).foregroundStyle(.red) } }
+            if let note = FolderPolicy.addNote(count: folders.count) { Section { Text(note).foregroundStyle(.secondary) } }
         }
-        .deskCard()
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { add($0) }
-        VStack(alignment: .leading, spacing: 6) {
-            if let error { Text(error).foregroundStyle(Desk.bad) }
-            if let note = FolderPolicy.addNote(count: folders.count) { Text(note) }
-            Text("Linux sees each folder at /media/tux/<name>. Changes apply at once while the machine runs.")
+        .listStyle(.insetGrouped)
+        .pageColumn()
+        .pageTitle("Folders")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { pick(nil) } label: { Label("Add Folder", systemImage: "plus") }
+                    .disabled(folders.count >= FolderPolicy.maxFolders)
+            }
         }
-        .font(.system(size: 13)).foregroundStyle(Desk.dim)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 17)
-        .padding(.top, 8)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { picked($0) }
+    }
+
+    private func pick(_ lost: UUID?) {
+        replacing = lost
+        picking = true
     }
 
     private func row(_ folder: SharedFolder) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "folder").foregroundStyle(Desk.accentLight)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(folder.name).font(.system(size: 16)).foregroundStyle(Desk.text)
-                Text([folder.displayPath, FolderPolicy.title(folder.mode)].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 13)).foregroundStyle(Desk.dim).lineLimit(1)
-            }
-            Spacer()
-            if let state = FolderPolicy.shownState(running: running ? session.states[folder.id] : nil, lost: folder.lost) {
-                FolderStateLabel(state: state)
-            }
-            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Desk.faint)
+            Image(systemName: "folder").foregroundStyle(.tint).accessibilityHidden(true)
+            RowLabel(title: folder.name, subtitle: PageText.folderLine(folder))
+            Spacer(minLength: 4)
+            if let state = state(folder), state != .ready { FolderStateLabel(state: state) }
         }
-        .padding(.horizontal, 17)
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
     }
 
-    private func add(_ result: Result<URL, Error>) {
+    private func lostSection(_ folder: SharedFolder) -> some View {
+        Section {
+            NavigationLink { FolderDetailView(machine: machine, id: folder.id) } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+                    RowLabel(title: folder.name, subtitle: "iOS no longer lets Tuxedo open this folder.")
+                }
+            }
+            WideButton("Choose It Again", kind: .plain) { pick(folder.id) }
+                .tint(.accentColor)
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    private func picked(_ result: Result<URL, Error>) {
         error = nil
         switch result {
         case .failure(let e): error = e.localizedDescription
@@ -76,6 +94,14 @@ struct FoldersSection: View {
             }
             var added: SharedFolder?
             machines.updateFolders(of: machine) { list in
+                if let replacing {
+                    if let i = list.firstIndex(where: { $0.id == replacing }) {
+                        list[i].bookmark = made
+                        list[i].displayPath = FolderPick.place(url)
+                        list[i].lost = nil
+                    }
+                    return
+                }
                 guard list.count < FolderPolicy.maxFolders else { return }
                 let f = SharedFolder(name: FolderPolicy.safeName(url.lastPathComponent, taken: list.map(\.name)),
                                      bookmark: made, displayPath: FolderPick.place(url))
@@ -85,22 +111,6 @@ struct FoldersSection: View {
             if let added { TuxLog.log("folders", "added \(added.name) (\(FolderPolicy.title(added.mode)))") }
             FolderPick.applyIfRunning(machine)
         }
-    }
-}
-
-/// The folders on a page of their own: the running session's Details has them, as settings is behind the session.
-struct FoldersPage: View {
-    let machine: UUID
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) { FoldersSection(machine: machine) }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
-                .deskColumn()
-        }
-        .background(Desk.page)
-        .navigationTitle("Folders")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -126,14 +136,14 @@ struct FolderStateLabel: View {
     let state: FolderPolicy.State
     var body: some View {
         Text(FolderPolicy.label(state))
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(state == .ready ? Desk.good : state == .unavailable ? Desk.warn : Desk.bad)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(state == .ready ? Color.green : state == .unavailable ? .orange : .red)
             .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(Desk.raised, in: Capsule())
+            .background(Color(.tertiarySystemFill), in: Capsule())
     }
 }
 
-/// One folder: its name, mode, Pick Again, the changes of a Copy-on-write folder, and Remove.
+/// One folder: its name, mode, Choose It Again, the changes of a Copy-on-write folder, and Remove.
 struct FolderDetailView: View {
     let machine: UUID
     let id: UUID
@@ -147,159 +157,109 @@ struct FolderDetailView: View {
     @State private var confirmRemove = false
     @State private var error: String?
 
-    private var folder: SharedFolder? { machines.all.first { $0.id == machine }?.folders?.first { $0.id == id } }
+    private var folder: SharedFolder? { MachinesController.shared.machine(machine)?.folders?.first { $0.id == id } }
     private var running: Bool { session.machine == machine }
 
     var body: some View {
-        ScrollView {
+        Form {
             if let folder {
-                VStack(spacing: 0) {
-                    DeskHeading("Name in Linux")
+                Section {
                     TextField("Name", text: $name)
-                        .font(.system(size: 16))
                         .submitLabel(.done)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                        .padding(.horizontal, 17)
-                        .padding(.vertical, 14)
-                        .deskCard()
                         .onSubmit(rename)
-                    note("/media/tux/\(name.isEmpty ? folder.name : name)")
-
-                    DeskHeading("Where")
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text(folder.displayPath ?? "A folder in Files").font(.system(size: 16))
-                            Spacer()
-                            if let state = FolderPolicy.shownState(running: running ? session.states[id] : nil, lost: folder.lost) {
-                                FolderStateLabel(state: state)
-                            }
+                } header: {
+                    Text("Name in Linux")
+                } footer: {
+                    Text("/media/tux/\(name.isEmpty ? folder.name : name)")
+                }
+                Section {
+                    HStack {
+                        Text(folder.displayPath ?? "A folder in Files")
+                        Spacer()
+                        if let state = FolderPolicy.shownState(running: running ? session.states[id] : nil, lost: folder.lost) {
+                            FolderStateLabel(state: state)
                         }
-                        Button("Pick Again…") { picking = true }
-                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight)
                     }
-                    .padding(17)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .deskCard()
-                    note("Pick the folder again after it moved, after a reinstall of Tuxedo, or to use another. Copy-on-write changes stay on top of the new one.")
-
-                    DeskHeading("Mode")
-                    modes(folder)
-                    note("A new mode applies once nothing in Linux has the folder open.")
-
-                    if folder.mode == .copyOnWrite { changes(folder) }
-
-                    DeskHeading("Manage")
-                    Button { confirmRemove = true } label: {
-                        HStack {
-                            Text("Remove Folder").font(.system(size: 16)).foregroundStyle(Desk.bad)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 17)
-                        .padding(.vertical, 14)
-                        .contentShape(Rectangle())
+                    Button("Choose It Again") { picking = true }
+                } header: {
+                    Text("Where")
+                } footer: {
+                    Text("Choose it again if it moved or after a reinstall of Tuxedo. Copy-on-write changes stay.")
+                }
+                Section {
+                    ChoiceRows(items: SharedFolder.Mode.allCases.map { .init(value: $0, title: PageText.modeTitle($0), subtitle: FolderPolicy.detail($0)) },
+                               selected: folder.mode) { mode in
+                        guard mode != folder.mode else { return }
+                        if FolderPolicy.modeChangeWarning(from: folder.mode, to: mode) != nil { pendingMode = mode } else { setMode(mode) }
                     }
-                    .deskCard()
-                    if let error { note(error, color: Desk.bad) }
+                } header: {
+                    Text("Mode")
+                } footer: {
+                    Text("A new mode applies when nothing in Linux has the folder open.")
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 24)
-                .deskColumn()
-                .confirmationDialog("Change the mode of \(folder.name)?", isPresented: Binding(get: { pendingMode != nil }, set: { if !$0 { pendingMode = nil } }), titleVisibility: .visible) {
-                    Button("Change to \(FolderPolicy.title(pendingMode ?? .readWrite))") {
-                        if let m = pendingMode { setMode(m) }
-                        pendingMode = nil
-                    }
-                } message: {
-                    Text(FolderPolicy.modeChangeWarning(from: folder.mode, to: pendingMode ?? folder.mode) ?? "")
-                }
-                .confirmationDialog("Discard the changes to \(folder.name)?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-                    Button("Discard Changes", role: .destructive) { session.discard(id) }
-                } message: {
-                    Text(FolderPolicy.discardMessage)
-                }
-                .confirmationDialog("Remove \(folder.name)?", isPresented: $confirmRemove, titleVisibility: .visible) {
-                    Button("Remove", role: .destructive, action: remove)
-                } message: {
-                    Text(FolderPolicy.removeMessage(folder))
+                if folder.mode == .copyOnWrite { changes(folder) }
+                Section {
+                    Button("Remove Folder", role: .destructive) { confirmRemove = true }
+                    if let error { Text(error).foregroundStyle(.red) }
                 }
             }
         }
-        .background(Desk.page)
-        .navigationTitle(folder?.name ?? "Folder")
-        .navigationBarTitleDisplayMode(.inline)
+        .pageColumn()
+        .pageTitle(folder?.name ?? "Folder")
+        .alert("Change the mode of \(folder?.name ?? "")?", isPresented: Binding(get: { pendingMode != nil }, set: { if !$0 { pendingMode = nil } })) {
+            Button("Change to \(PageText.modeTitle(pendingMode ?? .readWrite))") {
+                if let m = pendingMode { setMode(m) }
+                pendingMode = nil
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(folder.flatMap { FolderPolicy.modeChangeWarning(from: $0.mode, to: pendingMode ?? $0.mode) } ?? "")
+        }
+        .alert("Discard the changes to \(folder?.name ?? "")?", isPresented: $confirmDiscard) {
+            Button("Discard Changes", role: .destructive) { session.discard(id) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(FolderPolicy.discardMessage)
+        }
+        .alert("Remove \(folder?.name ?? "")?", isPresented: $confirmRemove) {
+            Button("Remove", role: .destructive, action: remove)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(folder.map(FolderPolicy.removeMessage) ?? "")
+        }
         .onAppear { name = folder?.name ?? "" }
         .onDisappear(perform: rename)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { pickAgain($0) }
     }
 
-    private func note(_ text: String, color: Color = Desk.dim) -> some View {
-        Text(text).font(.system(size: 13)).foregroundStyle(color)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 17)
-            .padding(.top, 8)
-    }
-
-    private func modes(_ folder: SharedFolder) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(SharedFolder.Mode.allCases.enumerated()), id: \.offset) { i, mode in
-                if i > 0 { Rectangle().fill(Desk.hairline).frame(height: 0.5) }
-                Button {
-                    guard mode != folder.mode else { return }
-                    if FolderPolicy.modeChangeWarning(from: folder.mode, to: mode) != nil { pendingMode = mode } else { setMode(mode) }
-                } label: {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(FolderPolicy.title(mode)).font(.system(size: 16)).foregroundStyle(Desk.text)
-                            Text(FolderPolicy.detail(mode)).font(.system(size: 13)).foregroundStyle(Desk.dim)
-                                .multilineTextAlignment(.leading)
-                        }
-                        Spacer()
-                        if folder.mode == mode { Image(systemName: "checkmark").foregroundStyle(Desk.accentLight) }
-                    }
-                    .padding(.horizontal, 17)
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityAddTraits(folder.mode == mode ? .isSelected : [])
-            }
-        }
-        .deskCard()
-    }
-
-    @ViewBuilder private func changes(_ folder: SharedFolder) -> some View {
-        DeskHeading("Changes in Linux")
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 20) {
-                Button("Export Changes") { session.clearAsk(id); session.export(id) }
-                    .disabled(!session.canAsk(folder, machine: machine))
-                Button("Discard Changes…", role: .destructive) { confirmDiscard = true }
-                    .disabled(!session.canAsk(folder, machine: machine))
-            }
-            .font(.system(size: 15, weight: .semibold))
+    private func changes(_ folder: SharedFolder) -> some View {
+        Section {
+            Button("Export Changes") { session.clearAsk(id); session.export(id) }
+                .disabled(!session.canAsk(folder, machine: machine))
+            Button("Discard Changes…", role: .destructive) { confirmDiscard = true }
+                .disabled(!session.canAsk(folder, machine: machine))
             switch session.asks[id] {
-            case .exporting?: ProgressView("Exporting…").font(.system(size: 13))
-            case .discarding?: ProgressView("Discarding…").font(.system(size: 13))
+            case .exporting?: ProgressView("Exporting…")
+            case .discarding?: ProgressView("Discarding…")
             case .exported(let url, let summary)?:
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Exported to Files, under Tuxedo, Shared, Exports, \(url.lastPathComponent)\(summary.isEmpty ? "" : ": \(summary)"). Files opens in front of Tuxedo, and the machine can pause until you come back.")
-                        .font(.system(size: 13)).foregroundStyle(Desk.dim)
-                    Button("Show in Files") {
-                        if let files = FolderPolicy.filesURL(url) { UIApplication.shared.open(files) }
-                    }
-                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight)
+                Text("Exported to Files, under Tuxedo, Shared, Exports, \(url.lastPathComponent)\(summary.isEmpty ? "" : ": \(summary)"). Linux can pause while Files is in front.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("Show in Files") {
+                    if let files = FolderPolicy.filesURL(url) { UIApplication.shared.open(files) }
                 }
-            case .discarded?: Text("The changes were discarded.").font(.system(size: 13)).foregroundStyle(Desk.dim)
-            case .failed(let why)?: Text(why).font(.system(size: 13)).foregroundStyle(Desk.bad)
+            case .discarded?: Text("The changes were discarded.").font(.footnote).foregroundStyle(.secondary)
+            case .failed(let why)?: Text(why).font(.footnote).foregroundStyle(.red)
             case nil: EmptyView()
             }
+        } header: {
+            Text("Changes in Linux")
+        } footer: {
+            Text(running && session.device
+                 ? "Export copies the changed files to Files, with a list of what Linux deleted."
+                 : "Start this machine to export or discard the changes.")
         }
-        .padding(17)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .deskCard()
-        note(running && session.device
-             ? "Export copies the files Linux changed to Files, with a list of what it deleted. The folder in Files does not change."
-             : "Start this machine to export or discard the changes Linux made. They are on the machine's disk.")
     }
 
     private func save(_ change: (inout SharedFolder) -> Void) {

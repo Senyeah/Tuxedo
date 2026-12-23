@@ -862,6 +862,15 @@ test-machine-file: $(B)/test_machine_file
 	$<
 .PHONY: test-machine-file
 
+# The machine page: what each state shows, the SSH switch, the ports and the words.
+MACHINE_PAGE = ios/Tuxedo/Screens/Machine/MachinePageRules.swift ios/Tuxedo/Screens/MachineText.swift ios/Tuxedo/MachineNotice.swift ios/Tuxedo/Screens/MachineRoutes.swift ios/Tuxedo/Screens/RowDisplay.swift ios/Tuxedo/ListRow.swift ios/Tuxedo/SessionPhase.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/MachineGuard.swift ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineLive.swift ios/Tuxedo/ForwardPolicy.swift ios/Tuxedo/FolderPolicy.swift ios/Tuxedo/MemoryAmount.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift
+$(B)/test_machine_page: $(MACHINE_PAGE) tests/test_machine_page.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-machine-page: $(B)/test_machine_page
+	$<
+.PHONY: test-machine-page
+
 # A running machine's figures, the changes that wait for a restart, and how a session ended.
 $(B)/test_machine_live: ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineLive.swift tests/test_machine_live.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
@@ -933,7 +942,7 @@ test-list-access: $(B)/test_list_access
 	$<
 .PHONY: test-list-access
 
-test-machines-model: test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-live test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
+test-machines-model: test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-live test-machine-store test-list-row test-machine-guard test-machine-page test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
 .PHONY: test-machines-model
 
 # I7: the Linux catalogue, hashes, space and build checks, and the download bookkeeping.
