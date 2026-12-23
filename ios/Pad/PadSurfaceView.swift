@@ -39,9 +39,9 @@ final class PadSurfaceView: UIView {
     var field: PadField
     var tuning: PadTuning { didSet { field.tuning = tuning; setNeedsFrame() } }
     var geometry = PadLayout() { didSet { if geometry != oldValue { setNeedsFrame() } } }
-    var keyPress: (Double, Double) = (0, 0)
+    var keyPress: (Double, Double, Double) = (0, 0, 0)
     /// Each key's bloom centre, from its centre, as a share of its half-size.
-    var keyBloom: (SIMD2<Double>, SIMD2<Double>) = (.zero, .zero)
+    var keyBloom: (SIMD2<Double>, SIMD2<Double>, SIMD2<Double>) = (.zero, .zero, .zero)
     var increaseContrast = false { didSet { if increaseContrast != oldValue { setNeedsFrame() } } }
     /// Present inside Core Animation's transaction, so the pad's edge and the keyboard move in the same frame.
     var syncWithCoreAnimation = false
@@ -293,6 +293,8 @@ final class PadSurfaceView: UIView {
             c(t.colour.keyTint), c(t.light.page),                                                                   // 24, 25
             v(keyBloom.0.x, keyBloom.0.y, keyBloom.1.x, keyBloom.1.y),                                              // 26
             v(t.keys.bloomWidth, t.keys.bloomHeight, t.keys.bloomMaxWidth, 0),                                      // 27
+            r(g.middleNow),                                                                                         // 28
+            v(keyBloom.2.x, keyBloom.2.y, keyPress.2, 0),                                                           // 29
         ]
     }
 
@@ -428,10 +430,10 @@ final class PadSurfaceView: UIView {
         // The keys: raised areas, each with its own edge; a pressed one lit from within and pushed in.
         float ko = u[3].w;
         float inner = u[6].y;
-        float press[2] = { u[6].w, u[7].x };
-        float4 rects[2] = { u[4], u[5] };
-        float2 offs[2] = { u[26].xy, u[26].zw };
-        for (int k = 0; k < 2; k++) {
+        float press[3] = { u[6].w, u[7].x, u[29].z };
+        float4 rects[3] = { u[4], u[5], u[28] };
+        float2 offs[3] = { u[26].xy, u[26].zw, u[29].xy };
+        for (int k = 0; k < 3; k++) {
             float4 kr = rects[k];
             float dk = keyShape(p, kr, u);
             float cov = clamp(0.5 - dk * scale, 0.0, 1.0) * ko;
@@ -458,7 +460,7 @@ final class PadSurfaceView: UIView {
         float dd = length(p - dc);
         float4 s = (all(cell >= 0.0) && all(cell < dims)) ? field.read(uint2(cell)) : float4(0.0);
         float eC = max(s.r * s.r, s.a * s.a), eT = s.g * s.g, grab = s.b;
-        for (int k = 0; k < 2; k++) {
+        for (int k = 0; k < 3; k++) {
             float4 kr = rects[k];
             if (press[k] > 0.0 && keyShape(dc, kr, u) < -1.0)
                 eC = max(eC, u[7].y * press[k] * ko * keyBloom(dc, kr, offs[k], u));

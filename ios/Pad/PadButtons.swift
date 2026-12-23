@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import UIKit
 
-/// The two keys. They take touches in their own views, so a finger on a key is never a pad
+/// The three keys: left, middle and right. They take touches in their own views, so a finger on a key is never a pad
 /// contact; elsewhere touches pass through to the pad. The look of a key (fill, edge, press)
 /// is in the shader; these views carry the symbols, the labels and accessibility.
 final class PadButtons: UIView {
@@ -22,7 +22,7 @@ final class PadButtons: UIView {
         backgroundColor = .clear
         clip.backgroundColor = UIColor.black.cgColor
         layer.mask = clip
-        keys = [KeyView(button: 0), KeyView(button: 1)]
+        keys = [KeyView(button: 0), KeyView(button: 1), KeyView(button: 2)] // by mouse button
         for k in keys {
             k.onPress = { [weak self] b, down in self?.onKey?(b, down) }
             k.onHold = { [weak self] held in self?.onHold?(held) }
@@ -34,15 +34,16 @@ final class PadButtons: UIView {
     required init?(coder: NSCoder) { fatalError("made in code") }
 
     private func restyle() {
-        let k = tuning.keys
-        keys[0].style(symbol: k.leftSymbol, title: "Click", size: k.symbolSize, labels: labels)
-        keys[1].style(symbol: k.rightSymbol, title: "Right-click", size: k.symbolSize, labels: labels)
-        for key in keys { key.rest = increaseContrast ? tuning.contrast.symbolAlpha : k.symbolAlpha }
+        for (key, title) in zip(keys, ["Left", "Right", "Middle"]) {
+            key.style(title: title)
+            key.rest = increaseContrast ? tuning.contrast.symbolAlpha : tuning.keys.symbolAlpha
+        }
     }
 
     func apply(_ l: PadLayout) {
         keys[0].frame = CGRect(x: l.leftNow.x, y: l.leftNow.y, width: l.leftNow.w, height: l.leftNow.h)
         keys[1].frame = CGRect(x: l.rightNow.x, y: l.rightNow.y, width: l.rightNow.w, height: l.rightNow.h)
+        keys[2].frame = CGRect(x: l.middleNow.x, y: l.middleNow.y, width: l.middleNow.w, height: l.middleNow.h)
         alpha = CGFloat(l.keysOpacity)
         // Nothing of a key shows below the pad's edge, where the keyboard's row has gaps.
         CATransaction.begin()
@@ -72,10 +73,8 @@ final class PadButtons: UIView {
         var level = 0.0 { didSet { shade() } }
         private func shade() {
             let a = CGFloat(rest + (1 - rest) * min(max(level, 0), 1))
-            symbol.alpha = a
             label.alpha = a
         }
-        private let symbol = UIImageView()
         private let label = UILabel()
         private let stack = UIStackView()
         private var touch: UITouch?
@@ -87,10 +86,8 @@ final class PadButtons: UIView {
             super.init(frame: .zero)
             isMultipleTouchEnabled = false
             backgroundColor = .clear
-            symbol.tintColor = .white
-            symbol.contentMode = .center
             label.textColor = .white
-            label.font = .preferredFont(forTextStyle: .caption1)
+            label.font = .preferredFont(forTextStyle: .subheadline)
             label.adjustsFontForContentSizeCategory = true
             label.textAlignment = .center
             label.numberOfLines = 1
@@ -100,7 +97,6 @@ final class PadButtons: UIView {
             stack.alignment = .center
             stack.spacing = 2
             stack.isUserInteractionEnabled = false
-            stack.addArrangedSubview(symbol)
             stack.addArrangedSubview(label)
             stack.translatesAutoresizingMaskIntoConstraints = false
             addSubview(stack)
@@ -120,11 +116,9 @@ final class PadButtons: UIView {
 
         required init?(coder: NSCoder) { fatalError("made in code") }
 
-        func style(symbol name: String, title: String, size: Double, labels: Bool) {
-            symbol.image = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: CGFloat(size), weight: .medium))
+        func style(title: String) {
             label.text = title
-            label.isHidden = !labels
-            accessibilityLabel = title
+            accessibilityLabel = "\(title) click"
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {

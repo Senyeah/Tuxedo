@@ -42,6 +42,7 @@ enum SettingsReset {
         .init("tux.display.brightness", .runningMachine, .settings, "Running machine"),
         .init("tux.controls.hintsShown", .hints, .warnings, "Reset Warnings"),
         .init("tux.trackpad.ghostShown", .hints, .warnings, "Reset Warnings"),
+        .init("tux.controls.tabPlace", .runningMachine, .neither, "Running machine: drag the tab of full screen"),
         .init("tux.trackpad.haptics", .trackpad, .settings, "Settings > Trackpad"),
         .init("tux.trackpad.motionFeel", .trackpad, .settings, "Settings > Trackpad"),
         .init("tux.trackpad.inputMode", .trackpad, .settings, "Settings > Trackpad"),

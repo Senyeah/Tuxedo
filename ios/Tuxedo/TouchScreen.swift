@@ -11,6 +11,8 @@ struct TouchScreen: UIViewRepresentable {
 
     /// The guest picture, in this view's coordinates.
     var guestRect: CGRect
+    /// Zoomed in: two fingers move the view by this many points, and one finger still touches Linux.
+    var pan: ((CGSize) -> Void)?
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface(sink: EngineTouchSink())
@@ -21,11 +23,14 @@ struct TouchScreen: UIViewRepresentable {
             TuxLog.log("input", "touch: slot \(slot) down at \(x),\(y)")
         }
         view.onReveal = { NotificationCenter.default.post(name: Trackpad.revealTap, object: nil) }
-        view.onAllLifted = { StickyKeys.shared.releaseAll() }
+        view.onAllLifted = { StickyKeys.shared.used() }
         return view
     }
 
-    func updateUIView(_ view: Surface, context: Context) { view.picture = guestRect }
+    func updateUIView(_ view: Surface, context: Context) {
+        view.picture = guestRect
+        view.onPan = pan
+    }
     static func dismantleUIView(_ view: Surface, coordinator: ()) { view.cancelAll() }
 }
 

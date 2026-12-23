@@ -8,6 +8,19 @@ struct DisplayInsets: Equatable {
     static let zero = DisplayInsets()
 }
 
+/// Where the session's controls stand.
+enum ControlsPlace: Equatable {
+    case none                // full screen
+    case bar                 // under the picture
+    case rail(Rail)          // a phone on its side
+
+    enum Rail: Equatable {
+        case island          // in the camera side's inset, around the camera
+        case notch           // in the other side's inset: the notch fills the camera side
+        case plain           // no side inset: the picture gives the room
+    }
+}
+
 struct GuestMode: Equatable {
     var w: Int
     var h: Int
@@ -34,17 +47,40 @@ enum DisplayModePolicy {
     /// On its side, between the safe area and the whole screen: the island and the corners take a little of the picture.
     static let sideTrim: CGFloat = 24
 
+    /// The control bar's height, above the home bar. The room and the views must agree on it.
+    static let barHeight: CGFloat = 52
+    /// The room the rail takes on a phone with no side inset to stand in.
+    static let railWidth: CGFloat = 52
+
+    /// A phone on its side: too low for a bar under the picture.
+    static func isLowLandscape(_ window: CGSize) -> Bool { window.width > window.height && window.height < 600 }
+
+    static func controlsPlace(window: CGSize, safe: DisplayInsets, controls: Bool) -> ControlsPlace {
+        guard controls else { return .none }
+        guard isLowLandscape(window) else { return .bar }
+        let side = max(safe.left, safe.right)
+        return side >= 54 ? .rail(.island) : side >= 44 ? .rail(.notch) : .rail(.plain)
+    }
+
     /// The room the phone's own mode leaves around the picture. The bottom is the window's own inset (the home bar):
     /// SwiftUI's also holds the keyboard and changes while it moves, which changed the guest's size at each show and hide.
-    static func phoneRoom(safe: DisplayInsets, windowBottom: CGFloat, landscape: Bool, whole: Bool) -> DisplayInsets {
-        if whole && !landscape { return .zero }
+    static func phoneRoom(window: CGSize, safe: DisplayInsets, windowBottom: CGFloat, whole: Bool, controls: Bool) -> DisplayInsets {
+        let landscape = window.width > window.height
+        if whole && !landscape { return DisplayInsets(bottom: controls ? windowBottom + barHeight : 0) }
         var room = safe
         room.bottom = windowBottom
         if !landscape && safe.top >= 54 { room.top = safe.top - islandTrim } // an island: 59 pt or more; a notch: 44-50
-        if landscape && max(safe.left, safe.right) >= 54 {
-            room.left = max(safe.left - sideTrim, 0)
-            room.right = max(safe.right - sideTrim, 0)
-            room.bottom = 0 // the home bar goes over the picture
+        switch controlsPlace(window: window, safe: safe, controls: controls) {
+        case .rail(.island): room.bottom = 0 // the rail takes the whole inset, the picture the full height
+        case .rail(.notch): break
+        case .rail(.plain): room.right = max(safe.right, railWidth)
+        case .bar, .none:
+            if landscape && max(safe.left, safe.right) >= 54 {
+                room.left = max(safe.left - sideTrim, 0)
+                room.right = max(safe.right - sideTrim, 0)
+                room.bottom = 0 // the home bar goes over the picture
+            }
+            if controls { room.bottom += barHeight }
         }
         return room
     }

@@ -11,6 +11,8 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     var sink: TouchSink
     /// A quick tap with four fingers. Nothing of it went to the sink.
     var onReveal: (() -> Void)?
+    /// Set: two fingers move the app's view and not the guest; the points the two moved.
+    var onPan: ((CGSize) -> Void)?
     /// Every contact that goes down, for the owner's log.
     var onContactDown: ((_ slot: Int, _ x: Int, _ y: Int) -> Void)?
     /// All fingers are up.
@@ -32,6 +34,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     private var slots = TouchSlots<ObjectIdentifier>()
     private var down = Set<ObjectIdentifier>() /* every finger on the view, sent or not */
     private var revealing = false /* four fingers: nothing goes to the guest until all lift */
+    private var panning = false /* two or three fingers with onPan: nothing goes to the guest until all lift */
     private var started = Date()
     private var travelled: CGFloat = 0
 
@@ -54,6 +57,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
         cancelAll()
         down.removeAll()
         revealing = false
+        panning = false
     }
 
     func cancelAll() {
@@ -92,6 +96,11 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
             for t in new { onTrace?(.notSent(reason: "four-finger reveal", raw: t.preciseLocation(in: self), picture: picture)) }
             return
         }
+        if onPan != nil && down.count >= 2 && !panning {
+            panning = true
+            cancelAll() // the first finger of the two was a contact
+        }
+        guard !panning else { return }
         var sent = false
         for t in new {
             /* A touch on the border stays the app's. */
@@ -112,15 +121,21 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         var moved = false
+        var pan = CGSize.zero
         for t in fingers(touches) {
             let now = t.location(in: self), before = t.previousLocation(in: self)
             travelled += abs(now.x - before.x) + abs(now.y - before.y)
+            pan.width += now.x - before.x
+            pan.height += now.y - before.y
             guard let slot = slots.slot(ObjectIdentifier(t)) else { continue }
             send(slot, 1, t)
             moved = true
         }
         /* One frame per event: fingers move together. */
         if moved { sink.touchFrame() }
+        if panning && down.count >= 2 && down.count < 4 {
+            onPan?(CGSize(width: pan.width / CGFloat(down.count), height: pan.height / CGFloat(down.count)))
+        }
     }
 
     /* Linux has no cancel for one contact: a cancelled touch lifts. */
@@ -141,6 +156,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
         }
         if lifted { sink.touchFrame() }
         guard down.isEmpty else { return }
+        panning = false
         if revealing {
             revealing = false
             if Date().timeIntervalSince(started) < Self.tapTime, travelled < Self.tapTravel { onReveal?() }

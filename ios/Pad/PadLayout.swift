@@ -16,7 +16,7 @@ struct PadRect: Equatable {
     func offset(dy: Double) -> PadRect { PadRect(x: x, y: y + dy, w: w, h: h) }
 }
 
-/// Where the pad, its two keys and the tool pill go, and how they follow the keyboard.
+/// Where the pad, its three keys and the tool pill go, and how they follow the keyboard.
 /// The pad's rectangle never changes with the keyboard (the sensor map keeps one scale);
 /// only its drawn lower edge and the keys move.
 struct PadLayout: Equatable {
@@ -45,6 +45,7 @@ struct PadLayout: Equatable {
     var grooveY = 0.0
     var left = PadRect(x: 0, y: 0, w: 0, h: 0)
     var right = PadRect(x: 0, y: 0, w: 0, h: 0)
+    var middle = PadRect(x: 0, y: 0, w: 0, h: 0)
     var keyOuterRadius = 0.0
     var keyInnerRadius = 0.0
     var pillX = 0.0, pillY = 0.0
@@ -76,10 +77,11 @@ struct PadLayout: Equatable {
         // The row height is the key's; the inset is under it and at its sides.
         let inset = t.keys.inset, gap = t.keys.gap
         let rowY = l.pad.maxY - inset - l.rowHeight
-        let keyW = (l.pad.w - 2 * inset - gap) / 2
+        let part = (l.pad.w - 2 * inset - 2 * gap) / 5 // the middle key is half as wide as the other two
         l.grooveY = rowY
-        l.left = PadRect(x: l.pad.x + inset, y: rowY, w: keyW, h: l.rowHeight)
-        l.right = PadRect(x: l.pad.x + inset + keyW + gap, y: rowY, w: keyW, h: l.rowHeight)
+        l.left = PadRect(x: l.pad.x + inset, y: rowY, w: 2 * part, h: l.rowHeight)
+        l.middle = PadRect(x: l.left.maxX + gap, y: rowY, w: part, h: l.rowHeight)
+        l.right = PadRect(x: l.middle.maxX + gap, y: rowY, w: 2 * part, h: l.rowHeight)
         l.keyInnerRadius = t.keys.innerRadius
         l.keyOuterRadius = max(l.radius - inset, t.keys.innerRadius)
         l.pillX = i.width / 2
@@ -125,5 +127,6 @@ struct PadLayout: Equatable {
 
     var leftNow: PadRect { left.offset(dy: keysShift) }
     var rightNow: PadRect { right.offset(dy: keysShift) }
+    var middleNow: PadRect { middle.offset(dy: keysShift) }
     var grooveNow: Double { grooveY + keysShift }
 }

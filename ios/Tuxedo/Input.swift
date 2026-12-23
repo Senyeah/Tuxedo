@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Types into the guest. Two invisible views take turns holding the keyboard: one that asks for the
-/// on-screen keyboard, with a row of the guest's own keys above it, and one that doesn't, so that a
+/// on-screen keyboard, with the key row above it, and one that doesn't, so that a
 /// hardware keyboard works whether or not that is open.
 struct KeyboardCatcher: UIViewRepresentable {
     @Binding var active: Bool
@@ -14,6 +14,7 @@ struct KeyboardCatcher: UIViewRepresentable {
 
     func updateUIView(_ view: Holder, context: Context) {
         view.typer.onHide = { active = false }
+        if !active || suspended { view.typer.keys.state.page = false }
         view.typing = active
         view.suspended = suspended
         DispatchQueue.main.async { view.takeKeyboard() }
@@ -97,16 +98,15 @@ struct KeyboardCatcher: UIViewRepresentable {
 
     final class CatcherView: KeyListener, UIKeyInput {
         var onHide: () -> Void = {}
-        private lazy var row: UIHostingController<ModifierRow> = {
-            let host = UIHostingController(rootView: ModifierRow(hide: { [weak self] in self?.onHide() }))
-            host.sizingOptions = []
-            host.view.backgroundColor = .clear
-            host.view.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 56)
-            host.view.autoresizingMask = .flexibleWidth
-            return host
+        private let machine = MachineKeys()
+        private(set) lazy var keys: KeyboardParts = {
+            let parts = KeyboardParts(sink: machine) { [weak self] in self?.reloadInputViews() }
+            parts.hide = { [weak self] in self?.onHide() }
+            return parts
         }()
 
-        override var inputAccessoryView: UIView? { row.view }
+        override var inputAccessoryView: UIView? { keys.row }
+        override var inputView: UIView? { keys.state.page ? keys.page : nil }
         var hasText: Bool { true }
         var autocorrectionType: UITextAutocorrectionType = .no
         var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -117,13 +117,13 @@ struct KeyboardCatcher: UIViewRepresentable {
         func insertText(_ text: String) {
             guard !HardwareKeys.keyJustPressed else { return }
             for c in text { Keys.type(c) }
-            StickyKeys.shared.releaseAll()
+            StickyKeys.shared.used()
         }
 
         func deleteBackward() {
             guard !HardwareKeys.keyJustPressed else { return }
             Keys.press(Keys.backspace)
-            StickyKeys.shared.releaseAll()
+            StickyKeys.shared.used()
         }
     }
 }
@@ -187,102 +187,31 @@ enum Keys {
     }
 }
 
-/// ⌃, ⌥ and ⌘ (Ctrl, Alt and Super on Linux) stay down from a tap until the next key or click, so a shortcut takes one finger.
+/// Ctrl, Alt and Super stay down from a tap until the next key or click, so a shortcut takes one finger.
+/// A double tap locks one (ModifierLatch).
 final class StickyKeys: ObservableObject {
     static let shared = StickyKeys()
-    @Published private(set) var down: Set<UInt16> = []
+    @Published private(set) var latch = ModifierLatch()
+    /// The codes the machine holds: the console's modifiers never reach it.
+    private var sent: Set<UInt16> = []
 
-    func toggle(_ code: UInt16) {
-        if down.contains(code) {
-            tux_vm_key(code, 0)
-            down.remove(code)
-        } else {
+    func tap(_ code: UInt16, console: Bool) {
+        switch latch.tap(code, at: ProcessInfo.processInfo.systemUptime) {
+        case .press:
+            guard !console else { return }
             tux_vm_key(code, 1)
-            down.insert(code)
+            sent.insert(code)
+        case .release: lift([code])
+        case .none: break
         }
     }
 
-    func releaseAll() {
-        guard !down.isEmpty else { return }
-        for code in down { tux_vm_key(code, 0) }
-        down.removeAll()
-    }
-}
+    /// After one key or click.
+    func used() { if latch.held.values.contains(.once) { lift(latch.used()) } }
 
-/// The keys an on-screen keyboard doesn't have, in the slot above it.
-struct ModifierRow: View {
-    let hide: () -> Void
-    @ObservedObject private var sticky = StickyKeys.shared
+    func releaseAll() { if !latch.held.isEmpty { lift(latch.releaseAll()) } }
 
-    var body: some View {
-        HStack(spacing: 5) {
-            HeldKey(label: "esc", code: Keys.escape)
-            HeldKey(label: "tab", code: Keys.tab)
-            modifier("Ctrl", Keys.control, "Ctrl")
-            modifier("Alt", Keys.option, "Alt")
-            modifier("Super", Keys.command, "Super")
-            HeldKey(label: "←", code: Keys.left)
-            HeldKey(label: "↑", code: Keys.up)
-            HeldKey(label: "↓", code: Keys.down)
-            HeldKey(label: "→", code: Keys.right)
-            Button(action: hide) {
-                Image(systemName: "keyboard.chevron.compact.down")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Desk.text)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-            .accessibilityLabel("Hide keyboard")
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 6)
-        .frame(height: 56)
-    }
-
-    private func modifier(_ symbol: String, _ code: UInt16, _ name: String) -> some View {
-        let on = sticky.down.contains(code)
-        return Button {
-            sticky.toggle(code)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } label: {
-            Text(symbol)
-                .font(.system(size: symbol.count > 1 ? 11 : 15, weight: .semibold))
-                .minimumScaleFactor(0.7).lineLimit(1)
-                .foregroundStyle(on ? Color.white : Desk.text)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(on ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .accessibilityLabel(name)
-    }
-}
-
-/// A key that goes down when touched and up when let go, so holding it repeats as on a keyboard.
-private struct HeldKey: View {
-    let label: String
-    let code: UInt16
-    @State private var down = false
-
-    var body: some View {
-        Text(label)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Desk.text)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(down ? Desk.accent : Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard !down else { return }
-                        down = true
-                        tux_vm_key(code, 1)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    }
-                    .onEnded { _ in
-                        down = false
-                        tux_vm_key(code, 0)
-                        StickyKeys.shared.releaseAll()
-                    }
-            )
-            .accessibilityLabel(label)
+    private func lift(_ codes: [UInt16]) {
+        for code in codes where sent.remove(code) != nil { tux_vm_key(code, 0) }
     }
 }

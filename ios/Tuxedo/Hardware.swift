@@ -84,7 +84,7 @@ enum HardwareKeys {
                 held.insert(usage)
             } else {
                 held.remove(usage)
-                if usage < 0xe0 { StickyKeys.shared.releaseAll() } // one key after a tap on ⌃, ⌥ or ⌘
+                if usage < 0xe0 { StickyKeys.shared.used() } // one key after a tap on ⌃, ⌥ or ⌘
             }
         }
         return rest
@@ -381,7 +381,7 @@ final class HardwareMouse {
             TuxLog.log("input", "physical mouse button: raw=\(physicalButton) guest=\(guestButton) \(pressed ? "down" : "up") from \(from), hover \(Int(h.x)),\(Int(h.y))")
         }
         Self.send(guestButton, pressed)
-        if !pressed { StickyKeys.shared.releaseAll() }
+        if !pressed { StickyKeys.shared.used() }
     }
 
     /// GameController's scroll is a dpad: x first, then y. MouseScroll turns the pair into hi-res wheel units.
