@@ -111,8 +111,43 @@ static void *spis(void *unused) {
     return NULL;
 }
 
+/* A request for a running CPU (a TLBI, changed code) is taken at its next exit, however it falls between the CPU's look at
+   its requests and its look at exit_req. No kicker here, so a missed one waits for the next request. */
+static void requests(void) {
+    static HvMachine mm;
+    static HvCpu c;
+    static const uint32_t loop[] = {0x91000421, 0x17ffffff}; /* add x1, x1, #1; b . - 4 */
+    uint32_t *code = aligned_alloc(16384, 16384);
+    if (!code || hv_machine_init(&mm, 4 << 20)) exit(1);
+    code[0] = loop[0], code[1] = loop[1];
+    hv_machine_add_ram(&mm, CODE, 16384, code, 1);
+    hv_cpu_reset_index(&c, &mm, 0);
+    c.pc = CODE;
+    pthread_t t;
+    pthread_create(&t, NULL, run_cpu, &c);
+    int missed = 0;
+    for (int i = 0; i < 300000 && missed < 20; i++) {
+        hv_cpu_kick(&c); /* it is on its way round the dispatcher as the request comes */
+        for (volatile int k = 0; k < i % 200; k++) ;
+        uint64_t seq = hv_cpu_post(&c, 0), t0 = mach_absolute_time();
+        while (__atomic_load_n(&mm.percpu[0].ack_seq, __ATOMIC_ACQUIRE) < seq)
+            if (mach_absolute_time() - t0 > 24000 * 30) { /* 30 ms */
+                missed++;
+                hv_cpu_kick(&c);
+                while (__atomic_load_n(&mm.percpu[0].ack_seq, __ATOMIC_ACQUIRE) < seq) ;
+            }
+    }
+    printf("requests: %d missed\n", missed);
+    check("a request to a running CPU was missed", missed == 0);
+    hv_machine_halt(&mm, HV_HALT_HOST);
+    pthread_join(t, NULL);
+    hv_machine_free(&mm);
+    free(code);
+}
+
 int main(void) {
     alarm(90);
+    requests();
     uint32_t *code = aligned_alloc(16384, 16384);
     if (!code || hv_machine_init(&m, 4 << 20)) return 1;
     for (size_t i = 0; i < sizeof prog / 4; i++) code[i] = prog[i];
