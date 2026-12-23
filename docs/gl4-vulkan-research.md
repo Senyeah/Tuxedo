@@ -16,7 +16,7 @@ The prototype ran this on an M4 Pro (macOS 27.3) with Tuxedo's own engine and a 
 | Missing for OpenGL 4.5 | most of it | two extensions | one extension |
 | Desktop on it | yes, shipping | labwc and KWin drew and showed a Vulkan window | not tried |
 
-OpenGL 4 was not reached honestly on this Mac. With `MESA_GL_VERSION_OVERRIDE=4.6` a program gets a 4.6 context on KosmicKrisp, and the geometry, tessellation and compute drawings of the test were correct in it. The one missing extension, `GL_ARB_texture_buffer_object_rgb32`, needs three-component texel buffers. KosmicKrisp has them on Apple GPU family 11 only, and an M4 Pro is family 9. If the A20 Pro is family 11, the phone should report OpenGL 4.6 with no override. That is an expectation, not a result (see [Not verified](#not-verified)).
+OpenGL 4 was not reached honestly on this Mac. With `MESA_GL_VERSION_OVERRIDE=4.6` a program gets a 4.6 context on KosmicKrisp, and the geometry, tessellation and compute drawings of the test were correct in it. The one missing extension, `GL_ARB_texture_buffer_object_rgb32`, needs three-component texel buffers. KosmicKrisp has them on Apple GPU family 11 only, and an M4 Pro is family 9. The A20 Pro is family 11 (measured, see [iOS](#ios)), so the phone should report OpenGL 4.6 with no override. That is still an expectation, because no driver has run on the phone (see [Not verified](#not-verified)).
 
 ## How the pieces fit
 
@@ -178,7 +178,7 @@ For this reason Vulkan should be a separate setting, off by default.
 
 **Heat.** Not measured. Zink moves driver work into emulated CPU code, so an OpenGL program costs more CPU time in the guest than a Vulkan one.
 
-**GPU family.** Apple's tables of 23/10/2026 list the A19 as family 10 and the M6 as family 11, and do not list the A20 ([PDF](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf)). One wiki puts the A20 Pro in family 11 ([NamuWiki](https://en.namu.wiki/w/Apple/%EB%A7%88%EC%9D%B4%ED%81%AC%EB%A1%9C%EC%95%84%ED%82%A4%ED%85%8D%EC%B2%98/GPU)).
+**GPU family.** Apple's tables of 23/10/2026 list the A19 as family 10 and the M6 as family 11, and do not list the A20 ([PDF](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf)). Measured on 24/12/2026: an iPhone 18 Pro reports `Apple A20 Pro GPU: Apple GPU family 11; Metal 3, 4; working set 8192 MB; largest buffer 6144 MB` (the `gpu` line that the app writes to `Documents/tux.log` at each start, `GPUFamily.swift`).
 
 | Feature | First family | Used for |
 |---|---|---|
@@ -214,7 +214,7 @@ If the app offers Venus next to virgl, the desktop still uses virgl, but the gue
 
 The sizes are for one developer who knows the code, and they are guesses.
 
-1. **Phone probe, 1 to 2 days.** A debug screen in the app that prints the GPU family, starts both drivers and draws `vktri`'s triangle without a guest. It answers the two largest questions: does the A20 Pro give RGB32 texel buffers, and does `shm_open` work in the signed app.
+1. **Phone probe, 1 to 2 days.** A debug screen in the app that prints the GPU family, starts both drivers and draws `vktri`'s triangle without a guest. The GPU family is known now (11). The probe still answers the two largest questions: does the driver give RGB32 texel buffers on the phone, and does `shm_open` work in the signed app.
 2. **Vulkan for programs, 2 to 3 weeks.** Shared memory from Mach, a cap on blob memory, a pause that waits for Venus queues, thread priorities, fuzz tests for the new commands, and a setting that is off by default. The desktop stays on virgl, and Vulkan windows use `wl_shm`.
 3. **OpenGL 4 for programs, 1 to 2 weeks.** `mesa-vulkan-drivers` in the image, and a command that starts one program on Zink. Choose KosmicKrisp if its merge requests are in a Mesa release by then.
 4. **Sharing with the virgl desktop, 2 to 3 weeks.** Give virglrenderer's OpenGL side an import of shared memory, so a Vulkan or Zink window needs no copy.
@@ -222,8 +222,8 @@ The sizes are for one developer who knows the code, and they are guesses.
 
 ## Not verified
 
-- Anything on an iPhone: start, speed, heat, memory, `shm_open`, and the GPU family of the A20 Pro.
-- OpenGL 4.6 without an override. It follows from Mesa's rules and the driver's source, and no family 11 GPU was available.
+- Anything on an iPhone but the GPU family: start, speed, heat, memory and `shm_open`.
+- OpenGL 4.6 without an override. It follows from Mesa's rules and the driver's source, and no driver has run on a family 11 GPU.
 - Correct rendering beyond the listed drawings. No conformance suite ran in the guest.
 - A desktop on KosmicKrisp, a complete Plasma session on Zink, and real applications such as games, Blender or a browser.
 - Why glmark2's 21st scene (`ideas` in its default order) and the geometry shader with Mesa 26.1.6 fail in MoltenVK, and why Metal ends the process with KosmicKrisp and Mesa 26.1.6.
