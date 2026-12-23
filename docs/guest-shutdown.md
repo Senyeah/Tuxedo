@@ -145,7 +145,7 @@ every run that booted the disk again (all but the 27), `fsck` found it clean.
 | --- | --- | --- | --- |
 | `tux-guest` 1.14.0 | Plasma | 27 | 2.3 s |
 | | locked, inhibited, console | 6 | 2.2 s |
-| | desktop that hangs | 2 | 7.5 s |
+| | desktop that hangs | 2 | 7.6 s |
 | | asked 0, 3 or 6 s after the start | 9 | 7.2 s |
 | | a service that never stops, a process that ignores SIGTERM | 3 | 16.4 s |
 | `tux-guest` 1.12.1 | console, and asked during the boot | 9 | 7.5 s |
