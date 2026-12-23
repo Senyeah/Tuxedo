@@ -101,7 +101,7 @@ struct MachinesScreen: View {
         .modifier(CompactSections())
         .overlay { if shown.isEmpty, machines.notices.items.isEmpty, !selecting { emptyState } }
         .refreshable { c.rescan() }
-        .navigationTitle("Machines")
+        .navigationTitle(shown.isEmpty && !selecting ? "" : "Machines") // the first-run page has its own title
         .toolbar { toolbar }
         // A menu with a tap action takes no shortcut of its own.
         .background {
@@ -203,16 +203,7 @@ struct MachinesScreen: View {
         }
     }
 
-    private var emptyState: some View {
-        ContentUnavailableView {
-            Label(MachineText.emptyTitle, systemImage: "terminal")
-        } description: {
-            Text(MachineText.emptyBody)
-        } actions: {
-            Button("New Machine") { c.showInstall = true }.tuxProminent()
-            Button("Add Existing Machine") { c.showAddExisting = true }
-        }
-    }
+    private var emptyState: some View { FirstRunPage() }
 }
 
 /// The long press and the swipes of a machine, on its card or its row.

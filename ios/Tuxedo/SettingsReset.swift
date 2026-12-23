@@ -67,6 +67,7 @@ enum SettingsReset {
         .init("tux.jit.checked", .permissionState, .neither, "none (a record)"),
         .init("tux.jit.distrusted", .permissionState, .neither, "none (a record)"),
         .init("tux.session.live", .permissionState, .neither, "none (a record: the machine that runs now)"),
+        .init("tux.start.durations", .permissionState, .neither, "none (a record: how long the last starts took)"),
         .init("tux.cpus", .machineDefaults, .neither, "none (default for a machine with no saved count)"),
         .init("tux.install.mobileData", .downloads, .neither, "none (a record: the installs that may use mobile data, each cleared when its install ends)"),
         .init("tux.linux.catalogueURL", .hidden, .neither, "none (hidden override; the test launcher sets it)"),

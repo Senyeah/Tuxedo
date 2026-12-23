@@ -95,3 +95,43 @@ struct LiveRecord: Codable, Equatable {
         d.set(data, forKey: key)
     }
 }
+
+/// Tells when Linux shows something to work with: a desktop fills the screen, a text login stands still.
+/// The boot between them is black, or text that moves.
+struct DrawWatch: Equatable {
+    static let side = 48
+    /// A pixel brighter than this is lit. A dark desktop still passes.
+    static let dark = 24
+    static let desktopShare = 0.2
+    static let textShare = 0.002
+    /// Boot text pauses for less than this; a login stays.
+    static let stillFor: TimeInterval = 3
+    /// The picture shows after this, whatever it is.
+    static let longest: TimeInterval = 25
+
+    private var began: TimeInterval?
+    private var last: [UInt8] = []
+    private var stillSince: TimeInterval?
+
+    static func lit(_ bgra: [UInt8]) -> Double {
+        guard bgra.count >= 4 else { return 0 }
+        var n = 0
+        for i in stride(from: 0, to: bgra.count - 3, by: 4) where Int(max(bgra[i], bgra[i + 1], bgra[i + 2])) > dark { n += 1 }
+        return Double(n) / Double(bgra.count / 4)
+    }
+
+    /// `bgra` empty: there is no picture yet.
+    mutating func look(at now: TimeInterval, bgra: [UInt8]) -> Bool {
+        let start = began ?? now
+        began = start
+        if now - start >= Self.longest { return true }
+        let share = Self.lit(bgra)
+        if share >= Self.desktopShare { return true }
+        guard share >= Self.textShare, bgra == last else {
+            last = bgra
+            stillSince = now
+            return false
+        }
+        return now - (stillSince ?? now) >= Self.stillFor
+    }
+}

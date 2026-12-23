@@ -55,7 +55,8 @@ final class SessionOwner: ObservableObject {
     /// Linux has drawn since this start: the start screen can go.
     @Published private(set) var guestDrew = false
     private var lastSample: VitalsSample?
-    private var userCodeAt: (time: TimeInterval, frames: UInt64)?
+    private var drawWatch = DrawWatch()
+    private var lastLook: TimeInterval = 0
     @Published private(set) var started = Date()
     @Published private(set) var thermalState = ProcessInfo.processInfo.thermalState
     @Published private(set) var helperRunning = false
@@ -154,12 +155,15 @@ final class SessionOwner: ObservableObject {
         TuxLog.log("session", "the last launch ended with a machine running: \(r.lastRun.cause.rawValue), used \(r.usedMB) MB, free \(r.freeMB) MB")
     }
 
-    /// The first picture after user code runs. A console guest draws none: three seconds stand in.
+    /// Looks at the picture five times a second until Linux shows something to work with.
     private func noteDrawing() {
         guard userCode, !guestDrew else { return }
-        let now = ProcessInfo.processInfo.systemUptime, frames = tux_vm_gpu_frames()
-        guard let since = userCodeAt else { userCodeAt = (now, frames); return }
-        if frames != since.frames || now - since.time > 3 || consoleShown { guestDrew = true }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastLook >= 0.2 else { return }
+        lastLook = now
+        var pixels = [UInt8](repeating: 0, count: DrawWatch.side * DrawWatch.side * 4)
+        let got = tux_vm_snapshot(&pixels, Int32(DrawWatch.side), Int32(DrawWatch.side)) == 0
+        if consoleShown || drawWatch.look(at: now, bgra: got ? pixels : []) { guestDrew = true }
     }
 
     private init() {
@@ -404,7 +408,7 @@ final class SessionOwner: ObservableObject {
         guard let m = machine else { return }
         error = nil // before the first frame: a stale stopped card must not show
         readout = EngineReadout()
-        (vitals, lastSample, userCodeAt, guestDrew) = (nil, nil, nil, false)
+        (vitals, lastSample, drawWatch, guestDrew) = (nil, nil, DrawWatch(), false)
         runTask?.cancel()
         keyboardTask?.cancel()
         runTask = Task { @MainActor [weak self] in await self?.run(m) }
@@ -858,7 +862,7 @@ final class SessionOwner: ObservableObject {
         pendingWizard = nil
         choiceKey = nil
         machine = nil
-        (vitals, lastSample, userCodeAt, guestDrew) = (nil, nil, nil, false)
+        (vitals, lastSample, drawWatch, guestDrew) = (nil, nil, DrawWatch(), false)
         LiveRecord.write(nil)
         TuxLog.log("session", "session ended")
     }
@@ -874,6 +878,13 @@ final class SessionOwner: ObservableObject {
         MachinePreview.saveNow(for: m)
         tux_vm_power_button()
         core.send(.askShutdown(now: ProcessInfo.processInfo.systemUptime))
+        shutdownOverdue = false
+        objectWillChange.send()
+    }
+
+    /// The person gives Linux another wait before Force Stop is offered again.
+    func keepWaiting() {
+        core.send(.keepWaiting(now: ProcessInfo.processInfo.systemUptime))
         shutdownOverdue = false
         objectWillChange.send()
     }

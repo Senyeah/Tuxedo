@@ -54,6 +54,22 @@ struct MachineLiveTests {
         check("a cause from a newer Tuxedo", odd?.cause == .engine)
         check("leaving keeps running for an unknown value", (try? JSONDecoder().decode([OnClose].self, from: Data(#"["hibernate"]"#.utf8))) == [.keepRunning])
 
+        func picture(_ share: Double, seed: UInt8 = 200) -> [UInt8] {
+            let n = DrawWatch.side * DrawWatch.side, lit = Int(Double(n) * share)
+            return (0..<n).flatMap { $0 < lit ? [seed, seed, seed, 255] as [UInt8] : [0, 0, 0, 255] }
+        }
+        var w = DrawWatch()
+        check("no picture", !w.look(at: 0, bgra: []))
+        check("black frames are no picture", !w.look(at: 1, bgra: picture(0)) && !w.look(at: 9, bgra: picture(0)))
+        check("boot text moves", (10..<20).allSatisfy { !w.look(at: TimeInterval($0), bgra: picture(0.05, seed: UInt8(100 + $0))) })
+        check("a desktop shows at once", w.look(at: 20, bgra: picture(0.6)))
+        var dim = DrawWatch()
+        check("a dark desktop shows", dim.look(at: 0, bgra: picture(0.5, seed: 35)))
+        var login = DrawWatch()
+        check("a login that stands still shows after three seconds", !login.look(at: 0, bgra: picture(0.02)) && !login.look(at: 2, bgra: picture(0.02)) && login.look(at: 3.1, bgra: picture(0.02)))
+        var stuck = DrawWatch()
+        check("a black screen shows in the end", !stuck.look(at: 0, bgra: []) && stuck.look(at: 25, bgra: []))
+
         if failures > 0 { exit(1) }
         print("machine live: ok")
     }

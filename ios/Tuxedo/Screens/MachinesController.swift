@@ -460,7 +460,7 @@ final class MachinesController: ObservableObject {
     }
 
     /// Another full wait before Force Stop is offered again.
-    func keepWaiting() { keptWaitingAt = Date() }
+    func keepWaiting() { keptWaitingAt = Date(); owner.keepWaiting() }
 
     /// The Start control becomes Cancel: ignore taps for a moment so a double tap does not cancel.
     private func hold() { heldUntil = Date().addingTimeInterval(0.5) }

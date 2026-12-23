@@ -81,8 +81,6 @@ enum MachineText {
     static let freeUp = "Free Up Space"
 
     // Empty
-    static let emptyTitle = "No Machines"
-    static var emptyBody: String { "Create a machine to run Linux on this \(device)." }
 
     // Alerts
     static func otherRunningTitle(_ running: String) -> String { "“\(running)” is running" }
