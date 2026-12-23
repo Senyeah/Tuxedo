@@ -518,9 +518,9 @@ IOS_SDK = $(shell xcrun --sdk iphoneos --show-sdk-path)
 IOS_CC = xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isysroot $(IOS_SDK)
 # ios/deps/include/slirp first when it holds libslirp's headers (they are all the engine takes from there).
 IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/deps,$(HOME)/Documents/Coding/Husk/build/ios-arm64/sysroot)
-IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp $(if $(GFX),-DHV_GFX=1)
+IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp $(if $(GFX),-DHV_GFX=1) $(if $(VENUS),-DHV_VENUS=1)
 IB = build/ios
-IOS_GFX_DIR ?= $(GFX_ROOT)/ios
+IOS_GFX_DIR ?= $(if $(VENUS),$(VENUS_ROOT),$(GFX_ROOT))/ios
 IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/hoststat.c host/insights.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c host/sound.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
           $(wildcard devices/*.c)
 # hvcodec, for a machine's Video encode setting. The app links VideoToolbox for it (ios/project.yml).
@@ -529,7 +529,7 @@ IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/
 
 $(IB)/.gfx-stamp: FORCE
 	@mkdir -p $(IB)
-	@echo 'GFX=$(GFX)' | cmp -s - $@ || echo 'GFX=$(GFX)' > $@
+	@echo 'GFX=$(GFX)$(if $(VENUS), VENUS=$(VENUS))' | cmp -s - $@ || echo 'GFX=$(GFX)$(if $(VENUS), VENUS=$(VENUS))' > $@
 $(IB)/core/mmu.o: core/mmu.c core/*.h host/*.h devices/*.h $(IB)/.gfx-stamp
 	@mkdir -p $(dir $@)
 	$(IOS_CC) $(IOS_CFLAGS) -mgeneral-regs-only -c $< -o $@

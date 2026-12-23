@@ -200,7 +200,7 @@ index 1c460fd..34e867b 100644
        args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
        return;
 diff --git a/src/venus/vkr_library.c b/src/venus/vkr_library.c
-index dc1f42c..e97f733 100644
+index dc1f42c..c927f30 100644
 --- a/src/venus/vkr_library.c
 +++ b/src/venus/vkr_library.c
 @@ -6,6 +6,7 @@
@@ -223,6 +223,25 @@ index dc1f42c..e97f733 100644
     if (lib->handle == NULL)
        lib->handle = dlopen("libvulkan.1.dylib", RTLD_NOW | RTLD_LOCAL);
     if (lib->handle == NULL)
+@@ -68,11 +72,13 @@ vkr_library_load(struct vulkan_library *lib)
+       (PFN_vkGetInstanceProcAddr)dlsym(lib->handle, "vkGetInstanceProcAddr");
+ #pragma GCC diagnostic pop
+ 
+-   char *error = dlerror();
+-   if (error != NULL) {
+-      vkr_log("dlerror: %s", error);
+-      goto fail;
+-   }
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wpedantic"
++   if (!lib->GetInstanceProcAddr) /* a driver used without the loader */
++      lib->GetInstanceProcAddr =
++         (PFN_vkGetInstanceProcAddr)dlsym(lib->handle, "vk_icdGetInstanceProcAddr");
++#pragma GCC diagnostic pop
++
+ 
+    if (lib->GetInstanceProcAddr == NULL) {
+       vkr_log("failed to load vkGetInstanceProcAddr: %s", dlerror());
 diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
 index 0b3a7e6..2c0afec 100644
 --- a/src/venus/vkr_renderer.c
