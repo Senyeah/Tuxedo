@@ -421,10 +421,12 @@ static int maps_writable(const HvTlbEntry *e, const uint8_t *host_page) {
     return e->write_tag != HV_TLB_INVALID && (const uint8_t *)(uintptr_t)(e->write_tag + HV_TLB_ADJ + e->addend) == host_page;
 }
 
-/* RAM page pg just became code: drop write permission from cpu's entries for it. */
-void hv_tlb_protect_code_page(HvCpu *cpu, HvRam *ram, uint64_t pg) {
+/* RAM page pg just became code: drop write permission from cpu's entries for it. Returns its write hints: if there are any,
+   cpu may have checked such an entry and not made its store yet. They stay until hv_tlb_protect_done, so that a second CPU
+   that comes here meanwhile knows it too. */
+uint64_t hv_tlb_protect_code_page(HvCpu *cpu, HvRam *ram, uint64_t pg) {
     uint64_t *hint = &ram->whint[(size_t)cpu->index * ram->npages + pg];
-    uint64_t h = __atomic_exchange_n(hint, 0, __ATOMIC_SEQ_CST);
+    uint64_t h = __atomic_and_fetch(hint, ~HV_WHINT_NEW, __ATOMIC_SEQ_CST);
     const uint8_t *host_page = ram->host + (pg << HV_TLB_PAGE_BITS);
     for (int t = 0; t < 3; t++)
         if (cpu->spwin[t].write_tag != HV_TLB_INVALID && (const uint8_t *)(uintptr_t)(cpu->spwin[t].write_tag + cpu->spwin[t].addend) == host_page)
@@ -432,7 +434,7 @@ void hv_tlb_protect_code_page(HvCpu *cpu, HvRam *ram, uint64_t pg) {
     if (cpu->m) if (cpu->m->stats_interval) cpu->m->stats.protect_kind[h & HV_WHINT_MANY ? 2 : h ? 1 : 0]++;
     if (h & HV_WHINT_MANY) {
         hv_tlb_protect_code(cpu, host_page);
-        return;
+        return h;
     }
     for (int k = 0; k < 3; k++) {
         uint64_t c = h >> (16 * k) & 0xffff;
@@ -440,6 +442,12 @@ void hv_tlb_protect_code_page(HvCpu *cpu, HvRam *ram, uint64_t pg) {
         HvTlbEntry *e = &cpu->tlb[0] + (c - 1);
         if (maps_writable(e, host_page)) e->write_tag = HV_TLB_INVALID;
     }
+    return h;
+}
+
+/* cpu has left the block it was in then: forget the hints h, unless it has filled an entry again (HV_WHINT_NEW). */
+void hv_tlb_protect_done(HvCpu *cpu, HvRam *ram, uint64_t pg, uint64_t h) {
+    __atomic_compare_exchange_n(&ram->whint[(size_t)cpu->index * ram->npages + pg], &h, 0, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
 }
 
 void hv_tlb_protect_code(HvCpu *cpu, const uint8_t *host_page) {
@@ -633,8 +641,8 @@ static void write_hint(HvCpu *cpu, HvRam *ram, uint64_t pg, uint32_t code) {
             else if (place < 0 && (!c || !maps_writable(&cpu->tlb[0] + (c - 1), host_page))) place = k;
         }
         if (!have) now = place >= 0 ? (old & ~(0xffffull << (16 * place))) | mine << (16 * place) : HV_WHINT_MANY;
-        if (now != old) __atomic_store_n(hint, now, __ATOMIC_RELAXED);
     }
+    __atomic_store_n(hint, now | HV_WHINT_NEW, __ATOMIC_RELEASE); /* also when it is there already: see hv_tlb_protect_done */
 }
 
 static void write_guard(HvCpu *cpu, HvRam *ram, uint64_t pg, uint32_t code, HvTlbEntry *e) {

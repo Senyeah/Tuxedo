@@ -348,6 +348,7 @@ void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq) {
     }
     if (s) {
         __atomic_store_n(&s->tlb_live, 1, __ATOMIC_SEQ_CST);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST); /* as unpark */
         hv_cpu_process_requests(self); /* anything that came in while we were not live */
         __atomic_store_n(&s->phase, HV_PHASE_HELPER, __ATOMIC_RELAXED); /* TLBIs are waited for from a helper */
     }

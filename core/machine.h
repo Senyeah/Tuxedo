@@ -146,6 +146,7 @@ typedef struct HvCpuStats {
 
 #define HV_MAX_CPUS 8
 #define HV_WHINT_MANY (1ull << 63) /* whint: more than three; else up to three TLB codes + 1, 16 bits each */
+#define HV_WHINT_NEW (1ull << 62)  /* an entry was filled since a CPU last took the page's write permission away */
 
 /* What each CPU has to itself and keeps across hv_cpu_reset (tests copy HvCpu
    structs around, so it lives here, by CPU index): its indirect-branch cache and

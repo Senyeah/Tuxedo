@@ -83,7 +83,8 @@ int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int a
 void hv_ijc_drop_range(HvCpu *cpu, uint64_t va, uint64_t len, int asid);
 void hv_ucode_add(HvCpu *cpu, uint64_t va); /* a user target was cached in this page (current address space) */
 void hv_tlb_protect_code(HvCpu *cpu, const uint8_t *host_page);
-void hv_tlb_protect_code_page(HvCpu *cpu, struct HvRam *ram, uint64_t pg); /* the same, through the page's write hints */
+uint64_t hv_tlb_protect_code_page(HvCpu *cpu, struct HvRam *ram, uint64_t pg); /* the same, through the page's write hints */
+void hv_tlb_protect_done(HvCpu *cpu, struct HvRam *ram, uint64_t pg, uint64_t h);
 
 /* Translates for a C access of `len` bytes that stays inside one 16 KB page,
    filling the TLB when the page is ordinary RAM. Returns 0 and sets *pa, or the
