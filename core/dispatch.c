@@ -138,12 +138,20 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
        before its code is read (so a write after that, or the IC IVAU after it,
        invalidates what we make), and without the lock (it may scan every CPU's
        TLB; two CPUs doing it at once is harmless). */
-    if (!__atomic_load_n(&ram->code_pages[pg], __ATOMIC_RELAXED)) {
-        __atomic_store_n(&ram->code_pages[pg], 1, __ATOMIC_SEQ_CST); /* before the TLBs: see the end of tlb_fill */
+    /* 1: a CPU is on its way through the TLBs, 2: it has been. Looked at after the generation: a change of the code clears
+       the mark first, so a block of the present generation is never on a page whose writes go unnoticed. */
+    for (uint8_t mark; (mark = __atomic_load_n(&ram->code_pages[pg], __ATOMIC_SEQ_CST)) != 2; gen = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_SEQ_CST)) {
+        uint8_t zero = 0, one = 1;
+        if (!mark && !__atomic_compare_exchange_n(&ram->code_pages[pg], &zero, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue; /* before the TLBs: see the end of tlb_fill */
+        uint32_t g = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_SEQ_CST);
         m->stats.code_protects++;
-        for (int i = 0; i < m->ncpus; i++) /* in every CPU's TLB, or a write from another CPU goes unnoticed */
-            if (m->cpus[i]) hv_tlb_protect_code_page(m->cpus[i], ram, pg);
-        gen = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_ACQUIRE);
+        for (int i = 0; i < m->ncpus; i++) { /* in every CPU's TLB, or a write from another CPU goes unnoticed */
+            if (!m->cpus[i]) continue;
+            hv_tlb_protect_code_page(m->cpus[i], ram, pg);
+            if (mark) hv_tlb_protect_code(m->cpus[i], ram->host + (pg << HV_TLB_PAGE_BITS)); /* the other CPU took the hints */
+        }
+        if (__atomic_load_n(&ram->page_gen[pg], __ATOMIC_SEQ_CST) == g)
+            __atomic_compare_exchange_n(&ram->code_pages[pg], &one, 2, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
     }
     /* Translate without the lock, into this thread's buffer... */
     HvBlock nb = {.va = va, .pa = pa, .flags = flags, .gen = gen, .ram = ram, .pg = pg, .maker = cpu->index + 1, .jit_gen = __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST)};

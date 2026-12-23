@@ -564,7 +564,7 @@ void hv_invalidate_code(HvMachine *m, uint64_t pa) {
     /* Blocks remember the generation they were made under; a stale one is
        retranslated the next time it is looked up. The block running now may
        finish with the old code, as it would with a real instruction pipeline. */
-    r->code_pages[pg] = 0;
+    __atomic_store_n(&r->code_pages[pg], 0, __ATOMIC_SEQ_CST); /* before the generation: see lookup() */
     __atomic_add_fetch(&r->page_gen[pg], 1, __ATOMIC_SEQ_CST);
     m->stats.flush_smc++;
     /* Exits from other pages chained into the stale blocks go back to their stub
@@ -680,6 +680,9 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
                     (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
         }
         memcpy(r->host + off, buf, len);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        for (uint64_t pg = first; pg <= last; pg++) /* translated again from the old bytes meanwhile */
+            if (__atomic_load_n(&r->code_pages[pg], __ATOMIC_RELAXED)) hv_invalidate_code(m, r->pa + (pg << HV_TLB_PAGE_BITS));
         return 0;
     }
     HvMmio *d = hv_mmio_lookup(m, pa);
