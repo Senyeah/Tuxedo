@@ -12,6 +12,7 @@
    Files folders' table (fs_server.h), and POST /.tux/folders/done answers the app's export or discard.
    The sound helper (sound.h): GET /.tux/sound[?since=S] is the sound cards and the wished default sink, and POST
    /.tux/sound takes what the helper sees.
+   tux-power (power.h): GET /.tux/power[?since=S] says whether the device asks Linux to turn off; POST takes its stage.
    The Tuxedo Additions agent (additions.h): GET /.tux/additions[?since=S] is a long poll for the media, the job, the
    taken id and a cancel, and POST /.tux/additions takes one event (a JSON object with a string "t", 64 KB at most).
 
@@ -19,6 +20,7 @@
 #include "share.h"
 #include "additions.h"
 #include "fs_server.h"
+#include "power.h"
 #include "safe_path.h"
 #include "secrets.h"
 #include "sound.h"
@@ -833,6 +835,32 @@ static int sound_post(Conn *c, Request *r) {
     return rc == 0 ? respond_empty(c, r, 204, "No Content") : respond_empty(c, r, 400, "Bad Request");
 }
 
+/* The request to turn off (power.h). ?since=N waits up to 120 s for news after N. */
+static int power_get(Conn *c, Request *r) {
+    if (body_discard(c, r) != 0) return -1;
+    const char *q = strstr(r->query, "since=");
+    unsigned long seq = 0;
+    int off = hv_power_wait(q ? strtoul(q + 6, NULL, 10) : 0, 120 * 1000, &seq);
+    char body[16], headers[96];
+    int n = snprintf(body, sizeof body, "off %d\n", off);
+    snprintf(headers, sizeof headers, "Content-Type: text/plain\r\nCache-Control: no-store\r\nX-Tux-Seq: %lu\r\n", seq);
+    return respond(c, r, 200, "OK", headers, body, (size_t)n);
+}
+
+static int power_post(Conn *c, Request *r) {
+    size_t len = 0;
+    if (r->length > 64) {
+        if (body_discard(c, r) != 0) return -1;
+        return respond_empty(c, r, 413, "Payload Too Large");
+    }
+    char *text = body_small(c, r, &len);
+    if (!text) return -1;
+    int rc = hv_power_guest_post(text, len);
+    if (rc == 0) fprintf(stderr, "tuxvm: power: the guest's helper: %.*s\n", (int)len, text);
+    free(text);
+    return rc == 0 ? respond_empty(c, r, 204, "No Content") : respond_empty(c, r, 400, "Bad Request");
+}
+
 /* A Linux guest's wallet (secrets.c). */
 static int secrets_route(Conn *c, Request *r, const char *path) {
     char *body = NULL;
@@ -881,6 +909,8 @@ static int serve_tux(Conn *c, Request *r) {
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\nCache-Control: no-store\r\n", line, (size_t)n);
     }
     if (!strcmp(what, "status") && !strcmp(r->method, "GET")) return status_get(c, r);
+    if (!strcmp(what, "power") && !strcmp(r->method, "GET")) return power_get(c, r);
+    if (!strcmp(what, "power") && !strcmp(r->method, "POST")) return power_post(c, r);
     if (!strcmp(what, "sound") && !strcmp(r->method, "GET")) return sound_get(c, r);
     if (!strcmp(what, "sound") && !strcmp(r->method, "POST")) return sound_post(c, r);
     if (!strcmp(what, "folders") && !strcmp(r->method, "GET")) return folders_get(c, r);

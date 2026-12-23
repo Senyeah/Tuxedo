@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "additions.h"
+#include "power.h"
 #include "hoststat.h"
 #include "insights.h"
 #include "audio_mac.h"
@@ -430,6 +431,7 @@ static int create_virt(const HvVmConfig *c, uint64_t ram_size, char *err, size_t
     static const uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56}; /* QEMU's default */
     set_folders(c);
     hv_additions_reset(); /* a new machine has no media, job or events */
+    hv_power_reset();
     if (hv_virt_create(&virt, &m, cpus, ncpus, ram_size, c->disk ? &disk : NULL, mac, c->nfolders > 0 || c->fs_always) != 0)
         return fail(err, errlen, "Cannot build the machine (not enough memory for the guest's RAM?).");
     /* Before the tree: it holds the backlight's level at boot. */
@@ -970,6 +972,8 @@ void hv_vm_mouse_button(int button, int down) {
     dispatch_async_f(pointer_queue(), (void *)(intptr_t)(button << 1 | !!down), button_now);
 }
 
+static _Atomic uintptr_t power_gen; /* a tick left from an older machine ends */
+
 static void power_now(void *ctx) {
     (void)ctx;
     if (atomic_load(&input_stopping) || !devs.gpio) return;
@@ -986,6 +990,41 @@ static void power_now(void *ctx) {
 int hv_vm_power_button(void) {
     if (!machine_created || atomic_load(&input_stopping)) return 0;
     dispatch_async_f(pointer_queue(), NULL, power_now);
+    return 1;
+}
+
+static void hid_key(uint8_t usage, int down) {
+    hv_vm_key_hid(usage, down);
+    usleep(30000);
+}
+
+/* SysRq-R first: it takes the keyboard back from a desktop, also from one that hangs. More than seven presses in 2 s
+   are systemd's forced restart (CtrlAltDelBurstAction), which still unmounts the file systems. */
+static void press_ctrl_alt_del(int times) {
+    enum { R = 0x15, SYSRQ = 0x46, DEL = 0x4c, CTRL = 0xe0, ALT = 0xe2 };
+    static const uint8_t unraw[] = {ALT, SYSRQ, R};
+    for (int i = 0; i < 3; i++) hid_key(unraw[i], 1);
+    for (int i = 3; i-- > 0;) hid_key(unraw[i], 0);
+    hid_key(CTRL, 1), hid_key(ALT, 1);
+    while (times--) hid_key(DEL, 1), hid_key(DEL, 0);
+    hid_key(ALT, 0), hid_key(CTRL, 0);
+}
+
+#define POWER_TICK_MS 500
+static void power_tick(void *gen) {
+    if (atomic_load(&input_stopping) || (uintptr_t)gen != atomic_load(&power_gen)) return;
+    HvPowerAct act = hv_vm_paused() ? HV_POWER_NONE : hv_power_tick(POWER_TICK_MS);
+    if (act != HV_POWER_NONE) fprintf(stderr, "tuxvm: power: %s\n", act == HV_POWER_KEY ? "power key" : act == HV_POWER_CHORD ? "Ctrl-Alt-Del" : "Ctrl-Alt-Del, forced");
+    if (act == HV_POWER_KEY) power_now(NULL);
+    if (act == HV_POWER_CHORD) press_ctrl_alt_del(1);
+    if (act == HV_POWER_BURST) press_ctrl_alt_del(10);
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, POWER_TICK_MS * (int64_t)NSEC_PER_MSEC), pointer_queue(), gen, power_tick);
+}
+
+int hv_vm_shutdown(void) {
+    if (!machine_created || atomic_load(&input_stopping)) return 0;
+    if (hv_power_request())
+        dispatch_async_f(pointer_queue(), (void *)(uintptr_t)(atomic_fetch_add(&power_gen, 1) + 1), power_tick);
     return 1;
 }
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* /.tux/keyboard through the share server on a Unix socket, as tux-keyboard in a Linux desktop uses it:
    PUT is the guest's request for the device's keyboard, GET the device keyboard's height. */
+#include "power.h"
 #include "share.h"
 
 #include <pthread.h>
@@ -126,6 +127,31 @@ static void test_height(void) {
     check("height: a request does not change it", resp_seq(), seq + 2);
 }
 
+static void *later_shutdown(void *arg) {
+    (void)arg;
+    usleep(300 * 1000);
+    hv_power_request();
+    return NULL;
+}
+
+/* /.tux/power, as tux-power uses it. */
+static void test_power(void) {
+    hv_power_reset();
+    check("power: GET status", request("GET", "/.tux/power?since=0", ""), 200);
+    check("power: not asked", !strcmp(body(), "off 0\n"), 1);
+    char poll[64];
+    snprintf(poll, sizeof poll, "/.tux/power?since=%ld", resp_seq());
+    pthread_t t;
+    pthread_create(&t, NULL, later_shutdown, NULL);
+    check("power: the poll waits for the request", request("GET", poll, ""), 200);
+    pthread_join(t, NULL);
+    check("power: asked", !strcmp(body(), "off 1\n"), 1);
+    check("power: a stage", request("POST", "/.tux/power", "stopping"), 204);
+    check("power: the stage is kept", hv_power_stage(), HV_POWER_STOPPING);
+    check("power: an unknown word", request("POST", "/.tux/power", "restart"), 400);
+    hv_power_reset();
+}
+
 int main(void) {
     char dir[] = "/tmp/tux-kbd-XXXXXX";
     if (!mkdtemp(dir)) return 1;
@@ -156,6 +182,7 @@ int main(void) {
     check("a bad body changes nothing: request", (long)(seq - first), 4);
 
     test_height();
+    test_power();
     check("the clipboard still answers", request("PUT", "/.tux/clipboard", "text"), 204);
     char *clip = hv_share_take_clipboard();
     check("the clipboard is not the keyboard", clip && !strcmp(clip, "text"), 1);

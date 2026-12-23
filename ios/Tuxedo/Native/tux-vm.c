@@ -23,6 +23,7 @@
 #include "insights.h"
 #include "audio_mac.h"
 #include "hoststat.h"
+#include "power.h"
 #include "sound.h"
 
 #include <arpa/inet.h>
@@ -48,7 +49,7 @@ static void on_exit(int reason) {
     exit_outcome = TUX_VM_OUTCOME_ERROR;
     if (reason == HV_EXIT_HALT) switch (halt) {
     case HV_HALT_SHUTDOWN: exit_outcome = TUX_VM_OUTCOME_SHUTDOWN; break;
-    case HV_HALT_RESET: exit_outcome = TUX_VM_OUTCOME_RESTART; break;
+    case HV_HALT_RESET: exit_outcome = hv_power_requested() ? TUX_VM_OUTCOME_SHUTDOWN : TUX_VM_OUTCOME_RESTART; break;
     case HV_HALT_HOST: exit_outcome = TUX_VM_OUTCOME_HOST_STOP; break;
     }
     stopped_blocks = hv_vm_machine()->stats.blocks;
@@ -338,6 +339,12 @@ void tux_vm_power_button(void) {
     if (!power_pin(1, gen)) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
                    ^{ power_pin(0, gen); });
+}
+
+void tux_vm_shutdown(void) {
+    if (!lock_running()) return;
+    hv_vm_shutdown();
+    pthread_rwlock_unlock(&api_lock);
 }
 
 void tux_vm_set_background(int on) {

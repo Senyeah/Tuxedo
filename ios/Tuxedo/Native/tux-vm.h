@@ -23,6 +23,9 @@ size_t tux_vm_console_read(uint8_t *buf, size_t cap);
 void tux_vm_console_write(const uint8_t *buf, size_t n);
 /* Presses the guest's power key (GPIO pin 3) for 100 ms: Debian shuts down cleanly. */
 void tux_vm_power_button(void);
+/* Asks Linux to turn off and keeps at it until it does (host/power.h). The outcome is then a shutdown, also when an
+   older guest could only be made to restart. */
+void tux_vm_shutdown(void);
 /* The app went to the background (1) or came back (0). The machine pauses, at once or when its sound stops, and
    the guest's clock skips the time the app was away (hv_vm_set_background). Going away also ends the guest's video
    codec sessions. Main thread; at most 2 s. */

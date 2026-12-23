@@ -152,6 +152,9 @@ void hv_vm_mouse_wheel_hires(int dy);
 void hv_vm_mouse_hwheel_hires(int dx);
 /* The virt board's power key: GPIO pin 3 high for 100 ms. Any thread; no effect before a machine exists. */
 int hv_vm_power_button(void); /* 1 if the key will be pressed */
+/* The app's Shut Down: asks Linux to turn off and keeps at it until it does (power.h). Repeated calls change nothing.
+   A guest restart after it counts as off (hv_power_requested). 1 if the request stands. */
+int hv_vm_shutdown(void);
 /* The Magic Trackpad 2 on the USB bus: a finger on it. phase: 0 down, 1 move, 2 up; id a
    stable 1..15 per touch; x, y in sensor units (HV_TP_SENSOR_* in devices/xhci.h).
    ts_ms is the touch sample's own clock in ms (see hv_xhci_touch). */

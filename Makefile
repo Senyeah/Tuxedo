@@ -29,7 +29,7 @@ DEV = $(B)/vgpu_metal.o $(B)/gicv3.o $(B)/timer.o $(B)/pl011.o $(B)/pl031.o $(B)
       $(B)/virtio.o $(B)/virtio_blk.o $(B)/virtio_net.o $(B)/virtio_rng.o $(B)/virtio_input.o $(B)/virtio_gpu.o $(B)/virtio_snd.o $(B)/virtio_balloon.o $(B)/virtio_hvcodec.o $(B)/xhci.o $(B)/pl061.o $(B)/fdt.o $(B)/guest_ram.o $(B)/virt.o $(B)/virt_fdt.o $(B)/ocores_i2c.o $(B)/devstatus.o \
       $(B)/virtio_fs.o $(B)/fs_server.o $(B)/safe_path.o $(GFX_OBJ)
 ENGINE = $(CORE) $(HOST)
-VM = $(B)/vm.o $(B)/linux_boot.o $(B)/status.o $(B)/sound.o $(B)/additions.o $(B)/hoststat.o $(B)/insights.o
+VM = $(B)/vm.o $(B)/linux_boot.o $(B)/status.o $(B)/sound.o $(B)/power.o $(B)/additions.o $(B)/hoststat.o $(B)/insights.o
 # hvcodec, the guest's video codecs (host/vcodec.m, tuxvm --vcodec), on VideoToolbox.
 VT_FRAMEWORKS = -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation -framework IOSurface
 VT_OBJ = $(B)/vt_decode.o $(B)/vt_caps.o
@@ -38,7 +38,7 @@ METAL_LIBS = -framework Foundation -framework QuartzCore -framework Metal -frame
 
 TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem $(B)/test_share_keyboard \
         $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_virtio_hvcodec $(B)/test_shutdown $(B)/test_pause $(B)/test_big_lock $(B)/test_machine_rebuild $(B)/test_fdt $(B)/test_console $(B)/test_virt $(B)/test_xhci_remote $(B)/test_cli \
-        $(B)/test_status $(B)/test_thermal $(B)/test_secrets $(B)/test_share_paths $(B)/test_fs_server $(B)/test_additions $(B)/test_additions_share $(B)/test_additions_vm $(B)/test_virtio_fs $(B)/test_vgpu_metal $(B)/test_vcodec $(B)/test_screen_encoder $(B)/test_audio_sink $(B)/test_audio_route $(B)/test_sound $(B)/test_net_forward $(if $(GFX),$(B)/test_vgpu_virgl)
+        $(B)/test_status $(B)/test_thermal $(B)/test_secrets $(B)/test_share_paths $(B)/test_fs_server $(B)/test_additions $(B)/test_additions_share $(B)/test_additions_vm $(B)/test_virtio_fs $(B)/test_vgpu_metal $(B)/test_vcodec $(B)/test_screen_encoder $(B)/test_audio_sink $(B)/test_audio_route $(B)/test_sound $(B)/test_power $(B)/test_net_forward $(if $(GFX),$(B)/test_vgpu_virgl)
 
 all: $(TESTS) $(B)/tuxvm $(B)/tuxvm-ref $(B)/hvsparse
 
@@ -115,7 +115,7 @@ $(B)/test_machine_rebuild: tests/test_machine_rebuild.c $(ENGINE)
 $(B)/test_fdt: tests/test_fdt.c $(B)/fdt.o
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(B)/test_status: tests/test_status.c $(B)/status.o $(B)/sound.o $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o
+$(B)/test_status: tests/test_status.c $(B)/status.o $(B)/sound.o $(B)/share.o $(B)/power.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o
 	$(CC) $(CFLAGS) $^ -o $@
 
 # The app's temperature probe: its choices on made-up reports, and one live run on this Mac.
@@ -129,6 +129,10 @@ $(B)/thermal-probe: tools/thermal-probe.c $(THERMAL_SRC) ios/Tuxedo/Native/tux-t
 thermal-probe: $(B)/thermal-probe
 	$(B)/thermal-probe
 .PHONY: thermal-probe
+
+# The app's Shut Down: who is asked, what is pressed and when.
+$(B)/test_power: tests/test_power.c $(B)/power.o
+	$(CC) $(CFLAGS) $^ -o $@
 
 # The forward table against fake interface lists and a fake libslirp.
 $(B)/test_net_forward: tests/test_net_forward.c $(B)/net_forward.o
@@ -153,11 +157,11 @@ $(B)/test_virt: tests/test_virt.c $(ENGINE) $(DEV) $(VM) $(B)/audio_mac.o $(NET_
 	$(CC) $(CFLAGS) $^ $(SLIRP_LIBS) $(METAL_LIBS) -framework AudioToolbox -o $@
 
 # PUT /.tux/keyboard: what tux-keyboard in a Linux desktop asks of the device.
-$(B)/test_share_keyboard: tests/test_share_keyboard.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
+$(B)/test_share_keyboard: tests/test_share_keyboard.c $(B)/share.o $(B)/power.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
 	$(CC) $(CFLAGS) $^ -o $@
 
 # The folder's paths: no link or ".." leaves it (host/safe_path.c), through the server and directly.
-$(B)/test_share_paths: tests/test_share_paths.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
+$(B)/test_share_paths: tests/test_share_paths.c $(B)/share.o $(B)/power.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
 	$(CC) $(CFLAGS) $^ -o $@
 
 # The Files folder server through FUSE requests: confinement, modes, case and Unicode, folders that move or go.
@@ -168,14 +172,14 @@ $(B)/test_fs_server: tests/test_fs_server.c $(B)/fs_server.o $(B)/safe_path.o
 $(B)/test_virtio_fs: tests/test_virtio_fs.c $(B)/virtio_fs.o $(B)/virtio.o $(B)/pcie.o $(B)/gicv3.o $(B)/timer.o $(B)/fs_server.o $(B)/safe_path.o $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
 
-$(B)/test_secrets: tests/test_secrets.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
+$(B)/test_secrets: tests/test_secrets.c $(B)/share.o $(B)/power.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
 	$(CC) $(CFLAGS) $^ -o $@
 
 # Tuxedo Additions, engine side: the JSON check, the event ring, the job wipe, the reserved folder entry and its Read-only
 # media through FUSE; the agent's link (GET and POST /.tux/additions); the virtio-fs device with no folders (fs_always).
 $(B)/test_additions: tests/test_additions.c $(B)/additions.o $(B)/fs_server.o $(B)/safe_path.o
 	$(CC) $(CFLAGS) $^ -o $@
-$(B)/test_additions_share: tests/test_additions_share.c $(B)/share.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
+$(B)/test_additions_share: tests/test_additions_share.c $(B)/share.o $(B)/power.o $(B)/additions.o $(B)/safe_path.o $(B)/fs_server.o $(B)/secrets.o $(B)/status.o $(B)/sound.o
 	$(CC) $(CFLAGS) $^ -o $@
 $(B)/test_additions_vm: tests/test_additions_vm.c $(ENGINE) $(DEV) $(VM) $(B)/audio_mac.o $(NET_OBJ) $(B)/dns_proxy.o
 	$(CC) $(CFLAGS) $^ $(SLIRP_LIBS) $(METAL_LIBS) -framework AudioToolbox -o $@
@@ -430,6 +434,13 @@ test-linux-sound-devices: $(B)/tuxvm
 	uv run tools/linux/sound-devices-check.py $(SOUND_DEVICES_ARGS)
 .PHONY: test-linux-sound-devices
 
+# The app's Shut Down on a real guest: SHUTDOWN_ARGS="--image FILE" names a disk with Plasma. The second target needs no guest.
+test-linux-shutdown: $(B)/tuxvm
+	uv run tools/linux/shutdown-check.py $(SHUTDOWN_ARGS)
+test-linux-power-helper:
+	uv run tools/linux/test_tux_power.py
+.PHONY: test-linux-shutdown test-linux-power-helper
+
 # The pure parts of tux-sound (the device's list, the bus actions, sink-to-card mapping, the PipeWire graph); no guest.
 test-linux-sound-helper:
 	uv run tools/linux/test_tux_sound.py
@@ -514,7 +525,7 @@ IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/dep
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp $(if $(GFX),-DHV_GFX=1)
 IB = build/ios
 IOS_GFX_DIR ?= $(GFX_ROOT)/ios
-IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/hoststat.c host/insights.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c host/sound.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
+IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/hoststat.c host/insights.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c host/sound.c host/power.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
           $(wildcard devices/*.c)
 # hvcodec, for a machine's Video encode setting. The app links VideoToolbox for it (ios/project.yml).
 IOS_VCODEC_OBJ = $(IB)/host/vcodec.o $(IB)/host/vt_decode.o $(IB)/host/vt_caps.o $(IB)/host/screen_encoder.o # the last: the screen link's HEVC encoder
