@@ -1,6 +1,6 @@
 # Vulkan prototype
 
-A Linux guest gets Vulkan through Venus, and desktop OpenGL through Zink on top of it. The results, the design and the plan are in [docs/gl4-vulkan-research.md](../../../docs/gl4-vulkan-research.md). The app does not use any of this, and a build without `VENUS=1` contains none of it.
+A Linux guest gets Vulkan through Venus, and desktop OpenGL through Zink on top of it. The results, the design and the plan are in [docs/gl4-vulkan-research.md](../../../docs/gl4-vulkan-research.md). The app does not use any of this, except in a build made for the [phone probe](#phone-probe), and an engine built without `VENUS=1` contains none of it.
 
 ## Run it on the Mac
 
@@ -35,6 +35,30 @@ make ios-lib GFX=1 VENUS=1 IB=build/ios-venus IOS_DEPS=/opt/homebrew
 
 The result links into one arm64 binary with MoltenVK and the render server inside. It has not run on a device.
 
+## Phone probe
+
+The probe answers what only a device can: whether each driver starts, which OpenGL level its GPU allows, and whether the calls that Venus's server makes pass the sandbox. It needs no guest. It loads a driver, prints the facts, draws the triangle of `guest/vktri.c` and checks every pixel, then draws it again into imported shared memory. After each driver it starts virglrenderer with Venus on threads, makes a context and a mappable buffer, and stops it.
+
+```sh
+tools/gfx/venus/build-vkprobe.sh ios          # after build-venus.sh ios; VkProbe, MoltenVK and KosmicKrisp frameworks in build/gfx-vk/ios
+TUX_VKPROBE=1 ios/scripts/package_ipa.sh      # ~/Desktop/Tuxedo-vkprobe.ipa
+```
+
+Start the app with `TUX_VKPROBE` set to `moltenvk`, `kosmickrisp` or `both` in its environment, and read the `vkprobe` lines in `Documents/tux.log`. Without the variable the app loads none of the three frameworks. Without `TUX_VKPROBE=1` at build time the app has neither the code nor the frameworks. Unlock the phone first, because iOS stops GPU work of an app that is not in front.
+
+Each driver is a framework of its own, opened with `dlopen`. Mesa and virglrenderer hold copies of the same functions, and the app already links another virglrenderer, so one static binary would clash.
+
+| Line | Meaning |
+|---|---|
+| `RESULT <driver>: PASS; ...` | The triangle is correct. The line ends with the OpenGL level and what a higher one lacks |
+| `RESULT <driver>: FAIL; ... stopped by: ...` | It started, then a call failed or pixels were wrong |
+| `RESULT <driver>: FAIL, it did not start: ...` | The library, the instance or the device failed |
+| `RESULT venus over <driver>: ...` | The render server inside the app |
+| `RESULT <driver>: HUNG, ...` | No line for 45 s. The line above it names the step |
+| no `RESULT`, then `*** FATAL SIGNAL` | The driver crashed the app in the step that the last `vkprobe` line names |
+
+`build-vkprobe.sh macos` makes the same probe as a Mac program, `build/gfx-vk/macos/vkprobe-mac DRIVER MOLTENVK.dylib KOSMICKRISP.dylib`. `build-venus.sh sim` and `build-vkprobe.sh sim` make it for the simulator with MoltenVK only. There Metal ends the first frame with an internal error, so the simulator tests the app's part and not the drawing. The time of the first pipeline is right only on the first run, because Metal keeps compiled shaders for the app.
+
 ## Files
 
 | File | Content |
@@ -44,6 +68,7 @@ The result links into one arm64 binary with MoltenVK and the render server insid
 | `spirv-cross-robust-array.patch` | Buffer bounds checks for an array of storage buffers, which Zink uses for every one |
 | `virglrenderer-venus.patch` | Import of a shared resource as device memory, which every compositor needs, and a driver chosen by path or used without the Vulkan loader |
 | `run-guest.py`, `guest/` | The check and its programs |
+| `build-vkprobe.sh`, `probe/` | The phone probe |
 
 ## KosmicKrisp
 

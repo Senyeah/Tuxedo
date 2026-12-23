@@ -5,6 +5,8 @@
 # TUX_ENTITLEMENTS environment variable (default Tuxedo/Tuxedo.entitlements), as Husk's
 # package_ipa.sh does: the sideloader (SideStore, AltStore, Impactor) re-signs it
 # with the user's own certificate and keeps the entitlements it can.
+# TUX_VKPROBE=1 makes ~/Desktop/Tuxedo-vkprobe.ipa instead: the same app with the Vulkan probe inside (tools/gfx/venus/README.md),
+# from the frameworks in TUX_VKPROBE_DIR (default: this checkout's build/gfx-vk).
 # --trollstore strips the entitlements TrollStore bans under PPL/TXM.
 set -e
 IOS="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,9 +19,17 @@ cd "$IOS"
 xcodegen generate >/dev/null
 . "$IOS/scripts/gfx_env.sh" # graphics acceleration when the libraries are built, else none
 DD="$IOS/build/DerivedData"
+PROBE=()
+PROBE_FILES=()
+if [ -n "$TUX_VKPROBE" ]; then
+    DD="$IOS/build/DerivedData-vkprobe" # apart: a normal package must not find the probe's frameworks
+    OUT="${OUT:r}-vkprobe.${OUT:e}"
+    PROBE=(TUX_VKPROBE=1 TUX_VKPROBE_DIR="${${TUX_VKPROBE_DIR:-$IOS/../build/gfx-vk}:A}")
+    PROBE_FILES=(Frameworks/{VkProbe.framework/VkProbe,MoltenVK.framework/MoltenVK,KosmicKrisp.framework/KosmicKrisp})
+fi
 mkdir -p "$IOS/build"
 xcodebuild -project Tuxedo.xcodeproj -scheme Tuxedo -configuration Release -skipPackagePluginValidation -destination 'generic/platform=iOS' \
-    -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" TUX_GFX_DIR="$GFX_ROOT" TUX_GFX="$TUX_GFX" build > "$DD.buildlog" 2>&1 || {
+    -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" TUX_GFX_DIR="$GFX_ROOT" TUX_GFX="$TUX_GFX" "${PROBE[@]}" build > "$DD.buildlog" 2>&1 || {
     # Never package what an older build left behind.
     grep -E "error:|BUILD" "$DD.buildlog" | sort -u
     echo "==> the build failed; nothing packaged" >&2
@@ -29,7 +39,7 @@ grep -E "BUILD" "$DD.buildlog" || true
 APP="$DD/Build/Products/Release-iphoneos/Tuxedo.app"
 rc=0
 for f in "$APP/Tuxedo" "$APP/tux-jit.js" "$APP/PlugIns/TuxJITHelper.appex/TuxJITHelper" \
-         "$APP/Frameworks/StikJIT.framework/StikJIT" "$APP/Frameworks/StikJIT.framework/Info.plist"; do
+         "$APP/Frameworks/StikJIT.framework/StikJIT" "$APP/Frameworks/StikJIT.framework/Info.plist" "$APP/"${^PROBE_FILES}; do
     if [ -f "$f" ]; then printf "  ok       %s\n" "${f#$APP/}"; else echo "  MISSING  ${f#$APP/}" >&2; rc=1; fi
 done
 [ $rc -eq 0 ] || { echo "==> bundle is not installable; refusing to package" >&2; exit 1; }

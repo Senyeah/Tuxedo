@@ -1,0 +1,58 @@
+; The triangle of ../guest/tri.vert
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %vid %pos %col
+OpDecorate %vid BuiltIn VertexIndex
+OpDecorate %pos BuiltIn Position
+OpDecorate %col Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%f32 = OpTypeFloat 32
+%i32 = OpTypeInt 32 1
+%u32 = OpTypeInt 32 0
+%v2 = OpTypeVector %f32 2
+%v3 = OpTypeVector %f32 3
+%v4 = OpTypeVector %f32 4
+%u3 = OpConstant %u32 3
+%a2 = OpTypeArray %v2 %u3
+%a3 = OpTypeArray %v3 %u3
+%pi = OpTypePointer Input %i32
+%po4 = OpTypePointer Output %v4
+%po3 = OpTypePointer Output %v3
+%pfa2 = OpTypePointer Function %a2
+%pfa3 = OpTypePointer Function %a3
+%pf2 = OpTypePointer Function %v2
+%pf3 = OpTypePointer Function %v3
+%vid = OpVariable %pi Input
+%pos = OpVariable %po4 Output
+%col = OpVariable %po3 Output
+%z = OpConstant %f32 0
+%o = OpConstant %f32 1
+%p = OpConstant %f32 0.8
+%n = OpConstant %f32 -0.8
+%p0 = OpConstantComposite %v2 %z %n
+%p1 = OpConstantComposite %v2 %p %p
+%p2 = OpConstantComposite %v2 %n %p
+%ps = OpConstantComposite %a2 %p0 %p1 %p2
+%c0 = OpConstantComposite %v3 %o %z %z
+%c1 = OpConstantComposite %v3 %z %o %z
+%c2 = OpConstantComposite %v3 %z %z %o
+%cs = OpConstantComposite %a3 %c0 %c1 %c2
+%main = OpFunction %void None %fn
+%l = OpLabel
+%vp = OpVariable %pfa2 Function
+%vc = OpVariable %pfa3 Function
+OpStore %vp %ps
+OpStore %vc %cs
+%i = OpLoad %i32 %vid
+%ap = OpAccessChain %pf2 %vp %i
+%xy = OpLoad %v2 %ap
+%x = OpCompositeExtract %f32 %xy 0
+%y = OpCompositeExtract %f32 %xy 1
+%xyzw = OpCompositeConstruct %v4 %x %y %z %o
+OpStore %pos %xyzw
+%ac = OpAccessChain %pf3 %vc %i
+%rgb = OpLoad %v3 %ac
+OpStore %col %rgb
+OpReturn
+OpFunctionEnd

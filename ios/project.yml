@@ -25,6 +25,13 @@ settings:
     TUX_GFX_DIR: $(SRCROOT)/../build/gfx
     TUX_GFX_LIBS_: ""
     TUX_GFX_LIBS_1: "$(TUX_GFX_DIR)/$(TUX_GFX_PLATFORM)/lib/libvirglrenderer.a $(TUX_GFX_DIR)/$(TUX_GFX_PLATFORM)/lib/libepoxy.a $(TUX_GFX_DIR)/$(TUX_GFX_PLATFORM)/lib/libEGL.a $(TUX_GFX_DIR)/$(TUX_GFX_PLATFORM)/lib/libGLESv2.a -framework VideoToolbox -framework CoreMedia -framework CoreVideo"
+    # The Vulkan probe (tools/gfx/venus/README.md), for one measurement on a phone: TUX_VKPROBE=1 compiles VKProbe.swift and
+    # embeds the frameworks of tools/gfx/venus/build-vkprobe.sh. The app loads them only when its environment asks. Give such
+    # a build its own derived data, so a normal build does not find the frameworks in its products.
+    TUX_VKPROBE: ""
+    TUX_VKPROBE_DIR: $(SRCROOT)/../build/gfx-vk
+    TUX_VKPROBE_FLAG_: ""
+    TUX_VKPROBE_FLAG_1: TUX_VKPROBE
     # The simulator's guest network: TUX_SIM_NET=1 links the simulator builds of libslirp and glib in
     # TUX_SIM_NET_ROOT (tools/build_sim_net.sh). sim_build.sh sets both when they exist; else net_stub.c.
     TUX_SIM_NET: ""
@@ -69,6 +76,7 @@ targets:
     settings:
       base:
         TUX_GFX_PLATFORM: ios
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(TUX_VKPROBE_FLAG_$(TUX_VKPROBE))"
         PRODUCT_BUNDLE_IDENTIFIER: $(TUX_BUNDLE_IDENTIFIER)
         PRODUCT_NAME: Tuxedo
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -162,6 +170,25 @@ targets:
           if [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ] && [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
             codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DST"
           fi
+        basedOnDependencyAnalysis: false
+      - name: Embed the Vulkan probe
+        script: |
+          set -e
+          [ "$TUX_VKPROBE" = 1 ] || exit 0
+          DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$DST"
+          for n in VkProbe MoltenVK KosmicKrisp; do
+            SRC="$TUX_VKPROBE_DIR/$TUX_GFX_PLATFORM/Frameworks/$n.framework"
+            if [ ! -d "$SRC" ]; then
+              [ "$n$TUX_GFX_PLATFORM" = KosmicKrispsim ] && continue # no Metal 4 there
+              echo "error: no $SRC (tools/gfx/venus/build-vkprobe.sh $TUX_GFX_PLATFORM)"
+              exit 1
+            fi
+            ditto "$SRC" "$DST/$n.framework"
+            if [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ] && [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
+              codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DST/$n.framework"
+            fi
+          done
         basedOnDependencyAnalysis: false
       - name: Copy Tuxedo Additions
         # The media the guest's agent installs from (tools/linux/package-additions.sh): Tuxedo.app/TuxAdditions. It is
@@ -274,6 +301,7 @@ targets:
         PRODUCT_NAME: Tuxedo
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TUX_GFX_PLATFORM: sim
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(TUX_VKPROBE_FLAG_$(TUX_VKPROBE))"
         SDKROOT: iphonesimulator
         SUPPORTED_PLATFORMS: iphonesimulator
         ARCHS: arm64
@@ -333,6 +361,25 @@ targets:
           make ios-sim-lib ${TUX_GFX:+GFX=1} ${TUX_SIM_NET:+SIM_NET_ROOT=$TUX_SIM_NET_ROOT}
         basedOnDependencyAnalysis: false
     postBuildScripts:
+      - name: Embed the Vulkan probe
+        script: |
+          set -e
+          [ "$TUX_VKPROBE" = 1 ] || exit 0
+          DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$DST"
+          for n in VkProbe MoltenVK KosmicKrisp; do
+            SRC="$TUX_VKPROBE_DIR/$TUX_GFX_PLATFORM/Frameworks/$n.framework"
+            if [ ! -d "$SRC" ]; then
+              [ "$n$TUX_GFX_PLATFORM" = KosmicKrispsim ] && continue # no Metal 4 there
+              echo "error: no $SRC (tools/gfx/venus/build-vkprobe.sh $TUX_GFX_PLATFORM)"
+              exit 1
+            fi
+            ditto "$SRC" "$DST/$n.framework"
+            if [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ] && [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
+              codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DST/$n.framework"
+            fi
+          done
+        basedOnDependencyAnalysis: false
       - name: Copy Tuxedo Additions
         # The media the guest's agent installs from (tools/linux/package-additions.sh): Tuxedo.app/TuxAdditions. It is
         # built apart, so a build without it still works, and the app then says it has no media. Set
