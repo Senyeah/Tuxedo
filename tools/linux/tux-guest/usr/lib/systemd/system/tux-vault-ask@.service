@@ -1,0 +1,18 @@
+[Unit]
+Description=Tuxedo: is the device's vault open?
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/lib/tux/tux-vault-answer
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=5
+# Root, for the port that tux-secrets-firewall guards, and nothing more
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET

@@ -43,7 +43,7 @@ PASSWORD = "S3cret-pass-ZZ9"
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDKh0pVEWfXvQmMUzfJ1dG1Ny0KkdlC7uZ3a5r2oV8Ox me@phone"
 EVENT_TYPES = {"report", "ack", "step", "log", "done", "bad-media"}
 CAPS_KEYS = {"installed", "legacy", "account", "root", "network", "desktop", "desktops", "ssh", "apps", "hostname", "disk_free_mb",
-             "image", "ips", "kernel", "swap"}
+             "image", "ips", "kernel", "swap", "onepassword"}
 ACCOUNT_KEYS = {"name", "uid", "exists", "password_set", "configured", "sudo", "autologin"}
 SSH_KEYS = {"installed", "enabled", "port", "password_auth"}
 

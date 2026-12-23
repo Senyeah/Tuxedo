@@ -1,0 +1,20 @@
+#!/usr/bin/python3 -IS
+"""May 1Password unlock for USER now? Exit 0 for yes, 1 for every other case. polkitd runs it from 50-tux-1password.rules.
+polkitd has no network and no privileges, so tux-vault-answer (root) asks the device, over a socket that only polkitd opens."""
+import socket
+import sys
+
+
+def ask(user, path="/run/tux-vault-ask.sock", limit=3.0):
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(limit)
+            s.connect(path)
+            s.sendall(user.encode() + b"\n")
+            return s.recv(16) == b"yes\n"
+    except (OSError, ValueError):
+        return False
+
+
+if __name__ == "__main__":
+    sys.exit(0 if len(sys.argv) == 2 and ask(sys.argv[1]) else 1)

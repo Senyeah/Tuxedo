@@ -1,0 +1,13 @@
+[Unit]
+Description=Tuxedo: polkit asks whether the device's vault is open (1Password)
+ConditionPathExists=/usr/lib/polkit-1/polkitd
+
+[Socket]
+ListenStream=/run/tux-vault-ask.sock
+SocketUser=polkitd
+SocketMode=0600
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target
