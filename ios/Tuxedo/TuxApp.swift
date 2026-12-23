@@ -15,6 +15,7 @@ struct TuxApp: App {
         TuxLog.log("boot", "address space: \(tux_largest_reservation_gb()) GB can be reserved in one piece")
         EngineTuning.apply()
         TuxLog.logFootprint("app-launch")
+        TuxLog.log("gpu", GPUFamily.summary)
         JITBootstrap.noteLaunchState()
         Readiness.shared.start()
         TuxLog.log("app", "increased memory limit: \(Entitlements.increasedMemory ? "yes" : "no"); extended addressing: \(Entitlements.extendedAddressing ? "yes" : "no"); limit \(Entitlements.memoryLimitAtLaunch >> 20) MB")
