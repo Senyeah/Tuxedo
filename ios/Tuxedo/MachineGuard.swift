@@ -52,7 +52,7 @@ enum ConfigPolicy {
 
     enum Availability: Equatable {
         case editable
-        case locked      // lock icon, "Shut down this machine to change this."
+        case locked      // "Shut down this machine to change this."
         case unreachable // the screen is not offered
     }
 
@@ -64,12 +64,13 @@ enum ConfigPolicy {
         var isPad = false
     }
 
-    /// These are read when the machine starts, or change the disk under the guest.
+    /// A disk cannot change under the guest. Memory, processors and graphics save at once and apply at the next start.
     static func lockedWhileNotOff(_ item: Item, isPad: Bool) -> Bool {
         switch item {
-        case .memory, .processors, .graphicsAcceleration, .videoDecode, .videoEncode, .disk: return true
+        case .disk: return true
         case .screenChoice: return isPad // a phone's choices apply at once
-        case .name, .sharedFolders, .portForwards, .controlLinuxWith, .onClose, .requireFaceID: return false
+        case .name, .memory, .processors, .graphicsAcceleration, .videoDecode, .videoEncode, .sharedFolders, .portForwards,
+             .controlLinuxWith, .onClose, .requireFaceID: return false
         }
     }
 

@@ -130,8 +130,12 @@ struct CoreBars: View {
 struct AfterRestartNote: View {
     var now: String?
     var body: some View {
-        Label(now.map { "After restart, now \($0)" } ?? "After restart", systemImage: "arrow.clockwise")
-            .font(.footnote.weight(.semibold)).foregroundStyle(.orange)
+        // Not a Label: a list gives one a wide icon column.
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+            Text(now.map { "After restart, now \($0)" } ?? "After restart")
+        }
+        .font(.footnote.weight(.semibold)).foregroundStyle(.orange)
     }
 }
 
@@ -159,11 +163,14 @@ struct ValueStepper: View {
     var canRaise = true
     var lower: () -> Void
     var raise: () -> Void
+    /// A tap on the value, to type it.
+    var type: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 1) {
             button("minus", "Less \(label)", canLower, lower)
             Text(value).fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(minWidth: 62, minHeight: 36).padding(.horizontal, 4).background(.quaternary)
+                .onTapGesture { type?() }
             button("plus", "More \(label)", canRaise, raise)
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -173,11 +180,12 @@ struct ValueStepper: View {
         .accessibilityAdjustableAction { d in
             if d == .increment { if canRaise { raise() } } else if canLower { lower() }
         }
+        .accessibilityActions { if let type { Button("Type a value", action: type) } }
     }
 
     private func button(_ symbol: String, _ name: String, _ on: Bool, _ act: @escaping () -> Void) -> some View {
         Button(action: act) { Image(systemName: symbol).frame(width: 44, height: 36).background(.quaternary).contentShape(Rectangle()) }
-            .buttonStyle(.plain).disabled(!on).opacity(on ? 1 : 0.4).accessibilityLabel(name)
+            .buttonStyle(.borderless).foregroundStyle(.primary).disabled(!on).opacity(on ? 1 : 0.4).accessibilityLabel(name)
     }
 }
 

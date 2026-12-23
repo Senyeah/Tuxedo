@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 
-/// One machine: its values, Start, and the way to Configuration (2-control-centre 3.8).
+/// One machine: the same page from the list and over the running picture.
 struct MachinePage: View {
     let id: UUID
+    var context = MachinePageContext.list
     @ObservedObject private var c = MachinesController.shared
     @ObservedObject private var machines = Machines.shared
     @AppStorage("tux.cpus") private var globalCpus = 4
@@ -11,7 +12,7 @@ struct MachinePage: View {
     var body: some View {
         if let m = c.machine(id) {
             let state = pageState(m)
-            MachinePageBody(machine: m, state: state, display: c.display(m, state: state), cpus: m.cpuCount(fallback: globalCpus))
+            MachinePageBody(machine: m, state: state, display: c.display(m, state: state), cpus: m.cpuCount(fallback: globalCpus), context: context)
         } else {
             ContentUnavailableView("Select a machine", systemImage: "terminal")
         }
@@ -25,221 +26,540 @@ struct MachinePage: View {
     }
 }
 
+/// The same page over the running picture.
+struct MachinePageSheet: View {
+    let id: UUID
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var fit: CGFloat = 640
+    @State private var detent = PresentationDetent.height(640)
+
+    var body: some View {
+        NavigationStack {
+            MachinePage(id: id, context: .session)
+        }
+        .onPreferenceChange(PageFitKey.self) { span in
+            guard let span, span.bottom > span.top else { return }
+            let height = (span.bottom - span.top + 44).rounded()
+            guard abs(height - fit) > 1 else { return }
+            if detent != .large { detent = .height(height) }
+            fit = height
+        }
+        .presentationDetents(type.isAccessibilitySize ? [.large] : [.height(fit), .large], selection: $detent)
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// From the top of the page to the foot of the power buttons: the smaller height of the sheet.
+struct PageFitKey: PreferenceKey {
+    struct Span: Equatable { var top = CGFloat.infinity, bottom = -CGFloat.infinity }
+    static var defaultValue: Span?
+    static func reduce(value: inout Span?, nextValue: () -> Span?) {
+        guard let next = nextValue() else { return }
+        var span = value ?? Span()
+        span.top = min(span.top, next.top)
+        span.bottom = max(span.bottom, next.bottom)
+        value = span
+    }
+}
+
+private extension View {
+    func marksPageTop() -> some View { mark { PageFitKey.Span(top: $0.minY) } }
+    func marksPageFit() -> some View { mark { PageFitKey.Span(bottom: $0.maxY) } }
+
+    private func mark(_ span: @escaping (CGRect) -> PageFitKey.Span) -> some View {
+        background(GeometryReader { g in Color.clear.preference(key: PageFitKey.self, value: span(g.frame(in: .global))) })
+    }
+}
+
 struct MachinePageBody: View {
     let machine: VirtualMachine
     let state: ListRowState
     let display: RowDisplay
     let cpus: Int
+    var context = MachinePageContext.list
     @ObservedObject private var c = MachinesController.shared
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    @ObservedObject private var owner = SessionOwner.shared
+    @ObservedObject private var link = SessionOwner.shared.screenLink
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var type
-    @State private var width: CGFloat = 0
+    @AppStorage(Sharing.PasteKeys.storageKey) private var pasteKeys = Sharing.PasteKeys.control.rawValue
+    @State private var confirmRestart = false
+    @State private var noPad: String?
+    /// A page opened from the menu, where the setup page stands for the rows.
+    @State private var route: MachineRoute?
+    @State private var debugSheet = false
 
-    private var regular: Bool { sizeClass == .regular }
-    private var wide: Bool { width >= 700 }
-    private var locked: Bool { ConfigPolicy.availability(.memory, c.lockContext(machine, state: state)) == .locked }
-    private var picture: UIImage? {
-        guard c.pictureAllowed(machine), state != .diskMissing else { return nil }
-        return ThumbnailCache.shared.image(at: MachinePreview.file(for: machine))
+    private var plan: PagePlan {
+        let setupOpen = machine.firstStart?.isOpen == true || (held && owner.firstStart.runner != nil)
+        return PagePlan(state: state, installing: machine.install != nil, setupOpen: setupOpen, context: context)
+    }
+    private var held: Bool { owner.core.machine == machine.id }
+
+    private var vitals: Vitals? {
+        if held { return owner.vitals }
+        #if DEBUG
+        return MachinePageDebug.vitals
+        #else
+        return nil
+        #endif
+    }
+
+    private var started: Date? {
+        if held { return owner.started }
+        #if DEBUG
+        return MachinePageDebug.started
+        #else
+        return nil
+        #endif
     }
 
     var body: some View {
-        Form {
-            header
+        let plan = plan
+        Group {
+            switch plan.body {
+            case .install: MachineInstallBody(machine: machine)
+            case .setup: MachineSetupBody(machine: machine)
+            case .none: rows(plan)
+            }
+        }
+        .pageTitle(machine.name)
+        .toolbar {
+            if plan.body == .none {
+                ToolbarItem(placement: .principal) { Text("").accessibilityHidden(true) } // the name stands in the page
+            }
+            if hasMenu(plan), context == .list || plan.body != .none {
+                ToolbarItem(placement: .topBarTrailing) { pageMenu(plan) }
+            }
+            if context == .session, plan.body != .none {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { close() } }
+            }
+        }
+        .toolbar(context == .session && plan.body == .none ? .hidden : .automatic, for: .navigationBar)
+        .navigationDestination(for: MachineRoute.self) { destination($0) }
+        .navigationDestination(item: $route) { destination($0) }
+        .alert("Restart Linux?", isPresented: $confirmRestart) {
+            Button("Restart", role: .destructive) { restart() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Unsaved work can be lost.") }
+        .alert("iPad Screen", isPresented: Binding(get: { noPad != nil }, set: { if !$0 { noPad = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(noPad ?? "") }
+        #if DEBUG
+        .task { if let debug = MachinePageDebug.takeRoute() { route = debug } }
+        .sheet(isPresented: $debugSheet) { MachinePageSheet(id: machine.id).preferredColorScheme(.dark) }
+        .task { if context == .list { debugSheet = MachinePageDebug.sheet } }
+        #endif
+    }
+
+    private func rows(_ plan: PagePlan) -> some View {
+        List {
+            top(plan)
             issueBox
-            if state.isInstall { installSection } else { summary }
-            if !state.isInstall, state != .diskMissing { configureSection }
+            if plan.rows {
+                if plan.top == .live || !plan.powers.isEmpty {
+                    rowSection(PageRows.first)
+                    powerSection(plan)
+                    rowSection(PageRows.rest)
+                } else {
+                    rowSection(PageRows.first + PageRows.rest)
+                }
+            } else {
+                powerSection(plan)
+            }
+            endSection(plan)
         }
-        .frame(maxWidth: 720) // a readable width on a wide detail column
-        .frame(maxWidth: .infinity)
-        .background(GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { _, w in width = w } })
-        .navigationTitle(machine.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Menu { MachineMenu(machine: machine, state: state) } label: { Label("More", systemImage: "ellipsis") } } }
-        .safeAreaInset(edge: .bottom) {
-            if !regular { actions.padding(.horizontal, 16).padding(.vertical, 8).background(.bar, ignoresSafeAreaEdges: .bottom) } // rows scroll under a bar, not under bare buttons
-        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(14)
+        .contentMargins(.top, context == .session ? 16 : 8, for: .scrollContent)
+        .pageColumn()
     }
 
-    // MARK: Header
+    private func close() {
+        owner.showDetails = false
+        dismiss()
+    }
 
-    @ViewBuilder private var header: some View {
+    // MARK: Top
+
+    @ViewBuilder private func top(_ plan: PagePlan) -> some View {
         Section {
-            if let picture {
-                Image(uiImage: picture).resizable().aspectRatio(contentMode: .fill)
-                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                    .accessibilityLabel(machine.lastUsed.map { "Last picture of \(machine.name), taken " + $0.formatted(date: .numeric, time: .omitted) } ?? "Last picture")
+            header(plan).marksPageTop()
+            if plan.top == .live {
+                figures
+                quickControls
             }
-            HStack(spacing: 12) {
-                if picture == nil {
-                    MachinePicture(machine: machine, allowed: false, glyphSize: 24).frame(width: 56, height: 56)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        if display.spinner { ProgressView().controlSize(.small) }
-                        else if let symbol = display.symbol { Image(systemName: symbol).foregroundStyle(display.color) }
-                        Text(display.text).foregroundStyle(display.tone == .warn ? Color.primary : Color.secondary)
-                    }
-                    if let progress = display.progress { ProgressView(value: progress) }
-                }
+            primary(plan)
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
+    }
+
+    private func header(_ plan: PagePlan) -> some View {
+        HStack(spacing: 14) {
+            if plan.top == .off, !type.isAccessibilitySize {
+                MachinePicture(machine: machine, allowed: c.pictureAllowed(machine) && state != .diskMissing, glyphSize: 24)
+                    .frame(width: 96, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            if regular { actions }
+            VStack(alignment: .leading, spacing: 2) {
+                Button { c.present(.rename(machine.id)) } label: {
+                    Text(machine.name).font(.title2.bold()).multilineTextAlignment(.leading)
+                        .frame(minHeight: 28, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Renames the machine")
+                subtitle(plan)
+                if let progress = display.progress { ProgressView(value: progress) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if context == .session {
+                if hasMenu(plan) { pageMenu(plan).modifier(RoundButton()) }
+                Button { close() } label: { Image(systemName: "xmark").modifier(RoundButton()) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+            }
         }
     }
+
+    @ViewBuilder private func subtitle(_ plan: PagePlan) -> some View {
+        Group {
+            if state == .running, let started {
+                TimelineView(.periodic(from: .now, by: 1)) { t in Text("Running for \(SpanText.string(t.date.timeIntervalSince(started)))") }
+            } else if plan.top == .off, plan.primary == .start, machine.issue?.showing != true {
+                Text(PageText.off(since: machine.lastRun?.ended ?? machine.lastUsed, neverStarted: machine.lastUsed == nil && machine.lastRun == nil,
+                                  used: machine.bytesUsed, total: machine.logicalDiskBytes))
+            } else {
+                HStack(spacing: 6) {
+                    if display.spinner { ProgressView().controlSize(.small) }
+                    else if let symbol = display.symbol { Image(systemName: symbol).foregroundStyle(display.color).accessibilityHidden(true) }
+                    Text(display.text)
+                }
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+    }
+
+    private func offersForceStop(_ plan: PagePlan) -> Bool { plan.menuForceStop && ListAccess.offered(.forceStop, c.accessFacts(machine)) }
+
+    private func hasMenu(_ plan: PagePlan) -> Bool { offersForceStop(plan) || plan.body == .setup }
+
+    /// Force Stop; on the setup page also what the rows and the end of the page hold.
+    private func pageMenu(_ plan: PagePlan) -> some View {
+        Menu {
+            if plan.body == .setup {
+                ForEach(PageRows.first + PageRows.rest, id: \.self) { r in
+                    Button { route = r } label: { Label(PageRows.title(r), systemImage: PageRows.symbol(r)) }
+                }
+                if held, link.tool != nil { Button(link.toolLabel) { link.toggleTakeBack() } }
+                if plan.end.contains(.remove) {
+                    Button(role: .destructive) { c.present(.remove(machine.id)) } label: { Label("Remove…", systemImage: "trash") }
+                }
+            }
+            if offersForceStop(plan) {
+                Button(role: .destructive) { c.askForceStop(machine) } label: { Label("Force Stop", systemImage: "stop.circle") }
+            }
+        } label: {
+            Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
+        }
+    }
+
+    // MARK: Figures and quick controls
+
+    @ViewBuilder private var figures: some View {
+        if let v = vitals {
+            VStack(spacing: 12) {
+                CoreBars(loads: v.cores)
+                let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+                layout {
+                    figure("Memory", PageRows.memory(v.usedMB), v.limitMB.map { "of \(PageRows.memory($0))" })
+                    figure("Temperature", HeatText.short(v.heat), HeatText.note(v.heat))
+                    figure("Network", "\(v.packetsInPerSecond)", "packets/s in")
+                }
+            }
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    private func figure(_ title: String, _ value: String, _ note: String?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            Text(value).font(.title3.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var quickControls: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: type.isAccessibilitySize ? 2 : 4)
+        let full = machine.fullScreen == true
+        let zoomed = owner.zoom > 1
+        return LazyVGrid(columns: columns, spacing: 8) {
+            pasteTile
+            QuickTile(title: "Zoom", value: PageText.zoom(owner.zoom), symbol: "plus.magnifyingglass", on: zoomed) {
+                owner.zoom = PageText.nextZoom(owner.zoom, in: SessionGeometry.zoomLevels)
+            }
+            .disabled(owner.consoleShown || owner.display.isExternal)
+            QuickTile(title: "Full Screen", value: full ? "On" : "Off", symbol: "viewfinder", on: full) {
+                PageEdit.machine(machine.id) { $0.fullScreen = full ? nil : true }
+            }
+            QuickTile(title: "iPad", value: padOn ? "On" : "Off", symbol: "ipad.landscape", on: padOn) { padTapped() }
+                .accessibilityHint(link.tool != nil ? link.toolLabel : "")
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var padOn: Bool { link.tool == .takeBack || (link.tool == nil && link.screenName != nil) }
+
+    /// Show the picture on the iPad, take it back, or say why neither works.
+    private func padTapped() {
+        if link.tool != nil { link.toggleTakeBack() }
+        else if let name = link.screenName { noPad = "Showing on \(name)." }
+        else {
+            noPad = ScreenPeers.shared.pairedCount(override: .current) == 0
+                ? "No iPad is paired. Pair one in Settings, under iPad screens."
+                : "Open Tuxedo Screen on a paired iPad to show this machine there."
+        }
+    }
+
+    /// The system's paste button: iOS asks no permission for it.
+    private var pasteTile: some View {
+        VStack(spacing: 2) {
+            PasteButton(payloadType: String.self) { texts in
+                guard let text = texts.first else { return }
+                Task { @MainActor in
+                    Sharing.paste(text, console: owner.consoleShown, keys: Sharing.PasteKeys(rawValue: pasteKeys) ?? .control)
+                    closePage()
+                }
+            }
+            .labelStyle(.titleAndIcon)
+            .tint(.accentColor)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            if !owner.consoleShown {
+                Menu {
+                    Picker("Paste With", selection: $pasteKeys) {
+                        Text("Ctrl+V").tag(Sharing.PasteKeys.control.rawValue)
+                        Text("Ctrl+Shift+V (terminals)").tag(Sharing.PasteKeys.controlShift.rawValue)
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(PageText.pasteKeys(pasteKeys))
+                        Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                    }
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity, minHeight: 30).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Paste With")
+                .accessibilityValue(PageText.pasteKeys(pasteKeys))
+            }
+        }
+        .padding(.horizontal, 2)
+        .frame(maxWidth: .infinity, minHeight: 86, maxHeight: .infinity)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func closePage() {
+        if context == .session { owner.showDetails = false } else { c.show(machine) }
+    }
+
+    @ViewBuilder private func primary(_ plan: PagePlan) -> some View {
+        switch plan.primary {
+        case .none: EmptyView()
+        case .start: WideButton("Start", symbol: "bolt") { c.start(machine) }.keyboardShortcut(.defaultAction)
+        case .show: WideButton("Show", symbol: "macwindow") { c.show(machine) }.keyboardShortcut(.defaultAction)
+        case .unlock: WideButton("Unlock", symbol: "lock.open") { c.show(machine) }.keyboardShortcut(.defaultAction)
+        case .cancel: WideButton("Cancel", kind: .plain) { c.cancelWait(machine.id) }
+        case .remove: WideButton("Remove…", kind: .destructive) { c.present(.remove(machine.id)) }
+        }
+    }
+
+    // MARK: Problem
 
     @ViewBuilder private var issueBox: some View {
-        if let issue = machine.issue, issue.showing, !state.isInstall {
+        if let issue = machine.issue, issue.showing {
             Section {
-                // The header already says it when the row state is the same words.
-                if MachineText.reason(issue.reason, detail: issue.detail) != display.text {
-                    Label { Text(MachineText.reason(issue.reason, detail: issue.detail)) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                Label { Text(MachineText.reason(issue.reason, detail: issue.detail)) } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
-                if let fix = issue.fix { Button(MachineText.fixLabel(fix)) { c.perform(.fix(fix), on: machine) } }
+                if let fix = issue.fix, fix != .start { Button(MachineText.fixLabel(fix)) { c.perform(.fix(fix), on: machine) } }
                 if issue.dismissable { Button("Dismiss") { Machines.shared.dismissIssue(of: machine.id) } }
             }
         }
     }
 
-    @ViewBuilder private var installSection: some View {
-        Section { Button("Show Progress") { c.installing = machine.id } }
-    }
+    // MARK: Rows
 
-    // MARK: Summary
-
-    private struct Cell: Identifiable {
-        var id: String { title }
-        var title: String
-        var value: String
-        var footer: String?
-        var lockable = false
-    }
-
-    private var cells: [Cell] {
-        var out = [Cell(title: "System", value: machine.osName ?? "Linux"), Cell(title: "Account", value: machine.user)]
-        out.append(Cell(title: "Memory", value: MemoryAmount.text(machine.ramMB) + " GB", footer: memoryPlan, lockable: true))
-        out.append(Cell(title: "Processors", value: "\(cpus)", lockable: true))
-        if state != .diskMissing {
-            let used = machine.bytesUsed
-            out.append(Cell(title: "Disk", value: used < 1 << 20 ? "Not used yet" : MachineSize.used(used, of: machine.logicalDiskBytes), lockable: true))
-            out.append(Cell(title: "Shared Folders", value: "\(machine.folders?.count ?? 0)"))
-            out.append(Cell(title: "Tuxedo Additions", value: machine.additionsReport == nil ? "Not installed" : "Installed"))
+    private func rowSection(_ routes: [MachineRoute]) -> some View {
+        Section {
+            ForEach(routes, id: \.self) { route in
+                NavigationLink { destination(route) } label: {
+                    PageRow(title: PageRows.title(route), symbol: PageRows.symbol(route), value: value(route))
+                }
+            }
         }
-        return out
     }
 
-    private var memoryPlan: String? {
-        let plan = GuestMemory.plan(machine, free: c.free)
-        guard Int(plan.ramMB) < machine.ramMB, plan.ramMB >= 1024 else { return nil }
-        return "With \(MachineSize.string(c.free)) free, this machine starts with \(MemoryAmount.text(Int(plan.ramMB))) GB"
+    private func value(_ route: MachineRoute) -> String {
+        switch route {
+        case .hardware: return PageRows.hardware(cpus: cpus, ramMB: machine.ramMB)
+        case .folders: return PageRows.folders(machine.folders?.count ?? 0)
+        case .network: return PageRows.network(machine.forwards ?? [])
+        case .screen: return PageRows.screen(touch: machine.usesTouch)
+        case .protection: return "Face ID"
+        case .additions:
+            let live = held ? owner.additions.state.caps : nil
+            return PageRows.additions(caps: live ?? machine.additionsReport?.caps, versions: owner.additions.versions,
+                                      legacy: machine.guestUser == nil)
+        }
     }
 
-    @ViewBuilder private var summary: some View {
-        let all = cells
-        if wide {
+    @ViewBuilder private func destination(_ route: MachineRoute) -> some View {
+        switch route {
+        case .hardware: HardwarePage(id: machine.id)
+        case .folders: FoldersPage(machine: machine.id)
+        case .network: NetworkPage(id: machine.id)
+        case .screen: ScreenControlPage(id: machine.id)
+        case .protection: ProtectionPage(id: machine.id)
+        case .additions: AdditionsPage(id: machine.id)
+        }
+    }
+
+    // MARK: Power and the end
+
+    @ViewBuilder private func powerSection(_ plan: PagePlan) -> some View {
+        if !plan.powers.isEmpty {
+            let facts = c.accessFacts(machine)
+            let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
             Section {
-                Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 12) {
-                    ForEach(Array(stride(from: 0, to: all.count, by: 2)), id: \.self) { i in
-                        GridRow {
-                            cell(all[i])
-                            if i + 1 < all.count { cell(all[i + 1]) } else { Color.clear }
+                layout {
+                    ForEach(plan.powers, id: \.self) { power in
+                        switch power {
+                        case .shutDown:
+                            WideButton("Shut Down", symbol: "power", kind: .destructive) { c.askShutDown(machine) }
+                                .disabled(!ListAccess.offered(.shutDown, facts))
+                        case .restart:
+                            WideButton("Restart", kind: .plain) { confirmRestart = true }
+                        case .forceStop:
+                            WideButton("Force Stop", kind: .destructive) { c.askForceStop(machine) }
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .marksPageFit()
             }
-        } else {
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+        }
+    }
+
+    private func restart() {
+        c.restart(machine)
+        owner.showDetails = false
+    }
+
+    @ViewBuilder private func endSection(_ plan: PagePlan) -> some View {
+        let shown = plan.end.filter { $0 == .remove || Machines.shared.refusal(for: machine, $0 == .export ? .export : .duplicate) == nil }
+        if !shown.isEmpty {
             Section {
-                ForEach(all) { row($0) }
-            }
-        }
-    }
-
-    private func row(_ cell: Cell) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if cell.title == "System" || cell.title == "Account" {
-                LabeledContent(cell.title, value: cell.value)
-            } else if cell.lockable, locked {
-                Button { c.say(MachineText.lockedSetting) } label: {
-                    LabeledContent(cell.title) { HStack(spacing: 6) { Text(cell.value); Image(systemName: "lock.fill").accessibilityLabel("Locked while the machine runs") } }
+                ForEach(shown, id: \.self) { end in
+                    switch end {
+                    case .duplicate: Button("Duplicate") { c.present(.duplicate(machine.id)) }
+                    case .export: Button("Export") { c.present(.export(machine.id)) }
+                    case .remove: Button("Remove", role: .destructive) { c.present(.remove(machine.id)) }
+                    }
                 }
-                .foregroundStyle(.primary)
-            } else {
-                NavigationLink { MachineSettingsView(machine: machine) } label: { LabeledContent(cell.title, value: cell.value) }
             }
-            if let footer = cell.footer { Text(footer).font(.footnote).foregroundStyle(.secondary) }
+            ExportProgress(name: machine.name)
         }
-    }
-
-    @ViewBuilder private func cell(_ cell: Cell) -> some View {
-        let content = VStack(alignment: .leading, spacing: 2) {
-            Text(cell.title).font(.footnote).foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                Text(cell.value)
-                if cell.lockable, locked { Image(systemName: "lock.fill").font(.footnote).accessibilityLabel("Locked while the machine runs") }
-            }
-            if let footer = cell.footer { Text(footer).font(.footnote).foregroundStyle(.secondary) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if cell.title == "System" || cell.title == "Account" {
-            content
-        } else if cell.lockable, locked {
-            Button { c.say(MachineText.lockedSetting) } label: { content }.buttonStyle(.plain)
-        } else {
-            NavigationLink { MachineSettingsView(machine: machine) } label: { content }.buttonStyle(.plain)
-        }
-    }
-
-    @ViewBuilder private var configureSection: some View {
-        Section {
-            if locked {
-                Button("Configure") { c.say(MachineText.lockedSetting) }.foregroundStyle(.secondary)
-            } else {
-                NavigationLink("Configure") { MachineSettingsView(machine: machine) }
-            }
-        }
-    }
-
-    // MARK: Actions
-
-    @ViewBuilder private var actions: some View {
-        let facts = c.accessFacts(machine)
-        let stacked = type.isAccessibilitySize
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-        layout {
-            switch state.control {
-            case .start: Button("Start") { c.start(machine) }.tuxProminent().keyboardShortcut(.defaultAction)
-            case .show: Button("Show") { c.show(machine) }.tuxProminent().keyboardShortcut(.defaultAction)
-            case .unlock: Button("Unlock") { c.show(machine) }.tuxProminent().keyboardShortcut(.defaultAction)
-            case .remove: Button("Remove…", role: .destructive) { c.present(.remove(machine.id)) }.tuxProminent()
-            case .cancel: Button("Cancel") { c.cancelWait(machine.id) }.tuxGlass()
-            case .cancelInstallation: Button("Cancel Installation", role: .destructive) { c.present(.cancelInstall(machine.id)) }.tuxGlass()
-            case .resume: Button("Resume") { c.perform(.resume, on: machine) }.tuxProminent()
-            case .forceStop: Button("Force Stop", role: .destructive) { c.askForceStop(machine) }.tuxGlass()
-            default: EmptyView()
-            }
-            if state.canShutDown, ListAccess.offered(.shutDown, facts) {
-                Button("Shut Down") { c.askShutDown(machine) }.tuxGlass()
-            }
-        }
-        .controlSize(.large)
-        .buttonBorderShape(.capsule)
-        .fixedSize(horizontal: !stacked, vertical: false)
-        .frame(maxWidth: regular && !stacked ? nil : .infinity, alignment: .leading)
     }
 }
 
-/// The same page over the running picture.
-struct MachinePageSheet: View {
-    let id: UUID
-    @ObservedObject private var owner = SessionOwner.shared
+/// An export of this machine, and the finished folder to move out of Tuxedo.
+private struct ExportProgress: View {
+    let name: String
+    @ObservedObject private var machines = Machines.shared
+    @State private var moving = false
 
     var body: some View {
-        NavigationStack {
-            MachinePage(id: id)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { owner.showDetails = false } } }
+        if machines.exporting == name {
+            Section { ProgressView(value: machines.exported) { Text("Exporting. Keep Tuxedo open.").font(.footnote) } }
+        } else if let folder = machines.lastExport, folder.lastPathComponent.hasPrefix(MachineName.folderName(for: name)) {
+            Section {
+                Button("Move Out of Tuxedo…") { moving = true }
+                    .fileMover(isPresented: $moving, file: folder) { result in
+                        switch result {
+                        case .success: machines.lastExport = nil
+                        case .failure(let error): machines.lastError = error.localizedDescription
+                        }
+                    }
+            } footer: {
+                Text("Saved in Files, under Tuxedo, Exports. Deleting Tuxedo deletes it too.")
+            }
         }
+    }
+}
+
+struct PageRow: View {
+    var title: String
+    var symbol: String
+    var value: String
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).foregroundStyle(.tint).frame(minWidth: 24).accessibilityHidden(true)
+            if type.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) { Text(title); Text(value).foregroundStyle(.secondary) }
+            } else {
+                Text(title).lineLimit(1).layoutPriority(1)
+                Spacer(minLength: 8)
+                Text(value).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            }
+        }
+        .frame(minHeight: 28)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct RoundButton: ViewModifier {
+    func body(content: Content) -> some View {
+        content.font(.body.weight(.semibold)).foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .background(Color(.secondarySystemGroupedBackground), in: Circle())
+            .contentShape(Circle())
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+}
+
+private struct QuickTile: View {
+    var title: String
+    var value: String
+    var symbol: String
+    var on = false
+    var action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.title3)
+                Text(title).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6)
+                Text(value).font(.caption).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+            }
+            .foregroundStyle(on ? .white : .primary)
+            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, minHeight: 86, maxHeight: .infinity)
+            .background(on ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(.secondarySystemGroupedBackground)),
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
     }
 }
