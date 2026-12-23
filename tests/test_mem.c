@@ -17,24 +17,28 @@ DECLARE_PROGRAM(epilogue);
 DECLARE_PROGRAM(dczva);
 DECLARE_PROGRAM(pageend);
 DECLARE_PROGRAM(groups);
+DECLARE_PROGRAM(spwin);
 DECLARE_PROGRAM(mmio);
 extern const char mem_programs_begin[], mem_programs_finish[];
 
 static const TestProgram programs[] = {
     TEST_PROGRAM(single), TEST_PROGRAM(stolen_mem), TEST_PROGRAM(pairs),   TEST_PROGRAM(simd_mem),
     TEST_PROGRAM(exclusive), TEST_PROGRAM(atomics),  TEST_PROGRAM(literal), TEST_PROGRAM(loops), TEST_PROGRAM(epilogue),
-    TEST_PROGRAM(dczva), TEST_PROGRAM(pageend), TEST_PROGRAM(groups),
+    TEST_PROGRAM(dczva), TEST_PROGRAM(pageend), TEST_PROGRAM(groups), TEST_PROGRAM(spwin),
 };
 
 #define DATA_SIZE 65536
 #define STACK_SIZE 65536
-#define PT_SIZE (256 * 1024)
+#define PT_SIZE (512 * 1024)
 #define DATA_PA 0x40000000ull /* where the data buffer sits in guest PA when the MMU is on */
 #define PT_PA 0x80000000ull
 
-static uint8_t *data, *stack, *pt;
+#define SCAT_PA 0x50000000ull /* a copy of the data with its pages in another order, so that each page has its own addend */
+static const int scat_order[DATA_SIZE / 16384] = {2, 0, 3, 1};
+
+static uint8_t *data, *stack, *pt, *scat;
 static uint64_t data_seed;
-static uint64_t ttbr0, ttbr0_el0, pt_next, map_ap;
+static uint64_t ttbr0, ttbr0_el0, ttbr0_scat, ttbr0_scat_el0, pt_next, map_ap;
 
 static void reset_data(void) {
     uint64_t s = data_seed * 0x2545f4914f6cdd1dull + 7;
@@ -72,24 +76,30 @@ static void map_range(uint64_t va, uint64_t pa, uint64_t size) {
     for (uint64_t off = 0; off < size; off += 16384) map_page(va + off, pa + off);
 }
 
-static void build_page_tables(void) {
-    pt_next = 0;
+static uint64_t build_one(int el0, int scattered) {
     ttbr0 = pt_alloc();
     uint64_t code = (uint64_t)(uintptr_t)mem_programs_begin;
+    map_ap = el0 ? 3u << 6 : 0; /* for EL0, code read-only at both ELs (EL0-writable memory never runs at EL1), data and stack read-write */
     map_range(code, code, mem_programs_finish - mem_programs_begin);
+    map_ap = el0 ? 1u << 6 : 0;
     map_range((uint64_t)(uintptr_t)stack, (uint64_t)(uintptr_t)stack, STACK_SIZE);
-    map_range((uint64_t)(uintptr_t)data, DATA_PA, DATA_SIZE);
-    /* The same for EL0: code read-only at both ELs (EL0-writable memory never runs at EL1), data and stack read-write. */
-    ttbr0_el0 = pt_alloc();
-    uint64_t root = ttbr0;
-    ttbr0 = ttbr0_el0;
-    map_ap = 3u << 6;
-    map_range(code, code, mem_programs_finish - mem_programs_begin);
-    map_ap = 1u << 6;
-    map_range((uint64_t)(uintptr_t)stack, (uint64_t)(uintptr_t)stack, STACK_SIZE);
-    map_range((uint64_t)(uintptr_t)data, DATA_PA, DATA_SIZE);
-    map_ap = 0;
-    ttbr0 = root;
+    for (uint64_t k = 0; k < DATA_SIZE / 16384; k++)
+        map_page((uint64_t)(uintptr_t)data + (k << 14), scattered ? SCAT_PA + ((uint64_t)scat_order[k] << 14) : DATA_PA + (k << 14));
+    return ttbr0;
+}
+
+static void build_page_tables(void) {
+    pt_next = 0;
+    ttbr0_el0 = build_one(1, 0);
+    ttbr0_scat = build_one(0, 1);
+    ttbr0_scat_el0 = build_one(1, 1);
+    ttbr0 = build_one(0, 0);
+}
+
+static void scatter(int back) {
+    for (int k = 0; k < DATA_SIZE / 16384; k++)
+        if (back) memcpy(data + (k << 14), scat + (scat_order[k] << 14), 16384);
+        else memcpy(scat + (scat_order[k] << 14), data + (k << 14), 16384);
 }
 
 static void mmu_on(HvCpu *cpu) {
@@ -106,6 +116,17 @@ static void mmu_on_el0(HvCpu *cpu) {
     cpu->ttbr0_el1 = ttbr0_el0;
     cpu->sctlr_el1 |= 1u << 14 | 1u << 15 | 1u << 26;          /* DZE, UCT, UCI: DC ZVA, CTR_EL0, cache ops at EL0 */
     cpu->el = 0;
+    hv_tlb_flush(cpu);
+}
+
+static void mmu_scat(HvCpu *cpu) {
+    mmu_on(cpu);
+    cpu->ttbr0_el1 = ttbr0_scat;
+    hv_tlb_flush(cpu);
+}
+static void mmu_scat_el0(HvCpu *cpu) {
+    mmu_on_el0(cpu);
+    cpu->ttbr0_el1 = ttbr0_scat_el0;
     hv_tlb_flush(cpu);
 }
 
@@ -174,15 +195,19 @@ int main(void) {
     hv_machine_add_ram(&m, (uint64_t)(uintptr_t)data, DATA_SIZE, data, 0);
     hv_machine_add_ram(&m, DATA_PA, DATA_SIZE, data, 0); /* the same memory, at another PA */
     hv_machine_add_ram(&m, PT_PA, PT_SIZE, pt, 0);
+    scat = aligned_alloc(16384, DATA_SIZE);
+    hv_machine_add_ram(&m, SCAT_PA, DATA_SIZE, scat, 0);
     build_page_tables();
     m.trace = getenv("HV_TRACE") != NULL;
 
-    static const char *mode_names[] = {"C slow path", "fast path", "fast path, MMU on", "fast path, EL0"};
+    static const char *mode_names[] = {"C slow path", "fast path", "fast path, MMU on", "fast path, EL0", "no groups, MMU on", "no groups, EL0", "no window, MMU on", "scattered pages", "scattered, EL0", "scattered, groups"};
     size_t count = sizeof programs / sizeof programs[0];
     int failed = 0;
     static uint8_t native_data[DATA_SIZE];
-    for (int mode = 0; mode < 4; mode++) {
+    for (int mode = 0; mode < 10; mode++) {
         m.slow_mem = mode == 0;
+        hv_knob[HV_K_GROUPS] = mode < 4 || mode == 9; /* accesses on SP then go through the stack window */
+        hv_knob[HV_K_SPWIN] = mode != 6;
         hv_flush_blocks(&m);
         for (size_t i = 0; i < count; i++) {
             const TestProgram *p = &programs[i];
@@ -194,8 +219,10 @@ int main(void) {
             run_native(p, &init, &native, reset_data);
             memcpy(native_data, data, DATA_SIZE);
             reset_data();
-            m.stat_slow_mem = 0;
-            int bad = run_jit(&m, p, &init, &jit, mode == 2 ? mmu_on : mode == 3 ? mmu_on_el0 : NULL);
+            m.percpu[0].st.slow_mem = 0;
+            scatter(0);
+            int bad = run_jit(&m, p, &init, &jit, mode == 8 ? mmu_scat_el0 : mode >= 7 ? mmu_scat : mode == 3 || mode == 5 ? mmu_on_el0 : mode >= 2 ? mmu_on : NULL);
+            if (mode >= 7) scatter(1);
             if (!bad) bad = compare_cpus(p->name, &native, &jit);
             for (size_t off = 0; off < DATA_SIZE && !bad; off += 8)
                 if (memcmp(native_data + off, data + off, 8) != 0) {
@@ -207,14 +234,14 @@ int main(void) {
                     bad = 1;
                 }
             printf("%-11s %-18s: %-4s (%llu slow-path accesses)\n", p->name, mode_names[mode], bad ? "FAIL" : "ok",
-                   (unsigned long long)m.stat_slow_mem);
+                   (unsigned long long)m.percpu[0].st.slow_mem);
             failed += bad != 0;
         }
     }
     hv_machine_add_mmio(&m, 0x20000000, 0x1000, NULL, dev_read, dev_write, "test device");
     m.slow_mem = 0;
     failed += test_mmio(&m);
-    printf("%zu programs x 4 modes + mmio, %d failures, %llu chained exits\n", count, failed,
+    printf("%zu programs x 10 modes + mmio, %d failures, %llu chained exits\n", count, failed,
            (unsigned long long)m.stats.chained);
     return failed != 0;
 }

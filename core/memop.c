@@ -647,7 +647,7 @@ static void pred_stat(HvCpu *cpu, const HvMemOp *op, uint64_t va, uint64_t pc, i
 }
 
 int hv_mem_emulate(HvCpu *cpu, uint32_t insn, uint64_t pc) {
-    cpu->m->access_pc = pc;
+    if (cpu->pc_state) cpu->pc_state->st.access_pc = pc;
     HvMemOp op;
     if (hv_mem_decode(insn, &op) != 0) {
         hv_raise_undef(cpu, pc);

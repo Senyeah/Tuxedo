@@ -30,6 +30,17 @@ static inline uint64_t hv_exec_key(uint64_t page_va, int64_t addend) {
     return page_va ^ ((uint64_t)addend >> 20 | (uint64_t)addend << 44);
 }
 
+/* A copy of the TLB entry for the page SP was last seen in, one for each TLB table, at a fixed place in the HvCpu: four
+   in ten guest accesses are on SP, nearly all in that page, and they check this with no table lookup (translate_mem). It
+   goes whenever the entry it copies would (mmu.c). The tags are the page's VA itself, or HV_TLB_INVALID. The addend is in
+   the middle, so a read's tag and a write's are each one LDP with it. */
+typedef struct HvSpWin {
+    uint64_t read_tag;
+    int64_t addend;
+    uint64_t write_tag;
+} HvSpWin;
+#define HV_SPWIN_CREDIT 16 /* accesses that miss the window and use the TLB before it is moved: a frame over a page's end uses two pages in turn */
+
 #define HV_TLB_PAGE_BITS 14
 #define HV_TLB_ADJ 15
 #define HV_TLB_INVALID 0x8080808080808080ull /* what memset(0x80) leaves */
@@ -54,20 +65,10 @@ typedef struct HvCpu {
     uint64_t spill[4];       /* 0x118: host scratch registers saved around a rewrite */
     uint32_t exit_reason;    /* 0x138 */
     uint32_t exit_insn;      /* 0x13c */
-    __uint128_t v[32];       /* 0x140 */
-    uint64_t fpcr;           /* 0x340 */
-    uint64_t fpsr;           /* 0x348 */
-    uint64_t helper_routine; /* 0x350: hv_helper_entry */
-    uint64_t helper_ret;     /* 0x358: where hv_helper_entry returns into the block */
-    /* System registers translated code reads and writes directly. */
-    uint64_t tpidr_el0;      /* 0x360 */
-    uint64_t tpidrro_el0;    /* 0x368 */
-    uint64_t tpidr_el1;      /* 0x370 */
-    uint64_t elr_el1;        /* 0x378 */
-    uint64_t spsr_el1;       /* 0x380 */
-    uint64_t sp_el0;         /* 0x388: banked SP_EL0 while SPSel is 1 */
-    uint64_t daif;           /* 0x390: D, A, I, F in bits 9..6, as in SPSR */
-    uint64_t sp_el1;         /* 0x398: banked SP_EL1 while SPSel is 0 */
+    HvSpWin spwin[3];        /* 0x140: by TLB table; here, in reach of LDP */
+    uint32_t spwin_credit;   /* 0x188: misses left before the window moves */
+    __uint128_t v[32] __attribute__((aligned(32))); /* 0x1a0: no pair of them crosses a cache line */
+    /* System registers translated code reads and writes directly (more at 0x538). */
     uint64_t pstate_extra;   /* 0x3a0: PAN (bit 22), UAO (23), SSBS (12), DIT (24), TCO (25) */
     uint64_t sctlr_el1;      /* 0x3a8 */
     uint64_t esr_el1;        /* 0x3b0 */
@@ -98,14 +99,32 @@ typedef struct HvCpu {
        Bits 63..48, as ijc_salt; a new value empties that half of the tables. */
     uint64_t ret_salt[2] __attribute__((aligned(128)));
     uint64_t helper_came_from; /* 0x510: where hv_helper_entry was called from, to tell if it goes back there */
-    /* 0x580: [0] EL0 and unprivileged accesses, [1] EL1, [2] EL1 with PSTATE.PAN set,
+    uint64_t fpcr;           /* 0x518 */
+    uint64_t fpsr;           /* 0x520 */
+    uint64_t helper_routine; /* 0x528: hv_helper_entry */
+    uint64_t helper_ret;     /* 0x530: where hv_helper_entry returns into the block */
+    uint64_t tpidr_el0;      /* 0x538 */
+    uint64_t tpidrro_el0;    /* 0x540 */
+    uint64_t tpidr_el1;      /* 0x548 */
+    uint64_t elr_el1;        /* 0x550 */
+    uint64_t spsr_el1;       /* 0x558 */
+    uint64_t sp_el0;         /* 0x560: banked SP_EL0 while SPSel is 1 */
+    uint64_t daif;           /* 0x568: D, A, I, F in bits 9..6, as in SPSR */
+    uint64_t sp_el1;         /* 0x570: banked SP_EL1 while SPSel is 0 */
+    uint64_t contextidr_el1; /* 0x578: Linux writes it, and reads TTBR1, on each process switch */
+    uint64_t ttbr0_el1;      /* 0x580 */
+    uint64_t ttbr1_el1;      /* 0x588 */
+    uint64_t svc_thunk;      /* 0x590: hv_svc_thunk */
+    uint64_t eret_thunk;     /* 0x598: hv_eret_thunk */
+    uint64_t pic_page;       /* 0x5a0: the page VA of the address-free block running (HV_BLOCK_PIC) */
+    /* 0x600: [0] EL0 and unprivileged accesses, [1] EL1, [2] EL1 with PSTATE.PAN set,
        so toggling PAN (the kernel does it around every user copy) flushes nothing.
        [slot][EL0, EL1, EL1 with PAN, unused]: a slot's three in one 128-byte cache line. */
     HvTlbEntry tlb[HV_TLB_SIZE * 4] __attribute__((aligned(128))); /* four tables; where an entry is: hv_tlb_code */
     /* Each flags value's return table: {tag, host address} of the code after a call, by the
        return address's low bits (see put_call). At a multiple of 4 KB from the HvCpu, as the
        translated code adds it with one ADD. */
-    char ret_pad[HV_CPU_RET_TAB - 0x580 - (HV_TLB_SIZE * 4 * 32)];
+    char ret_pad[HV_CPU_RET_TAB - 0x600 - (HV_TLB_SIZE * 4 * 32)];
     uint8_t ret_tab[HV_IJC_TABLES][HV_RET_TAB_BYTES];
 
     /* The rest is only touched by C. */
@@ -116,13 +135,10 @@ typedef struct HvCpu {
        compare-and-swap against the value the LDXR saw, the way QEMU does it, so
        another CPU's store in between makes it fail. */
 
-    uint64_t ttbr0_el1;
-    uint64_t ttbr1_el1;
     uint64_t mair_el1;
     uint64_t amair_el1;
     uint64_t vbar_el1;
     uint64_t afsr0_el1, afsr1_el1;
-    uint64_t contextidr_el1;
     uint64_t cpacr_el1;
     uint64_t mdscr_el1;
     uint64_t csselr_el1;
@@ -179,18 +195,26 @@ typedef struct HvCpu {
 #define HV_CPU_EXIT        0x110
 #define HV_CPU_SPILL(n)    (0x118 + (n) * 8)
 #define HV_CPU_REASON      0x138
-#define HV_CPU_V           0x140
-#define HV_CPU_FPCR        0x340
-#define HV_CPU_FPSR        0x348
-#define HV_CPU_HELPER      0x350
-#define HV_CPU_HELPER_RET  0x358
-#define HV_CPU_TPIDR_EL0   0x360
-#define HV_CPU_TPIDRRO_EL0 0x368
-#define HV_CPU_TPIDR_EL1   0x370
-#define HV_CPU_ELR_EL1     0x378
-#define HV_CPU_SPSR_EL1    0x380
-#define HV_CPU_SP_EL0      0x388
-#define HV_CPU_DAIF        0x390
+#define HV_CPU_SPWIN(t)    (0x140 + (t) * 24)
+#define HV_CPU_SPWIN_CREDIT 0x188
+#define HV_CPU_V           0x1a0
+#define HV_CPU_FPCR        0x518
+#define HV_CPU_FPSR        0x520
+#define HV_CPU_HELPER      0x528
+#define HV_CPU_HELPER_RET  0x530
+#define HV_CPU_TPIDR_EL0   0x538
+#define HV_CPU_TPIDRRO_EL0 0x540
+#define HV_CPU_TPIDR_EL1   0x548
+#define HV_CPU_ELR_EL1     0x550
+#define HV_CPU_SPSR_EL1    0x558
+#define HV_CPU_SP_EL0      0x560
+#define HV_CPU_CONTEXTIDR  0x578
+#define HV_CPU_TTBR0       0x580
+#define HV_CPU_TTBR1       0x588
+#define HV_CPU_SVC_THUNK   0x590
+#define HV_CPU_ERET_THUNK  0x598
+#define HV_CPU_PIC_PAGE    0x5a0
+#define HV_CPU_DAIF        0x568
 #define HV_CPU_PSTATE_EXTRA 0x3a0
 #define HV_CPU_SCTLR_EL1   0x3a8
 #define HV_CPU_ESR_EL1     0x3b0
@@ -211,9 +235,9 @@ typedef struct HvCpu {
 #define HV_CPU_IJC_THUNK   0x430
 #define HV_CPU_REFILL_RET  0x438
 #define HV_CPU_SPSEL       0x3fc
-#define HV_CPU_SP_EL1      0x398
+#define HV_CPU_SP_EL1      0x570
 #define HV_CPU_IJC_TAB     0x440
-#define HV_CPU_TLB         0x580
+#define HV_CPU_TLB         0x600
 #define HV_CPU_RET_SALT    0x500
 #define HV_CPU_GADDEND     0x4c0
 #define HV_CPU_XJUMP_THUNK 0x4e0
@@ -235,6 +259,15 @@ _Static_assert(offsetof(HvCpu, exit_routine) == HV_CPU_EXIT, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, spill) == HV_CPU_SPILL(0), "HvCpu layout");
 _Static_assert(offsetof(HvCpu, exit_reason) == HV_CPU_REASON, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, v) == HV_CPU_V, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, spwin[2]) == HV_CPU_SPWIN(2) && sizeof(HvSpWin) == 24, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, spwin_credit) == HV_CPU_SPWIN_CREDIT, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, tpidrro_el0) == HV_CPU_TPIDRRO_EL0 && offsetof(HvCpu, tpidr_el1) == HV_CPU_TPIDR_EL1, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, elr_el1) == HV_CPU_ELR_EL1 && offsetof(HvCpu, spsr_el1) == HV_CPU_SPSR_EL1, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, sp_el0) == HV_CPU_SP_EL0, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, contextidr_el1) == HV_CPU_CONTEXTIDR && offsetof(HvCpu, ttbr0_el1) == HV_CPU_TTBR0, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, ttbr1_el1) == HV_CPU_TTBR1, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, pic_page) == HV_CPU_PIC_PAGE, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, svc_thunk) == HV_CPU_SVC_THUNK && offsetof(HvCpu, eret_thunk) == HV_CPU_ERET_THUNK, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, fpcr) == HV_CPU_FPCR, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, fpsr) == HV_CPU_FPSR, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, helper_routine) == HV_CPU_HELPER, "HvCpu layout");

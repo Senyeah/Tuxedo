@@ -44,11 +44,11 @@ void hv_pstate_set(HvCpu *cpu, uint64_t spsr) {
 }
 
 void hv_take_exception(HvCpu *cpu, int type, uint32_t esr, uint64_t far, int set_far, uint64_t ret) {
-    if (type == HV_EXC_SYNC) cpu->m->stats.exceptions++;
-    else cpu->m->stats.interrupts++;
+    if (type == HV_EXC_SYNC) HV_COUNT(cpu, exceptions);
+    else HV_COUNT(cpu, interrupts);
     uint64_t spsr = hv_pstate_get(cpu);
-    {
-        HvStats *st = &cpu->m->stats;
+    if (cpu->pc_state) {
+        HvCpuStats *st = &cpu->pc_state->st;
         uint32_t k = st->nelchg++ & 15;
         st->elchg[k].from = ret, st->elchg[k].spsr = spsr, st->elchg[k].kind = (uint32_t)type, st->elchg[k].el = cpu->el;
         st->elchg[k].to = esr;
@@ -112,8 +112,8 @@ void hv_raise_abort(HvCpu *cpu, int insn, uint64_t va, uint32_t fsc, int wnr, in
 }
 
 void hv_eret(HvCpu *cpu) {
-    if (cpu->m) {
-        HvStats *st = &cpu->m->stats;
+    if (cpu->pc_state) {
+        HvCpuStats *st = &cpu->pc_state->st;
         uint32_t k = st->nelchg++ & 15;
         st->elchg[k].from = cpu->pc, st->elchg[k].to = cpu->elr_el1, st->elchg[k].spsr = cpu->spsr_el1;
         st->elchg[k].kind = 9, st->elchg[k].el = cpu->el;

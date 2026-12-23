@@ -141,9 +141,45 @@ void hv_mmu_walk(HvCpu *cpu, uint64_t va, HvAccess acc, int el, HvWalk *out) {
 
 int hv_tlb_tmajor;
 
+/* ---- the stack windows (HvSpWin): copies of TLB entries, gone whenever those are ---- */
+
+#define VA56 0x00ffffffffffffffull
+
+static void spwin_clear(HvCpu *cpu, HvSpWin *w) { /* other CPUs do it too */
+    __atomic_store_n(&w->read_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
+    __atomic_store_n(&w->write_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
+    __atomic_store_n(&cpu->spwin_credit, 1, __ATOMIC_RELAXED); /* filled again at the next access but one */
+}
+
+/* The page a window maps: 0 if none. */
+static int spwin_page(const HvSpWin *w, uint64_t *va) {
+    uint64_t r = __atomic_load_n(&w->read_tag, __ATOMIC_RELAXED), t = r != HV_TLB_INVALID ? r : __atomic_load_n(&w->write_tag, __ATOMIC_RELAXED);
+    *va = t;
+    return t != HV_TLB_INVALID;
+}
+
+static void spwin_drop_all(HvCpu *cpu) {
+    for (int t = 0; t < 3; t++) spwin_clear(cpu, &cpu->spwin[t]);
+}
+
+static void spwin_drop_half(HvCpu *cpu, int kernel) {
+    uint64_t va;
+    for (int t = 0; t < 3; t++)
+        if (spwin_page(&cpu->spwin[t], &va) && (int)((va >> 55) & 1) == kernel) spwin_clear(cpu, &cpu->spwin[t]);
+}
+
+/* Every window on a page of [va, va + len): by the low 56 bits, as the TLB's own drops compare tagged addresses. */
+static void spwin_drop_range(HvCpu *cpu, uint64_t va, uint64_t len) {
+    uint64_t lo = va & VA56 & ~PAGE_MASK, span = (va & PAGE_MASK) + len, w;
+    for (int t = 0; t < 3; t++)
+        if (spwin_page(&cpu->spwin[t], &w) && (((w & VA56) - lo) & VA56) < span) spwin_clear(cpu, &cpu->spwin[t]);
+}
+
 void hv_tlb_flush(HvCpu *cpu) {
-    if (cpu->m) cpu->m->stats.tlb_flushes++;
+    HV_COUNT(cpu, tlb_flushes);
     if (cpu->m) cpu->m->stats.reset_why[0]++;
+    spwin_drop_all(cpu);
+    if (cpu->pc_state) memset(cpu->pc_state->pic_age, 0, sizeof cpu->pc_state->pic_age); /* Linux gives out its ASIDs again after this */
     hv_ijc_reset(cpu, 0); /* mappings changed: branch targets cached by VA are no longer trusted */
     hv_ijc_reset(cpu, 1);
     /* Only the entries filled since the last flush can be valid (both logs, unless one ran over). */
@@ -270,7 +306,7 @@ void hv_ijc_switch(HvCpu *cpu) {
 }
 
 void hv_ijc_drop_asid(HvCpu *cpu, uint16_t asid) {
-    if (cpu->m) cpu->m->stats.ijc_resets++;
+    HV_COUNT(cpu, ijc_resets);
     cpu->asid_cid[asid] = 0;
     if (current_asid(cpu) == asid) hv_ijc_switch(cpu);
 }
@@ -282,7 +318,7 @@ void hv_ijc_reset(HvCpu *cpu, int kernel) {
     /* Every entry of the half is dead now (new ids or kernel generation): so are their hints. */
     if (cpu->pc_state) memset(cpu->pc_state->ijc_hint[kernel], 0, sizeof cpu->pc_state->ijc_hint[kernel]);
     if (cpu->m) {
-        cpu->m->stats.ijc_resets++;
+        HV_COUNT(cpu, ijc_resets);
         memset(cpu->pc_state->ijc_pages[kernel], 0, sizeof cpu->pc_state->ijc_pages[kernel]);
     }
     if (kernel) {
@@ -308,9 +344,10 @@ void hv_ijc_reset(HvCpu *cpu, int kernel) {
 /* TTBR0 changed or an ASID was dropped: only user-half (TTBR0) translations go;
    the kernel's TTBR1 entries stay. */
 void hv_tlb_flush_user(HvCpu *cpu) {
-    if (cpu->m) cpu->m->stats.tlb_flushes++;
+    HV_COUNT(cpu, tlb_flushes);
     uint32_t n = cpu->nuser_fills;
     cpu->nuser_fills = 0;
+    spwin_drop_half(cpu, 0);
     if (n <= HV_USER_FILLS) {
         for (uint32_t k = 0; k < n; k++) {
             HvTlbEntry *e = &cpu->tlb[0] + cpu->user_fills[k];
@@ -336,6 +373,7 @@ void hv_tlb_flush_user_range(HvCpu *cpu, uint64_t va, uint64_t len) {
         return;
     }
     if (cpu->m) if (cpu->m->stats_interval) cpu->m->stats.tlb_range_flushes++;
+    spwin_drop_range(cpu, va, len);
     uint64_t lo = va & 0x00ffffffffffffffull;
     for (uint32_t k = 0; k < n; k++) {
         HvTlbEntry *e = &cpu->tlb[0] + cpu->user_fills[k];
@@ -358,6 +396,7 @@ void hv_tlb_flush_kernel_range(HvCpu *cpu, uint64_t va, uint64_t len) {
         for (uint64_t p = first; p < va + len; p += 1ull << HV_TLB_PAGE_BITS) hv_tlb_flush_va_asid(cpu, p, -1);
         return;
     }
+    spwin_drop_half(cpu, 1);
     uint64_t lo = first & 0x00ffffffffffffffull, hi = (va + len) & 0x00ffffffffffffffull; /* tagged addresses: by the low 56 bits */
     for (int t = 0; t < 3; t++)
         for (uint32_t i = 0; i < HV_TLB_SIZE; i++) {
@@ -382,6 +421,9 @@ void hv_tlb_protect_code_page(HvCpu *cpu, HvRam *ram, uint64_t pg) {
     uint64_t *hint = &ram->whint[(size_t)cpu->index * ram->npages + pg];
     uint64_t h = __atomic_exchange_n(hint, 0, __ATOMIC_SEQ_CST);
     const uint8_t *host_page = ram->host + (pg << HV_TLB_PAGE_BITS);
+    for (int t = 0; t < 3; t++)
+        if (cpu->spwin[t].write_tag != HV_TLB_INVALID && (const uint8_t *)(uintptr_t)(cpu->spwin[t].write_tag + cpu->spwin[t].addend) == host_page)
+            __atomic_store_n(&cpu->spwin[t].write_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
     if (cpu->m) if (cpu->m->stats_interval) cpu->m->stats.protect_kind[h & HV_WHINT_MANY ? 2 : h ? 1 : 0]++;
     if (h & HV_WHINT_MANY) {
         hv_tlb_protect_code(cpu, host_page);
@@ -484,6 +526,7 @@ static void stash_drop_va(HvPerCpu *p, uint64_t va, int asid);
 void hv_tlb_flush_va_asid(HvCpu *cpu, uint64_t va, int asid) {
     /* Tagged addresses may sit in any slot's tag byte, so check by the low 56 bits. */
     uint32_t idx = (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
+    spwin_drop_range(cpu, va, 1);
     hv_ijc_drop_va(cpu, va, asid);
     if (!((va >> 55) & 1)) hv_tlb_stash_drop(cpu, asid);
     for (int el = 0; el < 3; el++) {
@@ -497,6 +540,7 @@ void hv_tlb_flush_va_asid(HvCpu *cpu, uint64_t va, int asid) {
    process refill its whole TLB the next time it ran). */
 void hv_tlb_flush_va_page(HvCpu *cpu, uint64_t va, int asid) {
     uint32_t idx = (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
+    spwin_drop_range(cpu, va, 1);
     hv_ijc_drop_va(cpu, va, asid);
     if (!((va >> 55) & 1) && cpu->pc_state) stash_drop_va(cpu->pc_state, va, asid);
     for (int el = 0; el < 3; el++) {
@@ -705,6 +749,7 @@ int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid) {
     if (!((va >> 55) & 1)) stash_drop_va(p, va, asid);
     uint32_t idx = (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
     int fetched = 0; /* the target may be running code from the page: it must leave and look again */
+    spwin_drop_range(target, va, 1);
     for (int t = 0; t < 3; t++) { /* the slot whatever its tag byte, as hv_tlb_flush_va_asid does */
         HvTlbEntry *e = hv_tlb_ent(target, idx, t);
         uint64_t x = __atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED);
@@ -742,6 +787,7 @@ int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int a
     if (c1 & 1) { if (target->m->stats_interval) target->m->stats.race_kind[1]++; return 0; }
     if (!((va >> 55) & 1)) stash_drop_range(p, va, npages, asid);
     int fetched = 0;
+    spwin_drop_range(target, va, npages << HV_TLB_PAGE_BITS);
     for (uint64_t i = 0; i < npages && i < HV_TLB_SIZE; i++) { /* past HV_TLB_SIZE pages the slots come round again */
         uint32_t idx = (uint32_t)((va >> HV_TLB_PAGE_BITS) + i) & (HV_TLB_SIZE - 1);
         for (int t = 0; t < 3; t++) {
@@ -789,7 +835,7 @@ const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *av
         }
     }
     HvWalk w;
-    cpu->m->stats.fetch_walks++;
+    HV_COUNT(cpu, fetch_walks);
     walk_begin(cpu, va);
     hv_mmu_walk(cpu, va, HV_ACC_EXEC, cpu->el, &w);
     if (!w.fsc) tlb_fill(cpu, va, cpu->el, &w);
@@ -818,8 +864,29 @@ const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *av
    access (a fault, device memory, a write to a code page, an unusual spot in
    the page). Called by hv_helper_thunk with the guest's SIMD registers live,
    so nothing here may use them (see read_desc). flags: bit 0 write, bits 2..1
-   the TLB table (0 EL0 or unprivileged, 1 EL1, 2 EL1 with PAN), bits 8..3 bytes - 1. */
+   the TLB table (0 EL0 or unprivileged, 1 EL1, 2 EL1 with PAN), bits 8..3 bytes - 1,
+   bit 10 (HV_REFILL_SP) an access on SP that its window missed: move the window here. */
+static HvRam *ram_of_host(HvMachine *m, const uint8_t *host);
+
+/* Move table's window to the page e maps (want: its tag). Between walk_begin and walk_end. */
+static void spwin_fill(HvCpu *cpu, int table, const HvTlbEntry *e, uint64_t want) {
+    HvSpWin *w = &cpu->spwin[table];
+    uint64_t r = e->read_tag, wr = e->write_tag;
+    if (r != want && wr != want) return;
+    spwin_clear(cpu, w); /* no tag of one page with the addend of another, should another CPU look */
+    cpu->spwin_credit = HV_SPWIN_CREDIT;
+    __atomic_store_n(&w->addend, e->addend, __ATOMIC_RELEASE);
+    if (r == want) __atomic_store_n(&w->read_tag, want + HV_TLB_ADJ, __ATOMIC_RELEASE);
+    if (wr != want) return;
+    __atomic_store_n(&w->write_tag, want + HV_TLB_ADJ, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); /* as write_guard: the page may have become code meanwhile */
+    HvRam *ram = ram_of_host(cpu->m, (const uint8_t *)(uintptr_t)(want + HV_TLB_ADJ + (uint64_t)e->addend));
+    if (!ram || __atomic_load_n(&ram->code_pages[(uint64_t)((const uint8_t *)(uintptr_t)(want + HV_TLB_ADJ + (uint64_t)e->addend) - ram->host) >> HV_TLB_PAGE_BITS], __ATOMIC_RELAXED))
+        w->write_tag = HV_TLB_INVALID;
+}
+
 int hv_tlb_refill(HvCpu *cpu, uint64_t va, uint32_t flags) {
+    if (flags & HV_REFILL_SP) cpu->spwin_credit = HV_SPWIN_CREDIT;
     int write = flags & 1, table = (flags >> 1) & 3;
     uint32_t bytes = ((flags >> 3) & 63) + 1;
     int el = table ? 1 : 0;
@@ -827,50 +894,56 @@ int hv_tlb_refill(HvCpu *cpu, uint64_t va, uint32_t flags) {
     if (off + bytes > PAGE_MASK + 1) return 1; /* crosses into the next page: the helper */
     /* In the page, but where the fast check cannot pass (it allows HV_TLB_ADJ bytes of every access, so a small one in a
        page's last HV_TLB_ADJ bytes misses): a refill would come straight back here. */
-    if (bytes <= HV_TLB_ADJ + 1 && off + HV_TLB_ADJ > PAGE_MASK) return 1;
+    if (!(flags & HV_REFILL_SP) && bytes <= HV_TLB_ADJ + 1 && off + HV_TLB_ADJ > PAGE_MASK) return 1; /* the stack's checks are exact */
     HvWalk w;
-    walk_begin(cpu, va);
-    hv_mmu_walk(cpu, va, write ? HV_ACC_WRITE : HV_ACC_READ, el, &w);
-    if (!w.fsc) tlb_fill(cpu, va, el, &w);
-    walk_end(cpu);
-    if (w.fsc) return 1;
     HvTlbEntry *e = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
+    const uint64_t want = (va & ~(uint64_t)PAGE_MASK) - HV_TLB_ADJ;
+    walk_begin(cpu, va); /* around the copy as well: another CPU's TLBI of the page sees that it raced either */
+    int have = (flags & HV_REFILL_SP) && (write ? e->write_tag : e->read_tag) == want;
+    if (!have) {
+        hv_mmu_walk(cpu, va, write ? HV_ACC_WRITE : HV_ACC_READ, el, &w);
+        if (!w.fsc) tlb_fill(cpu, va, el, &w);
+        have = !w.fsc;
+    }
+    if (have && (flags & HV_REFILL_SP)) spwin_fill(cpu, table, e, want);
+    walk_end(cpu);
+    if (!have) return 1;
     uint64_t tag = write ? e->write_tag : e->read_tag;
     if (cpu->m->stats_interval) cpu->m->stats.refills++;
     return tag != HV_TLB_INVALID && tag + HV_TLB_ADJ == (va & ~(uint64_t)PAGE_MASK) ? 0 : 1;
 }
 
-/* Put block b in this CPU's indirect-branch cache under its VA (b->va must be in
+/* Put block b in this CPU's indirect-branch cache under va, where it is mapped (va must be in
    the half its flags say: kernel blocks, kernel VAs). */
-void hv_ijc_fill(HvCpu *cpu, HvBlock *b) {
+void hv_ijc_fill(HvCpu *cpu, HvBlock *b, uint64_t va) {
     HvMachine *m = cpu->m;
     HvPerCpu *pcs = cpu->pc_state;
     int kernel = b->flags & HV_BLOCK_EL1;
     uint64_t *t = pcs->ijc + (size_t)(b->flags & (HV_IJC_TABLES - 1)) * (HV_IJC_TABLE_BYTES / 8);
-    uint64_t tag = b->va ^ cpu->ijc_salt[kernel];
+    uint64_t tag = va ^ cpu->ijc_salt[kernel];
     uint64_t *ent = t + (size_t)hv_ijc_index(tag) * 2;
     if (ent[0] != tag && ent[0]) ent[2] = ent[0], ent[3] = ent[1]; /* way 0's goes to way 1 (over this one's, if there) */
     ent[0] = tag;
     ent[1] = (uint64_t)(uintptr_t)b->code;
     pcs->ijc_tables_used |= 1u << (b->flags & (HV_IJC_TABLES - 1));
     {   /* the page's hint: which piece has a target now */
-        uint64_t key = ((b->va & ~(uint64_t)PAGE_MASK) ^ cpu->ijc_salt[kernel]) | 1, bit = 1ull << ((b->va >> 8) & 63);
+        uint64_t key = ((va & ~(uint64_t)PAGE_MASK) ^ cpu->ijc_salt[kernel]) | 1, bit = 1ull << ((va >> 8) & 63);
         __typeof__(pcs->ijc_hint[0][0]) *h = &pcs->ijc_hint[kernel][hint_slot(key)];
         if (h->key == key) h->bits |= bit;
         else if (!h->key) h->bits = bit, __atomic_store_n(&h->key, key, __ATOMIC_RELEASE);
         else if (h->key != ~0ull) h->bits = ~0ull, __atomic_store_n(&h->key, ~0ull, __ATOMIC_RELEASE);
     }
     /* The filters below are per page: the next fill is mostly in the same one. */
-    uint64_t pkey = (b->va & ~(uint64_t)PAGE_MASK) ^ cpu->ijc_salt[kernel] ^ 1;
+    uint64_t pkey = (va & ~(uint64_t)PAGE_MASK) ^ cpu->ijc_salt[kernel] ^ 1;
     if (pcs->last_fill[kernel] == pkey) return;
     if (!kernel) {
-        hv_ucode_add(cpu, b->va);
-        uint32_t h = (uint32_t)(b->va >> HV_TLB_PAGE_BITS) & 0xffff;
+        hv_ucode_add(cpu, va);
+        uint32_t h = (uint32_t)(va >> HV_TLB_PAGE_BITS) & 0xffff;
         pcs->ijc_pages[0][h >> 6] |= 1ull << (h & 63);
-        uint32_t ch = (uint32_t)(b->va >> 25) & 255, cid = (uint32_t)(cpu->ijc_salt[0] >> 48); /* the id after any reset in ucode_add */
+        uint32_t ch = (uint32_t)(va >> 25) & 255, cid = (uint32_t)(cpu->ijc_salt[0] >> 48); /* the id after any reset in ucode_add */
         pcs->cid_chunks[cid][ch >> 6] |= 1ull << (ch & 63);
     }
-    uint32_t k = hv_ijc_key(b->va, cpu->ijc_salt[kernel]);
+    uint32_t k = hv_ijc_key(va, cpu->ijc_salt[kernel]);
     if (!(pcs->ijc_keyed[k >> 6] >> (k & 63) & 1)) {
         pcs->ijc_keyed[k >> 6] |= 1ull << (k & 63);
         if (++pcs->ijc_keyed_count > (1u << 17)) { /* an eighth full: start the cache and the filter over */
@@ -881,7 +954,7 @@ void hv_ijc_fill(HvCpu *cpu, HvBlock *b) {
             pcs->ijc_keyed_count = 0;
         }
     }
-    pcs->last_fill[kernel] = (b->va & ~(uint64_t)PAGE_MASK) ^ cpu->ijc_salt[kernel] ^ 1; /* the salt after any reset above */
+    pcs->last_fill[kernel] = (va & ~(uint64_t)PAGE_MASK) ^ cpu->ijc_salt[kernel] ^ 1; /* the salt after any reset above */
 }
 
 /* An indirect-branch cache miss in translated code, before the dispatcher: if
@@ -892,10 +965,10 @@ void hv_ijc_fill(HvCpu *cpu, HvBlock *b) {
    fill that would reset the cache's filters goes to the dispatcher instead.
    flags: the block flags the branch was translated under (the target's too). */
 /* Does this CPU's TLB (the table for flags) map b's page where b came from? */
-static int tlb_maps_block(HvCpu *cpu, const HvBlock *b) {
+static int tlb_maps_block(HvCpu *cpu, const HvBlock *b, uint64_t va) {
     int table = !(b->flags & HV_BLOCK_EL1) ? 0 : (b->flags & HV_BLOCK_PAN) ? 2 : 1;
-    const HvTlbEntry *e = hv_tlb_ent(cpu, (b->va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
-    uint64_t page_va = b->va & ~(uint64_t)PAGE_MASK, page_pa = b->pa & ~(uint64_t)PAGE_MASK;
+    const HvTlbEntry *e = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
+    uint64_t page_va = va & ~(uint64_t)PAGE_MASK, page_pa = b->pa & ~(uint64_t)PAGE_MASK;
     return __atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED) == hv_exec_key(page_va, e->addend) &&
            (uint64_t)e->addend == (uint64_t)(uintptr_t)(b->ram->host + (page_pa - b->ram->pa)) - page_va;
 }
@@ -907,10 +980,10 @@ static int tlb_maps_block(HvCpu *cpu, const HvBlock *b) {
    hv_invalidate_code), then check b is still current. Both read-modify-writes and the load are sequentially
    consistent, against the generation bump and the note's exchange there: either the change sees this note, or this
    sees the new generation and caches nothing. */
-static int ijc_note_page(const HvBlock *b) {
+static int ijc_note_page(const HvBlock *b, uint64_t va) {
     HvRam *r = b->ram;
     if (!r || !r->ijc_va) return 1;
-    uint64_t pg = (b->pa - r->pa) >> HV_TLB_PAGE_BITS, v = (b->va & ~(uint64_t)PAGE_MASK) | 2;
+    uint64_t pg = (b->pa - r->pa) >> HV_TLB_PAGE_BITS, v = (va & ~(uint64_t)PAGE_MASK) | 2;
     uint64_t *slot = &r->ijc_va[pg];
     uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
     /* Noted already (v, or ~0): what this read saw is what the next change's exchange sees first, so that change
@@ -941,27 +1014,37 @@ void hv_ijc_drop_code_page(HvCpu *cpu, uint64_t v) {
     }
 }
 
-int hv_ijc_fill_checked(HvCpu *cpu, HvBlock *b) {
+int hv_ijc_fill_checked(HvCpu *cpu, HvBlock *b, uint64_t va) {
     HvPerCpu *p = cpu->pc_state;
     if (!p) {
-        hv_ijc_fill(cpu, b);
+        hv_ijc_fill(cpu, b, va);
         return 1;
     }
-    if (!ijc_note_page(b)) return 0;
+    if (!ijc_note_page(b, va)) return 0;
     __atomic_add_fetch(&p->ijc_seq, 1, __ATOMIC_SEQ_CST);
-    int ok = tlb_maps_block(cpu, b);
-    if (ok) hv_ijc_fill(cpu, b);
+    int ok = tlb_maps_block(cpu, b, va);
+    if (ok) hv_ijc_fill(cpu, b, va);
     __atomic_add_fetch(&p->ijc_seq, 1, __ATOMIC_RELEASE);
     return ok;
 }
 
-static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags);
+/* ---- address-free user blocks (HV_BLOCK_PIC) ---- */
 
-void *hv_ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
-    return ijc_resolve(cpu, va, flags);
+uint32_t hv_pic_flag(HvCpu *cpu, uint64_t va, uint32_t flags) {
+    if ((flags & HV_BLOCK_EL1) || !hv_knob[HV_K_PIC] || !cpu->pc_state || !cpu->m->chain || va >> 48) return 0;
+    if (((va ^ cpu->m->stop_pc) & ~(uint64_t)PAGE_MASK) == 0) return 0; /* a block must end at stop_pc */
+    return cpu->pc_state->pic_age[current_asid(cpu)] < hv_knob[HV_K_PIC] ? HV_BLOCK_PIC : 0;
 }
 
-static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
+void hv_pic_sample(HvCpu *cpu) {
+    if (!cpu->pc_state || hv_knob[HV_K_PIC] <= 0) return;
+    int asid = current_asid(cpu);
+    uint8_t *age = &cpu->pc_state->pic_age[asid];
+    if (*age == 255 || *age >= hv_knob[HV_K_PIC]) return;
+    if (++*age >= hv_knob[HV_K_PIC]) hv_ijc_drop_asid(cpu, (uint16_t)asid); /* its cached targets are address-free blocks */
+}
+
+void *hv_ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
     HvMachine *m = cpu->m;
     HvPerCpu *pcs = cpu->pc_state;
     int kernel = flags & HV_BLOCK_EL1;
@@ -992,15 +1075,17 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
     /* This CPU's small cache in front of the block hash first (as the dispatcher's lookup). */
     uint32_t j = (uint32_t)((va >> 2) ^ (va >> 18) ^ ((uint64_t)flags << 13)) & ((1u << HV_JC_BITS) - 1);
     HvBlock *b = pcs->jc[j].va == va ? pcs->jc[j].b : NULL;
-    if (!(b && b->pa == pa && b->flags == flags && b->gen == gen)) {
-        b = hv_block_find(m, hv_block_hash(va, pa, flags), va, pa, flags, gen);
+    uint32_t bflags = flags | hv_pic_flag(cpu, va, flags);
+    uint64_t bva = bflags & HV_BLOCK_PIC ? va & PAGE_MASK : va;
+    if (!(b && b->pa == pa && b->flags == bflags && b->gen == gen)) {
+        b = hv_block_find(m, hv_block_hash(bva, pa, bflags), bva, pa, bflags, gen);
         if (!b) FAIL(3);
 #undef FAIL
         pcs->jc[j].va = va, pcs->jc[j].b = b;
     }
     if (m->stats_interval) { /* what the fill replaces, as the dispatcher counts it */
         uint64_t *t = pcs->ijc + (size_t)(b->flags & (HV_IJC_TABLES - 1)) * (HV_IJC_TABLE_BYTES / 8);
-        uint64_t tag = b->va ^ cpu->ijc_salt[kernel];
+        uint64_t tag = va ^ cpu->ijc_salt[kernel];
         uint64_t old = t[(size_t)hv_ijc_index(tag) * 2];
         int k = !old ? 0 : (old >> 48) != (tag >> 48) ? 1 : 2;
         if (k == 1) {
@@ -1012,7 +1097,7 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
         if (!kernel) m->stats.light_region[(va - 0x180000000ull) < 0x100000000ull ? 0 : 1]++;
     }
     /* Cached only while the TLB still maps it, inside ijc_seq (see hv_ijc_fill_checked). */
-    if (!hv_ijc_fill_checked(cpu, b)) return 0;
+    if (!hv_ijc_fill_checked(cpu, b, va)) return 0;
     return b->code;
 }
 
@@ -1112,9 +1197,10 @@ static void switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
         return;
     }
     walk_begin(cpu, HV_WALK_ANY);
-    m->stats.tlb_flushes++;
+    HV_COUNT(cpu, tlb_flushes);
     uint32_t n = cpu->nuser_fills;
     cpu->nuser_fills = 0;
+    spwin_drop_half(cpu, 0);
     HvTlbStash *s = NULL;
     if (old && n <= HV_STASH_CAP) {
         for (int i = 0; i < HV_STASHES && !s; i++)

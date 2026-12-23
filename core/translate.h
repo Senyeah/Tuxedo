@@ -27,6 +27,9 @@ enum {
     HV_OP_WFE,         /* waits for the exclusive monitor's word to change (or a request); the block carries on */
 };
 
+#define HV_OP_MASK 0x7fu
+#define HV_OP_PIC  0x80u  /* with the op: pc is an offset from cpu->pic_page */
+
 #define HV_MAX_BLOCK_INSNS 128
 
 /* Translates guest code starting at b->va (b->pa, b->flags filled in) into the

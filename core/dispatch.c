@@ -76,19 +76,10 @@ static void unpark(HvCpu *cpu) {
         while (m->stw_active) pthread_cond_wait(&m->stw_cv, &m->stw_mu);
         pthread_mutex_unlock(&m->stw_mu);
     }
+    if (__atomic_load_n(&m->kick_idle, __ATOMIC_SEQ_CST)) hv_kicker_wake(m);
     __atomic_store_n(&p->tlb_live, 1, __ATOMIC_SEQ_CST);
     hv_cpu_process_requests(cpu); /* what came in while it was parked */
 }
-
-static uint32_t block_flags(HvCpu *cpu) {
-    uint32_t flags = cpu->el ? HV_BLOCK_EL1 : 0;
-    if (cpu->el && cpu->spsel) flags |= HV_BLOCK_SPX;
-    if (cpu->el && (cpu->pstate_extra & HV_PSTATE_PAN)) flags |= HV_BLOCK_PAN;
-    uint32_t fpen = (cpu->cpacr_el1 >> 20) & 3;
-    if (fpen == 0 || fpen == 2 || (fpen == 1 && cpu->el == 0)) flags |= HV_BLOCK_FPOFF;
-    return flags;
-}
-
 
 /* Finding a block is lock-free (blocks are only ever added, with a release
    store, until a flush, which stops every CPU); making one takes the
@@ -122,11 +113,15 @@ static void block_dump(const HvBlock *b, const uint32_t *code) {
     pthread_mutex_unlock(&mu);
 }
 
-static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, const uint32_t *code, uint32_t avail) {
+/* own: the exit that led here is of a block made for its own address, and only such a block can be chained to it. */
+static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, const uint32_t *code, uint32_t avail, int own) {
     HvMachine *m = cpu->m;
     uint32_t j = (uint32_t)((va >> 2) ^ (va >> 18) ^ ((uint64_t)flags << 13)) & ((1u << HV_JC_BITS) - 1);
     __typeof__(cpu->pc_state->jc[0]) *jc = cpu->pc_state->jc;
     HvBlock *c = jc[j].va == va ? jc[j].b : NULL;
+    if (!own) flags |= hv_pic_flag(cpu, va, flags);
+    const uint64_t at = va; /* where it is mapped; va is the block's name from here on */
+    if (flags & HV_BLOCK_PIC) va &= (1ull << HV_TLB_PAGE_BITS) - 1;
     if (c && c->pa == pa && c->flags == flags && c->ram->page_gen[c->pg] == c->gen) return c;
     uint32_t h = hash_of(va, pa, flags);
     HvRam *ram = hv_ram_lookup(m, pa);
@@ -134,7 +129,7 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
     uint32_t gen = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_ACQUIRE);
     HvBlock *b = find(m, h, va, pa, flags, gen);
     if (b) {
-        jc[j].va = va, jc[j].b = b;
+        jc[j].va = at, jc[j].b = b;
         return b;
     }
 
@@ -186,7 +181,7 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
     b = find(m, h, va, pa, flags, gen); /* another CPU may have just made it: ours is dropped (its space stays used until a flush) */
     if (b) {
         pthread_mutex_unlock(&m->tr_mu);
-        jc[j].va = va, jc[j].b = b;
+        jc[j].va = at, jc[j].b = b;
         return b;
     }
     if ((uint32_t)m->nblocks >= m->max_blocks || m->flush_pending) {
@@ -273,38 +268,6 @@ static uint32_t wfe(HvCpu *cpu) {
     return 0;
 }
 
-/* After an SVC or ERET, the block the CPU goes to next, if the dispatcher has
-   nothing to do first: no request, interrupt or timer due, no flush, and the
-   block in this CPU's indirect-branch cache for the new state. hv_helper then
-   resumes there instead of leaving (a hundred thousand round trips a second). */
-static void *fast_resume(HvCpu *cpu) {
-    static int off = -1; /* HV_NO_FAST_RESUME: every exception and return goes through the dispatcher */
-    if (off < 0) off = getenv("HV_NO_FAST_RESUME") != NULL;
-    HvMachine *m = cpu->m;
-    HvPerCpu *p = cpu->pc_state;
-    if (off || !m->chain || m->trace || m->log >= 2 || !p || cpu->pc == m->stop_pc || cpu->halted || cpu->off) { if (m->stats_interval) m->stats.fr_fail[0]++; return NULL; }
-    if (__atomic_load_n(&cpu->exit_req, __ATOMIC_RELAXED) || __atomic_load_n(&m->flush_pending, __ATOMIC_RELAXED) ||
-        __atomic_load_n(&m->stw_active, __ATOMIC_RELAXED)) {
-        if (m->stats_interval) m->stats.fr_fail[1]++;
-        return NULL;
-    }
-    if ((p->irq_line && !(cpu->daif & HV_PSTATE_I)) || (p->fiq_line && !(cpu->daif & HV_PSTATE_F))) { if (m->stats_interval) m->stats.fr_fail[2]++; return NULL; }
-    if (cpu->timer_due && mach_absolute_time() >= cpu->timer_due) { if (m->stats_interval) m->stats.fr_fail[3]++; return NULL; }
-    uint32_t flags = block_flags(cpu);
-    int kernel = flags & HV_BLOCK_EL1;
-    uint64_t va = cpu->pc;
-    if ((int)((va >> 55) & 1) != kernel || (va & 3)) return NULL;
-    uint64_t tag = va ^ cpu->ijc_salt[kernel];
-    uint64_t *ent = p->ijc + (size_t)(flags & (HV_IJC_TABLES - 1)) * (HV_IJC_TABLE_BYTES / 8) + (size_t)hv_ijc_index(tag) * 2;
-    void *code = ent[0] == tag ? (void *)(uintptr_t)ent[1] : ent[2] == tag ? (void *)(uintptr_t)ent[3] : NULL;
-    if (!code) code = hv_ijc_resolve(cpu, va, flags); /* made already but not cached: cache it */
-    if (code) {
-        cpu->exit_reason = HV_EXIT_BRANCH;
-        if (m->stats_interval) m->stats.fast_resumes++;
-    } else if (m->stats_interval) m->stats.fr_fail[4]++;
-    return code;
-}
-
 /* Blocks call this through hv_helper_entry. Returns 1 to leave the block. */
 static uint64_t reg_hist[65536]; /* --stats: MRS/MSR/SYS by op0:op1:CRn:CRm:op2; reads low, writes high 32 bits */
 
@@ -344,7 +307,7 @@ uint32_t hv_helper(HvCpu *cpu, const HvHelperInfo *info_in) {
     /* An exception just taken (an abort, an undefined instruction, a trap): its
        vector's block, as after an SVC. */
     if (r && cpu->exit_reason == HV_EXIT_EXCEPTION) {
-        void *code = fast_resume(cpu);
+        void *code = hv_fast_resume(cpu, NULL);
         if (code) {
             cpu->helper_ret = (uint64_t)(uintptr_t)code;
             return 0;
@@ -355,14 +318,15 @@ uint32_t hv_helper(HvCpu *cpu, const HvHelperInfo *info_in) {
 
 static uint32_t helper(HvCpu *cpu, const HvHelperInfo *info_in) {
     HvHelperInfo info_copy = *info_in;
-    info_copy.op &= 0xff; /* the rest: hv_helper_thunk's refill flags */
+    if (info_copy.op & HV_OP_PIC) info_copy.pc += cpu->pic_page;
+    info_copy.op &= HV_OP_MASK; /* the rest: hv_helper_thunk's refill flags */
     const HvHelperInfo *info = &info_copy;
     if (info->op < 12 && cpu->m->stats_interval) cpu->m->stats.helper[info->op]++;
     if (cpu->m->stats_interval && (info->op == HV_OP_MRS || info->op == HV_OP_MSR || info->op == HV_OP_SYS))
         reg_hist[(info->insn >> 5) & 0xffff] += info->op == HV_OP_MRS ? 1 : 1ull << 32;
     switch (info->op) {
     case HV_OP_MEM:
-        cpu->m->stat_slow_mem++;
+        HV_COUNT(cpu, slow_mem);
         if (cpu->m->stats_interval) { /* --stats: which kinds of access take the slow path */
             HvMemOp op;
             if (hv_mem_decode(info->insn, &op) == 0 && op.kind < 12) cpu->m->stats.slow_kind[op.kind]++;
@@ -385,7 +349,7 @@ static uint32_t helper(HvCpu *cpu, const HvHelperInfo *info_in) {
     }
     case HV_OP_ERET: {
         hv_eret(cpu);
-        void *code = fast_resume(cpu);
+        void *code = hv_fast_resume(cpu, NULL);
         if (code) {
             cpu->helper_ret = (uint64_t)(uintptr_t)code;
             return 0;
@@ -416,6 +380,7 @@ void hv_debug_el0_in_kernel(HvCpu *cpu, const char *what) {
     {
         {
             HvMachine *m = cpu->m;
+            const HvCpuStats *st = &cpu->pc_state->st;
             uint32_t *host = (uint32_t *)(uintptr_t)cpu->helper_ret; /* the block's blr into hv_helper_entry */
             int lo = 0, hi = m->nblocks - 1;
             while (lo < hi) {
@@ -428,24 +393,39 @@ void hv_debug_el0_in_kernel(HvCpu *cpu, const char *what) {
                             "miss site %llx\n  recent:", b ? (unsigned long long)b->va : 0ull, b ? b->flags : 0, lo, m->nblocks,
                     (unsigned long long)m->stats.block_flushes, (unsigned long long)cpu->last_stub,
                     (unsigned long long)cpu->miss_site);
-            for (int k = 15; k >= 0; k--) fprintf(stderr, " %llx", (unsigned long long)m->stats.recent[(m->stats.nrecent - 1 - k) & 15]);
+            for (int k = 15; k >= 0; k--) fprintf(stderr, " %llx", (unsigned long long)st->recent[(st->nrecent - 1 - k) & 15]);
             fprintf(stderr, "\n  (%s) el changes, oldest first:\n", what);
             for (int k = 15; k >= 0; k--) {
-                uint32_t i = (m->stats.nelchg - 1 - k) & 15;
-                if (m->stats.elchg[i].kind == 9)
-                    fprintf(stderr, "    eret at %llx from el%u to %llx spsr %llx\n", (unsigned long long)m->stats.elchg[i].from,
-                            m->stats.elchg[i].el, (unsigned long long)m->stats.elchg[i].to, (unsigned long long)m->stats.elchg[i].spsr);
+                uint32_t i = (st->nelchg - 1 - k) & 15;
+                if (st->elchg[i].kind == 9)
+                    fprintf(stderr, "    eret at %llx from el%u to %llx spsr %llx\n", (unsigned long long)st->elchg[i].from,
+                            st->elchg[i].el, (unsigned long long)st->elchg[i].to, (unsigned long long)st->elchg[i].spsr);
                 else
-                    fprintf(stderr, "    exception type %u esr %llx from el%u pc %llx (spsr %llx)\n", m->stats.elchg[i].kind,
-                            (unsigned long long)m->stats.elchg[i].to, m->stats.elchg[i].el,
-                            (unsigned long long)m->stats.elchg[i].from, (unsigned long long)m->stats.elchg[i].spsr);
+                    fprintf(stderr, "    exception type %u esr %llx from el%u pc %llx (spsr %llx)\n", st->elchg[i].kind,
+                            (unsigned long long)st->elchg[i].to, st->elchg[i].el,
+                            (unsigned long long)st->elchg[i].from, (unsigned long long)st->elchg[i].spsr);
             }
         }
     }
 }
 
+/* The longest WFI sleep, in counter ticks: a wake-up costs the phone far more than the few microseconds it runs. CPU 0
+   polls the devices, and a few settings (the display mode, the clock's alarm) wait for that poll, so it sleeps 100 ms at
+   most, and 10 ms for a while after a device woke it. The others poll nothing: 1 s.
+   HV_IDLE_CAP: another long sleep in ms for all, -1 for always 10 ms. */
+#define NAPS_BEFORE_LONG 20
+static uint64_t wfi_cap(HvCpu *cpu) {
+    int knob = hv_knob[HV_K_IDLECAP];
+    if (knob < 0) return 240000;
+    if (!cpu->index && __atomic_load_n(&cpu->pc_state->idle_naps, __ATOMIC_RELAXED) < NAPS_BEFORE_LONG) {
+        __atomic_add_fetch(&cpu->pc_state->idle_naps, 1, __ATOMIC_RELAXED);
+        return 240000;
+    }
+    return knob ? (uint64_t)knob * 24000 : cpu->index ? 24000000 : 2400000;
+}
+
 /* WFI: sleep until an interrupt is pending (masked or not) or the next timer
-   event, at most 10 ms. WFI may complete early, so the guest just runs again
+   event, at most wfi_cap. WFI may complete early, so the guest just runs again
    if nothing happened. */
 static int wait_for_interrupt(HvCpu *cpu) {
     HvMachine *m = cpu->m;
@@ -454,8 +434,13 @@ static int wait_for_interrupt(HvCpu *cpu) {
     if (p->irq_line || p->fiq_line) return 0;
     if (!m->tick) return -1; /* nothing could ever wake us */
     uint64_t now = mach_absolute_time();
-    uint64_t wait_ticks = deadline && deadline > now ? deadline - now : 240000; /* the counter runs at 24 MHz */
-    if (wait_ticks > 240000) wait_ticks = 240000;
+    uint64_t cap = wfi_cap(cpu);
+    if (deadline && deadline <= now) { /* it came between the tick and here: a sleep would run to the cap */
+        m->tick(m, cpu);
+        return 0;
+    }
+    uint64_t wait_ticks = deadline ? deadline - now : cap; /* the counter runs at 24 MHz */
+    if (wait_ticks > cap) wait_ticks = cap;
     uint64_t t0 = mach_absolute_time();
     /* Sleep until the next timer event or until a device thread has work for us. */
     hv_big_unlock(m); /* let the other CPUs run while this one sleeps */
@@ -493,8 +478,6 @@ static int wait_for_interrupt(HvCpu *cpu) {
     __atomic_store_n(&p->in_wfi, 0, __ATOMIC_RELAXED);
     hv_big_lock(m); /* parked meanwhile: the holder may wait for this CPU (see run_loop) */
     unpark(cpu);
-    m->stats.wfi++;
-    m->stats.wfi_ticks += mach_absolute_time() - t0;
     p->wfi++;
     p->wfi_ticks += mach_absolute_time() - t0;
     m->tick(m, cpu);
@@ -598,6 +581,7 @@ static void print_stats(HvCpu *cpu, int force) {
         return;
     }
     double dt = (double)(now - last_t) / 24e6;
+    hv_stats_fold(m);
     HvStats *s = &m->stats;
 #define RATE(f) ((double)(s->f - last.f) / dt)
     fprintf(stderr,
@@ -799,10 +783,11 @@ static void chain(HvMachine *m, uint64_t *slot, HvBlock *b) {
         pthread_mutex_unlock(&m->tr_mu);
         return;
     }
-    __atomic_store_n(slot, (uint64_t)(uintptr_t)b->code, __ATOMIC_RELEASE);
+    uint32_t *to = hv_block_inner(b); /* the same page, so an address-free block's page is set already */
+    __atomic_store_n(slot, (uint64_t)(uintptr_t)to, __ATOMIC_RELEASE);
     /* And the stub's B, when the target is in its range: a direct branch, no load. */
     uint32_t *site = m->slot_site[slot - m->slots];
-    int64_t off = site ? b->code - site : 0;
+    int64_t off = site ? to - site : 0;
     if (site && off >= -(1 << 25) && off < (1 << 25)) {
         uint32_t insn = 0x14000000u | (uint32_t)(off & 0x3ffffff);
         hv_jit_write(&m->jit, site, &insn, 4);
@@ -811,7 +796,7 @@ static void chain(HvMachine *m, uint64_t *slot, HvBlock *b) {
     uint32_t *cond = m->slot_cond[idx];
     if (cond) { /* the conditional branch to that stub, too */
         uint32_t insn = *cond;
-        if (hv_branch_retarget(&insn, b->code - cond)) {
+        if (hv_branch_retarget(&insn, to - cond)) {
             hv_jit_write(&m->jit, cond, &insn, 4);
             hv_jit_finish(&m->jit, cond, 1);
         }
@@ -991,7 +976,7 @@ static int run_loop(HvCpu *cpu, int one) {
     HvBlock *prev_b = NULL;
     uint64_t *pending_chain = NULL;
     uint64_t chain_pc = 0;    /* where that exit was going, and in which state */
-    uint32_t chain_flags = 0;
+    uint32_t chain_flags = 0; /* HV_BLOCK_PIC included: the two kinds do not chain to each other */
     uint32_t last_reason = HV_EXIT_BRANCH;
     hv_self = cpu;
     unpark(cpu);
@@ -1026,6 +1011,7 @@ static int run_loop(HvCpu *cpu, int one) {
         /* Ticks take the device lock, so not every few blocks: on a kick (the 1 ms
            kicker, a device with work for CPU 0, an interrupt raised for this
            CPU) or once this CPU's own timer is due. */
+        if (kicked) hv_pic_sample(cpu);
         if (m->tick && (kicked || (++since_tick >= 64 && (since_tick = 0, next_due && mach_absolute_time() >= next_due)))) {
             since_tick = 0;
             next_due = m->tick(m, cpu);
@@ -1047,7 +1033,7 @@ static int run_loop(HvCpu *cpu, int one) {
                         last_reason, why, (unsigned long long)cpu->miss_site, (unsigned long long)cpu->elr_el1,
                         (unsigned long long)cpu->spsr_el1, (unsigned long long)cpu->x[30], (unsigned long long)m->stats.fast_resumes);
                 for (int k = 0; k < 16; k++)
-                    fprintf(stderr, " %llx", (unsigned long long)m->stats.recent[(m->stats.nrecent + k) & 15]);
+                    fprintf(stderr, " %llx", (unsigned long long)cpu->pc_state->st.recent[(cpu->pc_state->st.nrecent + k) & 15]);
                 fprintf(stderr, "\n");
             }
         }
@@ -1073,15 +1059,15 @@ static int run_loop(HvCpu *cpu, int one) {
             continue;
         }
         last_fault = ~0ull;
-        uint64_t flushes = m->stats.block_flushes;
-        HvBlock *b = lookup(cpu, cpu->pc, pa, block_flags(cpu), code, avail);
+        uint32_t flushes = __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST); /* one more at every full flush */
+        HvBlock *b = lookup(cpu, cpu->pc, pa, hv_block_flags(cpu), code, avail, pending_chain && !(chain_flags & HV_BLOCK_PIC));
         /* A full flush while translating freed the slot the last exit came through,
            and new blocks may have it now: chaining it would rewrite one of theirs. */
-        if (m->stats.block_flushes != flushes) pending_chain = NULL;
+        if (__atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST) != flushes) pending_chain = NULL;
         if (!b) {
             /* Everything is about to be dropped, or just was (another CPU may have
                done the flush this lookup asked for): try again after. */
-            if (m->flush_pending || __atomic_load_n(&m->stw_active, __ATOMIC_SEQ_CST) || m->stats.block_flushes != flushes) continue;
+            if (m->flush_pending || __atomic_load_n(&m->stw_active, __ATOMIC_SEQ_CST) || __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST) != flushes) continue;
             fprintf(stderr, "tuxvm: cannot translate block at %llx\n", (unsigned long long)cpu->pc);
             park(cpu);
             return HV_EXIT_UNSUPPORTED;
@@ -1089,10 +1075,10 @@ static int run_loop(HvCpu *cpu, int one) {
         /* Remember it for indirect branches (not the tests' stop PC: that must reach us). */
         /* EL0 tables only hold user VAs and EL1 tables kernel VAs, so each half has its own salt. */
         int kernel = b->flags & HV_BLOCK_EL1;
-        if (m->chain && b->va != m->stop_pc && (int)((b->va >> 55) & 1) == kernel) {
+        if (m->chain && cpu->pc != m->stop_pc && (int)((cpu->pc >> 55) & 1) == kernel) {
             HvPerCpu *pcs = cpu->pc_state;
             uint64_t *t = pcs->ijc + (size_t)(b->flags & (HV_IJC_TABLES - 1)) * (HV_IJC_TABLE_BYTES / 8);
-            uint64_t tag = b->va ^ cpu->ijc_salt[kernel];
+            uint64_t tag = cpu->pc ^ cpu->ijc_salt[kernel];
             uint64_t *ent = t + (size_t)hv_ijc_index(tag) * 2;
             if (why == 5 && (ent[0] == tag || ent[2] == tag)) {
                 why = 4; /* it was cached: not a miss */
@@ -1139,18 +1125,18 @@ static int run_loop(HvCpu *cpu, int one) {
                 }
                 m->stats.fill_kind[kind]++;
             }
-            if (hv_ijc_fill_checked(cpu, b) && m->stats_interval) m->stats.ijc_fills++;
+            if (hv_ijc_fill_checked(cpu, b, cpu->pc) && m->stats_interval) m->stats.ijc_fills++;
         }
         /* The block before left through a chainable direct branch to this one: link them. */
         /* Only if nothing in between (an abort, an interrupt) sent the CPU elsewhere. */
-        if (pending_chain && !m->trace && b->va == chain_pc && b->flags == chain_flags) chain(m, pending_chain, b);
+        if (pending_chain && !m->trace && cpu->pc == chain_pc && b->flags == chain_flags) chain(m, pending_chain, b);
         pending_chain = NULL;
         if (m->trace) fprintf(stderr, "block %llx el%u\n", (unsigned long long)cpu->pc, cpu->el);
         if (m->log >= 4 && host_pointer_check(cpu, prev_pc)) return HV_EXIT_UNSUPPORTED;
         prev_pc = cpu->pc;
         prev_b = b;
         if (m->stats_interval) m->stats.why[why]++;
-        m->stats.recent[m->stats.nrecent++ & 15] = cpu->pc | cpu->el;
+        cpu->pc_state->st.recent[cpu->pc_state->st.nrecent++ & 15] = cpu->pc | cpu->el;
         if (why == 5 && m->stats_interval) {
             int kind = 6;
             /* A plain walk: fetching could raise an abort in the guest. */
@@ -1172,16 +1158,16 @@ static int run_loop(HvCpu *cpu, int one) {
         cpu->exit_reason = HV_EXIT_BRANCH;
         cpu->last_stub = 0;
         cpu->icount++;
-        m->stats.blocks++;
-        if (m->stats_interval && cpu->index == 0 && (m->stats.blocks & 0xffff) == 0) print_stats(cpu, 0);
+        cpu->pc_state->st.blocks++;
+        if (m->stats_interval && cpu->index == 0 && (cpu->pc_state->st.blocks & 0xffff) == 0) print_stats(cpu, 0);
         if (m->gen_checks && ((uint64_t)(b->code - m->jit.base) >= m->jit.used || b->jit_gen != __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST)))
             fprintf(stderr, "tuxvm: cpu %u entering %p (rx+%llx, used %llx) for va %llx: block gen %u, now %u, maker %u\n", cpu->index, (void *)b->code, (unsigned long long)(b->code - m->jit.base) * 4, (unsigned long long)m->jit.used * 4, (unsigned long long)b->va, b->jit_gen, m->jit_gen, b->maker);
         hv_enter(cpu, b->code);
 
         if (cpu->exit_reason == HV_EXIT_BRANCH && cpu->last_stub && m->chain) {
-            pending_chain = (uint64_t *)cpu->last_stub;
+            pending_chain = (uint64_t *)(cpu->last_stub & ~1ull);
             chain_pc = cpu->pc;
-            chain_flags = block_flags(cpu); /* the exiting block's state (a block ends where its state changes) */
+            chain_flags = hv_block_flags(cpu) | (cpu->last_stub & 1 ? HV_BLOCK_PIC : 0); /* the exiting block's state (a block ends where its state changes) */
         }
         last_reason = cpu->exit_reason;
         switch (cpu->exit_reason) {

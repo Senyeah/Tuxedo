@@ -19,6 +19,11 @@ void hv_enter(HvCpu *cpu, void *block);
 void hv_fp_enter(HvCpu *cpu);
 void hv_fp_leave(HvCpu *cpu);
 
+/* The HV_BLOCK_* state blocks for this CPU are translated under now. */
+uint32_t hv_block_flags(HvCpu *cpu);
+/* After an exception or return: the next block's code, or NULL if the dispatcher has something to do first.
+   *looked_up: it was not in this CPU's own branch cache. */
+void *hv_fast_resume(HvCpu *cpu, int *looked_up);
 void hv_debug_el0_in_kernel(HvCpu *cpu, const char *what);
 
 #endif

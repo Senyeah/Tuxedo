@@ -18,10 +18,9 @@
 // reloads x0 itself), or the helper asked to leave and we go out through hv_exit.
 
 #define CPU_NZCV 0x108
-#define CPU_V 0x140
-#define CPU_FPCR 0x340
-#define CPU_FPSR 0x348
-#define CPU_HELPER_RET 0x358
+#define CPU_FPCR 0x518
+#define CPU_FPSR 0x520
+#define CPU_HELPER_RET 0x530
 #define CPU_HELPER_FROM 0x510
 #define CPU_SP 0xf8
 #define CPU_HOST_SP 0x410
@@ -31,12 +30,22 @@
 #define CPU_LAST_STUB 0x3c8
 #define CPU_REFILL_RET 0x438
 #define CPU_IJC_SALT 0x3d8
+#define CPU_PIC_PAGE 0x5a0
 #define CPU_IJC_TAB 0x440
 #define CPU_MISS_SITE 0x3e8
 #define IJC_BITS 18
 
     .text
     .p2align 2
+
+// x15 = cpu->pc ^ the user salt: what every jump to a block but a chained one gives it (HV_BLOCK_PIC in machine.h).
+// Uses x7.
+.macro ENTRY_TAG
+    ldr x15, [x28, #CPU_PC]
+    ldr x7, [x28, #CPU_IJC_SALT]
+    eor x15, x15, x7
+.endm
+
     .globl _hv_enter
     .globl _hv_exit
     .globl _hv_helper_entry
@@ -44,6 +53,8 @@
     .globl _hv_chain_thunk
     .globl _hv_ijc_thunk
     .globl _hv_xjump_thunk
+    .globl _hv_svc_thunk
+    .globl _hv_eret_thunk
     .globl _hv_fp_enter
     .globl _hv_fp_leave
 
@@ -68,44 +79,44 @@
 .macro SAVE_FLAGS_FP
     mrs x0, nzcv
     str x0, [x28, #CPU_NZCV]
-    stp q0, q1, [x28, #320]
-    stp q2, q3, [x28, #352]
-    stp q4, q5, [x28, #384]
-    stp q6, q7, [x28, #416]
-    stp q8, q9, [x28, #448]
-    stp q10, q11, [x28, #480]
-    stp q12, q13, [x28, #512]
-    stp q14, q15, [x28, #544]
-    stp q16, q17, [x28, #576]
-    stp q18, q19, [x28, #608]
-    stp q20, q21, [x28, #640]
-    stp q22, q23, [x28, #672]
-    stp q24, q25, [x28, #704]
-    stp q26, q27, [x28, #736]
-    stp q28, q29, [x28, #768]
-    stp q30, q31, [x28, #800]
+    stp q0, q1, [x28, #416]
+    stp q2, q3, [x28, #448]
+    stp q4, q5, [x28, #480]
+    stp q6, q7, [x28, #512]
+    stp q8, q9, [x28, #544]
+    stp q10, q11, [x28, #576]
+    stp q12, q13, [x28, #608]
+    stp q14, q15, [x28, #640]
+    stp q16, q17, [x28, #672]
+    stp q18, q19, [x28, #704]
+    stp q20, q21, [x28, #736]
+    stp q22, q23, [x28, #768]
+    stp q24, q25, [x28, #800]
+    stp q26, q27, [x28, #832]
+    stp q28, q29, [x28, #864]
+    stp q30, q31, [x28, #896]
 .endm
 
 // Uses x0 and x1 as temporaries. FPCR and FPSR are not here: reading or writing
 // them stalls the pipeline, so the guest's values simply stay in the host
 // registers for as long as hv_run runs (see hv_fp_enter/hv_fp_leave).
 .macro LOAD_FLAGS_FP
-    ldp q0, q1, [x28, #320]
-    ldp q2, q3, [x28, #352]
-    ldp q4, q5, [x28, #384]
-    ldp q6, q7, [x28, #416]
-    ldp q8, q9, [x28, #448]
-    ldp q10, q11, [x28, #480]
-    ldp q12, q13, [x28, #512]
-    ldp q14, q15, [x28, #544]
-    ldp q16, q17, [x28, #576]
-    ldp q18, q19, [x28, #608]
-    ldp q20, q21, [x28, #640]
-    ldp q22, q23, [x28, #672]
-    ldp q24, q25, [x28, #704]
-    ldp q26, q27, [x28, #736]
-    ldp q28, q29, [x28, #768]
-    ldp q30, q31, [x28, #800]
+    ldp q0, q1, [x28, #416]
+    ldp q2, q3, [x28, #448]
+    ldp q4, q5, [x28, #480]
+    ldp q6, q7, [x28, #512]
+    ldp q8, q9, [x28, #544]
+    ldp q10, q11, [x28, #576]
+    ldp q12, q13, [x28, #608]
+    ldp q14, q15, [x28, #640]
+    ldp q16, q17, [x28, #672]
+    ldp q18, q19, [x28, #704]
+    ldp q20, q21, [x28, #736]
+    ldp q22, q23, [x28, #768]
+    ldp q24, q25, [x28, #800]
+    ldp q26, q27, [x28, #832]
+    ldp q28, q29, [x28, #864]
+    ldp q30, q31, [x28, #896]
     ldr x0, [x28, #CPU_NZCV]
     msr nzcv, x0
 .endm
@@ -143,7 +154,7 @@ _hv_enter:
     mov x28, x0
     LOAD_FLAGS_FP
     LOAD_X1_X30
-    ldr x15, [sp, #160]
+    ldr x6, [sp, #160]
     // From here the SP register holds the guest's SP (a guest address: nothing
     // may push onto it). The host's is kept in the HvCpu until the block leaves.
     mov x0, sp
@@ -153,8 +164,9 @@ _hv_enter:
     ldr x0, [x28, #0]
     // Another CPU may have just written the block: its writes and cache
     // invalidation are done, but this core must not run what it fetched before.
+    ENTRY_TAG
     isb
-    br x15
+    br x6
 
 _hv_exit:
     // x0, x1 and pc are already in the HvCpu. Back to the host's stack first.
@@ -206,10 +218,11 @@ _hv_helper_entry:
     ldr x15, [x28, #CPU_HELPER_RET]
     ldr x0, [x28]
     ret x15
-1:  ldr x15, [x28, #CPU_HELPER_RET]
+1:  ldr x6, [x28, #CPU_HELPER_RET]
     ldr x0, [x28]
+    ENTRY_TAG
     isb                           // the next block may be one another CPU just wrote (see hv_enter)
-    ret x15
+    ret x6
 
 // Shared tails of translated code, so each call site is a few words (the
 // stub's data follows its blr; blocks reach these through HvCpu, not BL, since
@@ -284,10 +297,17 @@ _hv_chain_thunk:
     ldr x15, [x6]
     cbz x15, 2f
     ret x15
-2:  str x6, [x28, #CPU_LAST_STUB]
+2:  ldr w15, [x7, #8]             // bit 0: an address-free block's exit
+    and x15, x15, #1
+    orr x6, x6, x15
+    str x6, [x28, #CPU_LAST_STUB]
 1:  stp x0, x1, [x28]
     ldr x0, [x7, #8]
-    str x0, [x28, #CPU_PC]
+    tbz x0, #0, 4f
+    ldr x1, [x28, #CPU_PIC_PAGE]  // its target is an offset
+    add x0, x0, x1
+    sub x0, x0, #1
+4:  str x0, [x28, #CPU_PC]
     ldr x1, [x28, #CPU_EXIT]
     br x1
 
@@ -332,6 +352,8 @@ _hv_ijc_thunk:
     ldr x7, [x28, #0x130]
     ldr x30, [x28, #240]
     cbz x6, 1f
+    ldr x15, [x28, #CPU_IJC_SALT] // x15 as a hit in the branch cache leaves it (ENTRY_TAG)
+    eor x15, x15, x7
     isb                           // a block found in the hash may be one another CPU just wrote
     ret x6
 1:  ldr x15, [x28, #CPU_REFILL_RET]
@@ -365,11 +387,13 @@ _hv_xjump_thunk:
     eor x15, x15, x7
     cbnz x15, 6f
     ldr x6, [x6, #8]
+    mov x15, x7                   // the tag, where every block may look for it
     br x6
 6:  ldr x15, [x6, #16]
     eor x15, x15, x7
     cbnz x15, 1f
     ldr x6, [x6, #24]
+    mov x15, x7
     br x6
 1:  // a miss: as hv_ijc_thunk, then leave if the block is not made yet
     ldr x7, [x28, #CPU_REFILL_RET]
@@ -409,6 +433,9 @@ _hv_xjump_thunk:
     ldr x30, [x28, #240]
     ldr x7, [x28, #CPU_REFILL_RET]
     cbz x6, 3f
+    ldr x15, [x7, #8]
+    ldr x7, [x28, #CPU_IJC_SALT]
+    eor x15, x15, x7
     isb                           // as in hv_ijc_thunk
     br x6
 3:  stp x0, x1, [x28]             // leave with pc = the target (and the guest's x30: hv_exit saves it)
@@ -417,6 +444,62 @@ _hv_xjump_thunk:
     str xzr, [x28, #CPU_MISS_SITE]
     ldr x1, [x28, #CPU_EXIT]
     br x1
+
+// hv_svc_thunk, hv_eret_thunk: an SVC or ERET at a block's end. The site did `str x30, [x28, #x30]`, `adr x6, info` and
+// `br`. hv_light_exception does it with the guest's SIMD and callee-saved registers left in place, and names the next
+// block; one copy each, so the CPU predicts where system calls and returns go apart.
+.macro LIGHT_EXCEPTION
+    str x6, [x28, #0x130]         // spill[3]: free at a block's end
+    stp x0, x1, [x28, #0]
+    stp x2, x3, [x28, #16]
+    stp x4, x5, [x28, #32]
+    stp x8, x9, [x28, #64]
+    stp x10, x11, [x28, #80]
+    stp x12, x13, [x28, #96]
+    str x14, [x28, #112]
+    stp x16, x17, [x28, #128]
+    mrs x15, nzcv
+    str x15, [x28, #CPU_NZCV]
+    mov x15, sp
+    str x15, [x28, #CPU_SP]
+    ldr x15, [x28, #CPU_HOST_SP]
+    mov sp, x15
+    mov x0, x28
+    mov x1, x6
+    bl _hv_light_exception
+    mov x6, x0
+    ENTRY_TAG
+    ldr x0, [x28, #CPU_SP]        // the new EL's stack and flags
+    mov sp, x0
+    ldr x0, [x28, #CPU_NZCV]
+    msr nzcv, x0
+    ldp x0, x1, [x28, #0]
+    ldp x2, x3, [x28, #16]
+    ldp x4, x5, [x28, #32]
+    ldp x8, x9, [x28, #64]
+    ldp x10, x11, [x28, #80]
+    ldp x12, x13, [x28, #96]
+    ldr x14, [x28, #112]
+    ldp x16, x17, [x28, #128]
+    ldr x30, [x28, #240]
+    cbz x6, 3f
+    tbnz x6, #0, 2f
+    br x6
+2:  sub x6, x6, #1
+    cbz x6, 4f
+    isb                           // as in hv_ijc_thunk
+    br x6
+4:  ldr x1, [x28, #CPU_EXIT]      // x0, x1 and pc are in the HvCpu
+    br x1
+3:  ldr x0, [x28, #0x130]         // the full helper: it never comes back here, so x30 is only not the next block's address
+    mov x30, x0
+    b _hv_helper_entry
+.endm
+
+_hv_svc_thunk:
+    LIGHT_EXCEPTION
+_hv_eret_thunk:
+    LIGHT_EXCEPTION
 
 // hv_fp_enter(cpu): the guest's FPCR and FPSR into the host registers.
 _hv_fp_enter:

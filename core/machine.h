@@ -58,6 +58,16 @@ typedef struct HvBlock {
 #define HV_BLOCK_FPOFF 2u        /* CPACR_EL1.FPEN traps FP/SIMD at this EL */
 #define HV_BLOCK_SPX   4u        /* EL1 with SPSel = 1 (SP_EL1 in use, SP_EL0 banked) */
 #define HV_BLOCK_PAN   8u        /* EL1 with PSTATE.PAN set (selects TLB table 2) */
+/* User code that runs at whatever address its page is mapped. Linux gives every process its own random addresses, so
+   with the address in the translation each program start translated its libraries again: 1800 blocks for /bin/true, and a
+   code cache full after a few thousand programs. Such a block's va is its offset in the page, and what it needs of its
+   address it adds to cpu->pic_page. Its code begins with HV_PIC_STUB words that set that from x15, which holds the target
+   VA ^ the user salt at every jump to a block but a chained one (chains stay in the page, and go to hv_block_inner).
+   Its calls and jumps out of the page cost more, so a process that has run on a CPU for HV_PIC kicks (16, about as many
+   ms) gets blocks for its own addresses there from then on. */
+#define HV_BLOCK_PIC   16u
+#define HV_PIC_STUB    4
+static inline uint32_t *hv_block_inner(const HvBlock *b) { return b->code + (b->flags & HV_BLOCK_PIC ? HV_PIC_STUB : 0); }
 
 #define HV_MAX_RAM 8
 #define HV_MAX_MMIO 48
@@ -115,16 +125,24 @@ typedef struct HvStats {
     uint64_t reset_why[8];    /* cache drops: full flush, TLBI by ASID, TLBI user VA, TLBI kernel VA, code change, user VA in every ASID (whole user half), keyed filter full, big user range */
     uint64_t why[6];          /* dispatcher entries by cause: chain fill, kick, exception/sysreg, interrupt, cached target, cache miss */
     uint64_t miss_kind[7];    /* cache misses by the branch that missed: RET, BR/BLR, B/BL, conditional, MSR, other, unknown */
-    uint64_t recent[16];      /* debugging: the last blocks the dispatcher entered (pc | el) */
-    struct { uint64_t from, to, spsr; uint32_t kind, el; } elchg[16]; /* debugging: last exception entries (kind = type) and ERETs (kind 9) */
-    uint32_t nelchg;
-    uint64_t nrecent;
     uint64_t translate_ticks, translated_insns, translated_words; /* time spent translating, guest and host code size */
     uint64_t retrans_va, retrans_vapa; /* translations of a VA (and VA+PA) translated before: diagnostics */
     uint64_t helper[12];      /* by HV_OP_* */
     uint64_t tlb_flushes, fetch_walks, exceptions, interrupts;
     uint64_t wfi, wfi_ticks;  /* WFI exits, host ticks spent asleep */
 } HvStats;
+
+/* What a CPU counts at every block, exception or slow access. Each CPU has its own: in one shared struct, every system
+   call of one CPU took the cache lines from the others. hv_stats_fold adds them up into HvStats. */
+typedef struct HvCpuStats {
+    uint64_t blocks, exceptions, interrupts, slow_mem, fetch_walks, tlb_flushes, ijc_resets;
+    uint64_t access_pc;       /* guest PC of the load/store being emulated, for logs */
+    uint64_t recent[16];      /* debugging: the last blocks the dispatcher entered (pc | el) */
+    struct { uint64_t from, to, spsr; uint32_t kind, el; } elchg[16]; /* debugging: last exception entries (kind = type) and ERETs (kind 9) */
+    uint32_t nelchg;
+    uint64_t nrecent;
+} HvCpuStats;
+#define HV_COUNT(cpu, f) do { if ((cpu)->pc_state) (cpu)->pc_state->st.f++; } while (0)
 
 #define HV_MAX_CPUS 8
 #define HV_WHINT_MANY (1ull << 63) /* whint: more than three; else up to three TLB codes + 1, 16 bits each */
@@ -152,7 +170,7 @@ typedef struct HvTlbStash {
 typedef struct HvPerCpu {
     /* Interrupt lines into this CPU, driven by the GIC. First and together:
        translated code reads both with one load (HvCpu.lines_ptr). */
-    int irq_line, fiq_line;
+    int irq_line __attribute__((aligned(128))), fiq_line;
     uint64_t *ijc;           /* indirect-branch cache tables (cpu->ijc points here) */
     uint64_t ijc_pages[2][1024]; /* hashed bitmap of the user pages any process cached targets in (for all-ASID TLBIs) */
     /* Hashed bitmap of (page, salt) pairs with cached targets: a TLBI for one
@@ -183,6 +201,7 @@ typedef struct HvPerCpu {
     pthread_mutex_t wake_mu;
     pthread_cond_t wake_cv;
     int wake_pending;
+    uint32_t idle_naps;      /* CPU 0: WFI sleeps since a device last woke it (wfi_cap) */
     int on_claim; /* a CPU_ON owns this CPU (set by the caller, kept across the reset) */
     /* Work other CPUs ask of this one (only the owner may touch its TLB and
        branch cache while it runs). Posting bumps req_seq; the owner does the
@@ -206,6 +225,8 @@ typedef struct HvPerCpu {
     uint8_t phase;               /* for --stats, what a CPU others wait on is doing: HV_PHASE_* */
     uint8_t in_wfi;              /* asleep in WFI now (Insights) */
     uint64_t wfi, wfi_ticks;     /* this CPU's WFI sleeps and host ticks in them (Insights) */
+    HvCpuStats st __attribute__((aligned(128)));
+    uint8_t pic_age[65536];  /* by ASID: kicks that found the process running here (hv_pic_sample) */
     HvTlbStash stash[HV_STASHES];
     uint64_t stash_clock;
 } HvPerCpu;
@@ -246,14 +267,12 @@ typedef struct HvMachine {
     uint64_t stop_pc;    /* tests: leave the dispatcher when pc reaches this */
     uint32_t jit_gen;    /* full flushes so far, as blocks see them (HV_JIT_POISON checks) */
     int gen_checks;
+    int no_fast_resume;  /* HV_NO_FAST_RESUME: every exception and return goes through the dispatcher */
     int trace;           /* print every block entered */
     int log;             /* 1: unknown sysregs, undefined instructions, unmapped accesses; 2: also every exception */
     int slow_mem;        /* tests: send every load and store through hv_mem_emulate */
-    uint64_t stat_slow_mem; /* hv_mem_emulate calls */
-    uint64_t access_pc;  /* guest PC of the load/store being emulated, for logs */
     uint64_t watch_va;   /* debugging: log every write that touches this guest VA (0: off) */
     uint64_t watch_pa;   /* debugging: the same by physical address */
-    HvStats stats;
     int chain;               /* block chaining and the indirect-branch cache are enabled */
     uint64_t *slots;         /* chainable exits' targets (0: not chained) */
     uint32_t **slot_site;    /* the B in each exit's stub that chaining rewrites to jump to the target */
@@ -282,6 +301,10 @@ typedef struct HvMachine {
     pthread_mutex_t stw_mu;
     pthread_cond_t stw_cv;
     int stw_active;
+    /* The kicker (hv_kicker_step) sleeps here while every CPU is parked. */
+    pthread_mutex_t kick_mu;
+    pthread_cond_t kick_cv;
+    int kick_idle;
     int paused;          /* hv_machine_pause holds stw_active: every CPU waits at the barrier */
     uint64_t paused_at;  /* the host counter once the last CPU stopped */
     pthread_mutex_t big_mu;
@@ -295,6 +318,7 @@ typedef struct HvMachine {
        starts near 0. With the host's own count (days of uptime) a guest can take the user as idle for that long. */
     uint64_t cntvoff;
     HvIdRegs id;
+    HvStats stats __attribute__((aligned(128))); /* last, on its own lines: every CPU writes here, and reads what is above */
 } HvMachine;
 
 static inline uint32_t hv_block_hash(uint64_t va, uint64_t pa, uint32_t flags) {
@@ -309,6 +333,9 @@ static inline HvBlock *hv_block_find(HvMachine *m, uint32_t h, uint64_t va, uint
     return NULL;
 }
 
+/* Bring the counters each CPU keeps (HvCpuStats, WFI) up to date in m->stats. Any thread. */
+void hv_stats_fold(HvMachine *m);
+int hv_host_has(const char *feature); /* a hw.optional.arm.* sysctl is 1 */
 HvIdRegs hv_id_regs_default(void);
 int hv_machine_init(HvMachine *m, size_t jit_bytes);
 /* The same with JIT memory the host provides (iOS: the region a debugger granted and its writable alias). */
@@ -327,7 +354,7 @@ int hv_ic_ivau_drops(void);
 /* Settings that say how to translate or wait, to compare ways of doing it in one running guest
    ("knob NAME VALUE" in HV_INPUT_FILE; a new way starts from an empty code cache). Each starts
    from the environment variable named in hv_knob_names. */
-enum { HV_K_NO_RAS, HV_K_SUPERBLOCKS, HV_K_GROUPS, HV_K_WFI_SPIN, HV_K_FLUSH, HV_K_TEST1, HV_K_TEST2, HV_K_TEST3, HV_K_TLBT, HV_K_JITCAP, HV_K_RECHECK, HV_K_SYNCWAIT, HV_K_RANGEDROP, HV_K_MOVIMM, HV_K_PREDSTAT, HV_K_WALKLOG, HV_K_HOIST, HV_K_IJCPAGES, HV_K_DNSPROXY, HV_K_COUNT };
+enum { HV_K_NO_RAS, HV_K_SUPERBLOCKS, HV_K_GROUPS, HV_K_WFI_SPIN, HV_K_FLUSH, HV_K_TEST1, HV_K_TEST2, HV_K_TEST3, HV_K_TLBT, HV_K_JITCAP, HV_K_RECHECK, HV_K_SYNCWAIT, HV_K_RANGEDROP, HV_K_MOVIMM, HV_K_PREDSTAT, HV_K_WALKLOG, HV_K_HOIST, HV_K_IJCPAGES, HV_K_DNSPROXY, HV_K_IDLECAP, HV_K_SPWIN, HV_K_PIC, HV_K_COUNT };
 extern int hv_knob[HV_K_COUNT];
 int hv_knob_set(HvMachine *m, const char *name, int value);
 /* Debugging (HV_WATCH): which pages keep losing their translations. */
@@ -363,6 +390,10 @@ void hv_big_lock(HvMachine *m);
 void hv_big_unlock(HvMachine *m);
 /* Let a waiting CPU run (the lock is held again on return). */
 void hv_big_yield(HvMachine *m);
+/* The host's 1 ms kicker calls this each time round: it makes the running CPUs leave their blocks. Once no CPU has run for
+   a while it sleeps until one does, for a second at most; hv_kicker_wake ends that (the kicker must stop now). */
+void hv_kicker_step(HvMachine *m, uint32_t *quiet);
+void hv_kicker_wake(HvMachine *m);
 /* Make every CPU leave its block at the next exit. */
 void hv_machine_kick_all(HvMachine *m);
 /* Publish a terminal reason, then wake all CPUs, including CPU_OFF waits.

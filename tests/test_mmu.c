@@ -118,7 +118,7 @@ static void linux_asids(HvMachine *m, HvCpu *cpu) {
     hv_mmu_access(cpu, K, HV_ACC_READ, 1, &pa);
     static HvBlock fb;
     fb = (HvBlock){.va = U + 0x10, .flags = 0, .code = (uint32_t *)(uintptr_t)0x1234};
-    hv_ijc_fill(cpu, &fb);
+    hv_ijc_fill(cpu, &fb, fb.va);
     uint64_t salt_a = cpu->ijc_salt[0];
     uint16_t cid_a = cpu->asid_cid[A];
     uint64_t *ent = m->percpu[0].ijc + (size_t)hv_ijc_index(fb.va ^ salt_a) * 2;
@@ -208,6 +208,92 @@ static void linux_remote(HvMachine *m) {
                "A1 remote: a TLBI by VA for the running ASID left its entry");
     linux_switch(&c, empty, rK, rB, B);
     check_that(tlb_has(&c, U, 0, D + 0xc000), "A1 remote: a TLBI for A dropped B's stashed entry");
+}
+
+/* Move the window of table t to va's page, as translated code's slow path does. */
+static int spwin_move(HvCpu *c, uint64_t va, int t, int write) {
+    return hv_tlb_refill(c, va, HV_REFILL_SP | 1u << 9 | (uint32_t)write | (uint32_t)t << 1 | 7u << 3) == 0;
+}
+static int spwin_on(const HvCpu *c, uint64_t va, int t) { return c->spwin[t].read_tag == va; }
+
+/* The stack windows (HvSpWin): each goes with the TLB entry it copies, whatever drops that, and keeps its permissions. */
+static void stack_windows(HvMachine *m) {
+    static HvCpu c;
+    hv_cpu_reset_index(&c, m, 1);
+    pt_next = 0;
+    const uint64_t U = 0x4000, V = 0x8000, K = 0xfffffff000010000ull, L = 0xfffffff000014000ull, D = PT_PA + 0xc0000;
+    const uint16_t A = 0x51, B = 0x52;
+    uint64_t rA = alloc_table(), rB = alloc_table(), empty = alloc_table(), rK = alloc_table();
+    map(rA, 14, 36, U, 3, D | PAGE | AF | AP(1), 0);
+    uint64_t *v_desc = map(rA, 14, 36, V, 3, (D + 0x4000) | PAGE | AF | AP(3), 0); /* read-only */
+    map(rB, 14, 36, U, 3, (D + 0x8000) | PAGE | AF | AP(1), 0);
+    map(rK, 14, 36, K, 3, (D + 0x10000) | PAGE | AF, 0);
+    map(rK, 14, 36, L, 3, (D + 0x14000) | PAGE | AF, 0);
+    c.mair_el1 = 0xff;
+    c.tcr_el1 = 28 | 2u << 14 | 28u << 16 | 1u << 22 | 1u << 30 | 5ull << 32 | 1ull << 36;
+    c.sctlr_el1 |= 1;
+    c.el = 1;
+    msr(&c, MSR_TTBR1, rK | (uint64_t)A << 48);
+    msr(&c, MSR_TTBR0, rA);
+    check_that(c.spwin[0].read_tag == HV_TLB_INVALID && c.spwin[1].write_tag == HV_TLB_INVALID, "window: a reset leaves one valid");
+
+#define BOTH() (spwin_move(&c, U, 0, 1) && spwin_move(&c, K, 1, 1))
+    check_that(BOTH() && spwin_on(&c, U, 0) && spwin_on(&c, K, 1) && !spwin_on(&c, U, 1), "window: not where the access was");
+    check_that((uint8_t *)(uintptr_t)(U + (uint64_t)c.spwin[0].addend) == pt + (D - PT_PA), "window: the wrong page");
+    check_that(c.spwin_credit == HV_SPWIN_CREDIT, "window: no credit after a move");
+    check_that(spwin_move(&c, U, 0, 0) && spwin_on(&c, U, 0), "window: a copy of a live entry failed");
+
+    msr(&c, TLBI_VAE1, (uint64_t)A << 48 | V >> 12);
+    check_that(spwin_on(&c, U, 0) && spwin_on(&c, K, 1), "window: a TLBI of another page took it");
+    msr(&c, TLBI_VAE1, (uint64_t)A << 48 | U >> 12);
+    check_that(!spwin_on(&c, U, 0) && spwin_on(&c, K, 1), "window: a TLBI by VA");
+    check_that(BOTH(), "window: refill");
+    msr(&c, TLBI_VAE1, (K >> 12) & 0xfffffffffffull);
+    check_that(spwin_on(&c, U, 0) && !spwin_on(&c, K, 1), "window: a TLBI by VA of the kernel page");
+    check_that(BOTH(), "window: refill");
+    msr(&c, TLBI_ASIDE1, (uint64_t)A << 48);
+    check_that(!spwin_on(&c, U, 0) && spwin_on(&c, K, 1), "window: a TLBI by ASID");
+    check_that(BOTH(), "window: refill");
+    hv_tlb_flush_user_range(&c, 0, 600ull << 14);
+    check_that(!spwin_on(&c, U, 0) && spwin_on(&c, K, 1), "window: a big user range");
+    check_that(BOTH(), "window: refill");
+    hv_tlb_flush_kernel_range(&c, K & ~0xffffffull, 5000ull << 14);
+    check_that(spwin_on(&c, U, 0) && !spwin_on(&c, K, 1), "window: a big kernel range");
+    check_that(BOTH(), "window: refill");
+    hv_tlb_flush(&c);
+    check_that(!spwin_on(&c, U, 0) && !spwin_on(&c, K, 1), "window: a whole flush");
+
+    check_that(BOTH(), "window: refill");
+    check_that(hv_tlbi_drop_remote_va(&c, V, A) == 1 && spwin_on(&c, U, 0), "window: another CPU's TLBI of another page took it");
+    check_that(hv_tlbi_drop_remote_va(&c, U, A) == 1 && !spwin_on(&c, U, 0) && spwin_on(&c, K, 1), "window: another CPU's TLBI by VA");
+    check_that(BOTH() && hv_tlbi_drop_remote_range(&c, 0, 8, A) == 1 && !spwin_on(&c, U, 0), "window: another CPU's range TLBI");
+    check_that(BOTH() && hv_tlbi_drop_remote_va(&c, 0x5a00000000000000ull | U, A) == 1 && !spwin_on(&c, U, 0), "window: a tagged address");
+
+    check_that(BOTH(), "window: refill");
+    linux_switch(&c, empty, rK, rB, B);
+    check_that(!spwin_on(&c, U, 0) && spwin_on(&c, K, 1), "window: a process switch keeps the old process's stack");
+    linux_switch(&c, empty, rK, rA, A);
+
+    /* Permissions: a read-only page has no write tag, and a write to it is not let through. */
+    check_that(spwin_move(&c, V, 0, 0) && spwin_on(&c, V, 0) && c.spwin[0].write_tag == HV_TLB_INVALID, "window: a read-only page is writable");
+    check_that(!spwin_move(&c, V, 0, 1), "window: a write to a read-only page was let through");
+    *v_desc = (D + 0x4000) | PAGE | AF | AP(1); /* made writable: no TLBI is needed for that */
+    check_that(spwin_move(&c, V, 0, 1) && c.spwin[0].write_tag == V, "window: a page made writable stays read-only");
+
+    /* The stack's page becomes code: writes must take the slow path, before and after. */
+    HvRam *r = hv_ram_lookup(m, D);
+    uint64_t pg = (D - r->pa) >> 14;
+    check_that(BOTH(), "window: refill");
+    r->code_pages[pg] = 1;
+    hv_tlb_protect_code_page(&c, r, pg);
+    check_that(c.spwin[0].write_tag == HV_TLB_INVALID && spwin_on(&c, U, 0) && c.spwin[1].write_tag != HV_TLB_INVALID, "window: a page that became code");
+    check_that(!spwin_move(&c, U, 0, 1) && c.spwin[0].write_tag == HV_TLB_INVALID, "window: writes to a code page let through");
+    HvTlbEntry *e = hv_tlb_ent(&c, 1, 0); /* a write tag that the protector has not got to yet */
+    e->write_tag = U - HV_TLB_ADJ;
+    check_that(spwin_move(&c, U, 0, 0) && c.spwin[0].write_tag == HV_TLB_INVALID, "window: copied a write tag of a code page");
+    e->write_tag = HV_TLB_INVALID;
+    r->code_pages[pg] = 0;
+#undef BOTH
 }
 
 /* E0PD (the virt board advertises it): EL0 and unprivileged accesses to a half with TCR.E0PDx set fault at level 0. */
@@ -456,7 +542,7 @@ int main(void) {
         static HvBlock fake[3];
         for (int i = 0; i < 3; i++) {
             fake[i] = (HvBlock){.va = vas[i], .flags = 0, .code = (uint32_t *)(uintptr_t)0x1234};
-            hv_ijc_fill(&cpu, &fake[i]);
+            hv_ijc_fill(&cpu, &fake[i], fake[i].va);
             ents[i] = m.percpu[0].ijc + (size_t)hv_ijc_index(vas[i] ^ salt) * 2;
         }
         hv_tlb_flush_va_asid(&cpu, 0x100004000ull, 7);
@@ -498,7 +584,7 @@ int main(void) {
         static HvBlock fake[2];
         for (int i = 0; i < 2; i++) {
             fake[i] = (HvBlock){.va = vas[i], .flags = 0, .code = (uint32_t *)(uintptr_t)0x1234};
-            hv_ijc_fill(&cpu, &fake[i]);
+            hv_ijc_fill(&cpu, &fake[i], fake[i].va);
             ents[i] = m.percpu[0].ijc + (size_t)hv_ijc_index(vas[i] ^ salt) * 2;
         }
         hv_ijc_drop_range(&cpu, 0x200000000ull, 128ull << 20, 7);
@@ -529,7 +615,7 @@ int main(void) {
             uint64_t *ents[2];
             for (int i = 0; i < 2; i++) {
                 fb[i] = (HvBlock){.va = (i ? Q + 0x20 : P + 0x10), .flags = 0, .code = (uint32_t *)(uintptr_t)0x1234};
-                hv_ijc_fill(&cpu, &fb[i]);
+                hv_ijc_fill(&cpu, &fb[i], fb[i].va);
                 ents[i] = m.percpu[0].ijc + (size_t)hv_ijc_index(fb[i].va ^ salt) * 2;
             }
             r->code_pages[10] = 1;
@@ -677,6 +763,7 @@ int main(void) {
 
     linux_asids(&m, &cpu);
     linux_remote(&m);
+    stack_windows(&m);
     e0pd(&m, &cpu);
 
     printf("%d checks, %d failures\n", checks, failures);

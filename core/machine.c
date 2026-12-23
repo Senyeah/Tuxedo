@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include "mmu.h"
@@ -20,6 +21,8 @@ extern void hv_helper_thunk(void);
 extern void hv_chain_thunk(void);
 extern void hv_ijc_thunk(void);
 extern void hv_xjump_thunk(void);
+extern void hv_svc_thunk(void);
+extern void hv_eret_thunk(void);
 
 static int init_rest(HvMachine *m);
 
@@ -40,7 +43,7 @@ static void zfree(void *p, size_t n, size_t sz) {
 }
 
 int hv_knob[HV_K_COUNT];
-static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY"};
+static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY", "HV_IDLE_CAP", "HV_SPWIN", "HV_PIC"};
 
 static void knobs_init(void) {
     for (int i = 0; i < HV_K_COUNT; i++)
@@ -61,6 +64,12 @@ int hv_knob_set(HvMachine *m, const char *name, int value) {
     return 0;
 }
 
+int hv_host_has(const char *feature) {
+    int v = 0;
+    size_t n = sizeof v;
+    return sysctlbyname(feature, &v, &n, NULL, 0) == 0 && v == 1;
+}
+
 /* Only features the translator handles. Host features are a superset (Apple M1 and later), so copied instructions always exist. */
 HvIdRegs hv_id_regs_default(void) {
     return (HvIdRegs){
@@ -75,7 +84,23 @@ HvIdRegs hv_id_regs_default(void) {
     };
 }
 
+void hv_stats_fold(HvMachine *m) {
+    HvCpuStats t = {0};
+    uint64_t wfi = 0, wfi_ticks = 0;
+    for (int i = 0; i < HV_MAX_CPUS; i++) {
+        const HvPerCpu *p = &m->percpu[i];
+#define ADD(f) t.f += __atomic_load_n(&p->st.f, __ATOMIC_RELAXED)
+        ADD(blocks), ADD(exceptions), ADD(interrupts), ADD(fetch_walks), ADD(tlb_flushes), ADD(ijc_resets);
+#undef ADD
+        wfi += p->wfi, wfi_ticks += p->wfi_ticks;
+    }
+    HvStats *s = &m->stats;
+    s->blocks = t.blocks, s->exceptions = t.exceptions, s->interrupts = t.interrupts, s->fetch_walks = t.fetch_walks;
+    s->tlb_flushes = t.tlb_flushes, s->ijc_resets = t.ijc_resets, s->wfi = wfi, s->wfi_ticks = wfi_ticks;
+}
+
 int hv_machine_init(HvMachine *m, size_t jit_bytes) {
+    knobs_init();
     memset(m, 0, sizeof *m);
     if (hv_jit_region_open(&m->jit, jit_bytes) != 0) return -1;
     return init_rest(m);
@@ -90,6 +115,7 @@ int hv_machine_init_jit(HvMachine *m, void *rx, void *rw, size_t jit_bytes) {
 
 static int init_rest(HvMachine *m) {
     m->id = hv_id_regs_default();
+    m->no_fast_resume = getenv("HV_NO_FAST_RESUME") != NULL;
     pthread_mutex_init(&m->big_mu, NULL);
     pthread_cond_init(&m->big_cv, NULL);
     pthread_mutexattr_t ra;
@@ -100,6 +126,8 @@ static int init_rest(HvMachine *m) {
     pthread_mutex_init(&m->tr_mu, NULL);
     pthread_mutex_init(&m->stw_mu, NULL);
     pthread_cond_init(&m->stw_cv, NULL);
+    pthread_mutex_init(&m->kick_mu, NULL);
+    pthread_cond_init(&m->kick_cv, NULL);
     for (int i = 0; i < HV_MAX_CPUS; i++) {
         pthread_mutex_init(&m->percpu[i].wake_mu, NULL);
         pthread_cond_init(&m->percpu[i].wake_cv, NULL);
@@ -115,12 +143,21 @@ static int init_rest(HvMachine *m) {
     /* On unless asked: the Mac bench (2026-11-08) posted 130-400 raced remote drops/s with it against 710-1370
        without (most walks a drop met were of other pages), and the phone's login storm waits up to 24% of a CPU. */
     hv_knob[HV_K_WALKLOG] = getenv("HV_WALK_LOG") ? atoi(getenv("HV_WALK_LOG")) : 1;
-    if (getenv("HV_HOIST_CHECK")) hv_knob[HV_K_HOIST] = atoi(getenv("HV_HOIST_CHECK"));
+    /* On unless asked: a loop's conditional branch back tests exit_req in the hot part instead of its exit
+       doing so, which lets chaining take the guest's branch straight to the target block (one taken branch an
+       iteration instead of two). Mac bench 2026-12-11, 25 rounds, median JIT/native: a two-instruction chained
+       loop 2.02x -> 1.12x, a jump-table loop 1.09x -> 0.96x; nothing else moved (see the PR). HV_HOIST_CHECK=0
+       turns it off, and HV_EXIT_CHECKS still overrides it either way. */
+    hv_knob[HV_K_HOIST] = getenv("HV_HOIST_CHECK") ? atoi(getenv("HV_HOIST_CHECK")) : 1;
     /* On unless asked: a code change used to drop every CPU's whole branch cache (~100/s with JavaScriptCore's JIT
        on the Mac bench, 300-390K refills/s after); now only the page's targets (Mac 2026-11-09: resets 195 -> 2/s,
        a JIT check of 200 recompiled functions correct; bench times the same within noise). */
     hv_knob[HV_K_IJCPAGES] = getenv("HV_IJC_PAGES") ? atoi(getenv("HV_IJC_PAGES")) : 1;
     hv_knob[HV_K_DNSPROXY] = getenv("HV_DNS_PROXY") ? atoi(getenv("HV_DNS_PROXY")) : 1;
+    /* On unless asked: an access on SP checks the stack page's own copy of its TLB entry (HvSpWin). */
+    hv_knob[HV_K_SPWIN] = getenv("HV_SPWIN") ? atoi(getenv("HV_SPWIN")) : 1;
+    /* A young process's user code is translated once a physical page, not once an address (HV_BLOCK_PIC); 0: never. */
+    hv_knob[HV_K_PIC] = getenv("HV_PIC") ? atoi(getenv("HV_PIC")) : 16;
     /* So the tests can run the translator these ways too (the iOS and --phone paths read them in knobs_init). */
     if (getenv("HV_SUPERBLOCKS")) hv_knob[HV_K_SUPERBLOCKS] = atoi(getenv("HV_SUPERBLOCKS"));
     /* The exact check for an access in a page's last 15 bytes, in the access's out-of-line path (code size only):
@@ -380,6 +417,36 @@ void hv_machine_kick_all(HvMachine *m) {
     __asm__ volatile("sev" ::: "memory");
 }
 
+void hv_kicker_wake(HvMachine *m) {
+    pthread_mutex_lock(&m->kick_mu);
+    pthread_cond_signal(&m->kick_cv);
+    pthread_mutex_unlock(&m->kick_mu);
+}
+
+static int any_running(HvMachine *m) { /* or halted: the kicker's own stop is next, and it must not sleep through it */
+    for (int i = 0; i < m->ncpus; i++)
+        if (m->cpus[i] && (__atomic_load_n(&m->percpu[i].active, __ATOMIC_SEQ_CST) || m->cpus[i]->halted)) return 1;
+    return 0;
+}
+
+#define KICK_QUIET 3 /* rounds with no CPU running: a pipe between two CPUs, each asleep for microseconds, never puts the kicker to sleep */
+void hv_kicker_step(HvMachine *m, uint32_t *quiet) {
+    if (hv_knob[HV_K_IDLECAP] < 0 || any_running(m)) {
+        *quiet = 0;
+        hv_machine_kick_all(m);
+        return;
+    }
+    if (++*quiet < KICK_QUIET) return;
+    pthread_mutex_lock(&m->kick_mu);
+    /* Before looking again: a CPU says it is active and then looks at this (unpark), so one of the two sees the other. */
+    __atomic_store_n(&m->kick_idle, 1, __ATOMIC_SEQ_CST);
+    struct timespec ts = {1, 0};
+    if (!any_running(m)) pthread_cond_timedwait_relative_np(&m->kick_cv, &m->kick_mu, &ts);
+    __atomic_store_n(&m->kick_idle, 0, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&m->kick_mu);
+    if (any_running(m)) *quiet = 0;
+}
+
 void hv_machine_halt(HvMachine *m, enum HvHaltReason reason) {
     for (int i = 0; i < m->ncpus; i++) if (m->cpus[i]) {
         /* CPU_ON resets a parked CPU under this lock. It must not erase a
@@ -400,7 +467,9 @@ void hv_machine_halt(HvMachine *m, enum HvHaltReason reason) {
 /* Device work is for CPU 0, which polls the devices. */
 void hv_machine_wake(HvMachine *m) {
     if (m->stats_interval) m->stats.kick_src[3]++;
-    if (m->cpu) hv_cpu_wake(m->cpu);
+    if (!m->cpu) return;
+    __atomic_store_n(&m->cpu->pc_state->idle_naps, 0, __ATOMIC_RELAXED);
+    hv_cpu_wake(m->cpu);
 }
 
 void hv_machine_free(HvMachine *m) {
@@ -444,6 +513,8 @@ void hv_machine_free(HvMachine *m) {
         pthread_mutex_destroy(&m->tr_mu);
         pthread_mutex_destroy(&m->stw_mu);
         pthread_cond_destroy(&m->stw_cv);
+        pthread_mutex_destroy(&m->kick_mu);
+        pthread_cond_destroy(&m->kick_cv);
     }
     memset(m, 0, sizeof *m);
 }
@@ -589,7 +660,7 @@ int hv_phys_read(HvMachine *m, uint64_t pa, void *buf, unsigned len) {
     memcpy(buf, &v, len);
     if (m->log >= 3)
         fprintf(stderr, "mmio read  %s+%llx size %u = %llx pc %llx\n", d->name, (unsigned long long)(pa - d->pa), len,
-                (unsigned long long)v, (unsigned long long)m->access_pc);
+                (unsigned long long)v, (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
     return 0;
 }
 
@@ -606,7 +677,7 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
             memcpy(&v, (const uint8_t *)buf + (m->watch_pa - pa), len - (m->watch_pa - pa) < 8 ? len - (m->watch_pa - pa) : 8);
             fprintf(stderr, "tuxvm: watch: write to pa %llx = %llx (%u bytes at pa %llx) by pc %llx\n",
                     (unsigned long long)m->watch_pa, (unsigned long long)v, len, (unsigned long long)pa,
-                    (unsigned long long)m->access_pc);
+                    (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
         }
         memcpy(r->host + off, buf, len);
         return 0;
@@ -617,7 +688,7 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
     memcpy(&v, buf, len);
     if (m->log >= 3)
         fprintf(stderr, "mmio write %s+%llx size %u = %llx pc %llx\n", d->name, (unsigned long long)(pa - d->pa), len,
-                (unsigned long long)v, (unsigned long long)m->access_pc);
+                (unsigned long long)v, (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
     if (!d->self_locked) hv_dev_lock(m);
     if (d->write) d->write(d->opaque, pa - d->pa, v, len);
     if (!d->self_locked) hv_dev_unlock(m);
@@ -667,6 +738,8 @@ void hv_cpu_reset_index(HvCpu *cpu, HvMachine *m, uint32_t index) {
     cpu->chain_thunk = (uint64_t)hv_chain_thunk;
     cpu->ijc_thunk = (uint64_t)hv_ijc_thunk;
     cpu->xjump_thunk = (uint64_t)hv_xjump_thunk;
+    cpu->svc_thunk = (uint64_t)hv_svc_thunk;
+    cpu->eret_thunk = (uint64_t)hv_eret_thunk;
     cpu->el = 1;
     cpu->spsel = 1;
     cpu->daif = HV_PSTATE_DAIF;

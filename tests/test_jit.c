@@ -14,10 +14,12 @@ DECLARE_PROGRAM(pcrel);
 DECLARE_PROGRAM(long_block);
 DECLARE_PROGRAM(pstate_bits);
 DECLARE_PROGRAM(pac);
+DECLARE_PROGRAM(flags);
+DECLARE_PROGRAM(matrix);
 extern const char jit_programs_begin[], jit_programs_finish[];
 
 static const TestProgram programs[] = {
-    TEST_PROGRAM(arith),   TEST_PROGRAM(loop),   TEST_PROGRAM(condbr),
+    TEST_PROGRAM(arith),   TEST_PROGRAM(flags), TEST_PROGRAM(loop),   TEST_PROGRAM(condbr),
     TEST_PROGRAM(csel_ops), TEST_PROGRAM(bl_sub), TEST_PROGRAM(simd_fp),
     TEST_PROGRAM(stolen),  TEST_PROGRAM(pcrel),  TEST_PROGRAM(long_block), TEST_PROGRAM(pstate_bits),
 };
@@ -54,6 +56,16 @@ int main(void) {
             printf("%-12s seed %d: %s\n", p->name, variant, bad ? "FAIL" : "ok");
             failed += bad != 0;
         }
+    }
+    if (hv_host_has("hw.optional.arm.FEAT_I8MM") && hv_host_has("hw.optional.arm.FEAT_BF16")) {
+        static HvCpu init, native, jit;
+        static const TestProgram p = TEST_PROGRAM(matrix);
+        seed_cpu(&init, 77, sp);
+        run_native(&p, &init, &native, NULL);
+        int bad = run_jit(&m, &p, &init, &jit, NULL);
+        if (!bad) bad = compare_cpus("matrix", &native, &jit);
+        printf("%-12s       : %s\n", "matrix", bad ? "FAIL" : "ok");
+        failed += bad != 0;
     }
     /* PAC: compare against the inputs, with canonical pointers in the registers. */
     {

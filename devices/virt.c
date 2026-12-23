@@ -34,7 +34,11 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_virtio_input_poll(b->mouse);
     hv_virtio_input_poll(b->touch);
     hv_virtio_gpu_poll(b->gpu);
-    for (int i = 0; i < HV_SND_DEVICES; i++) hv_virtio_snd_poll(b->sound[i]);
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        hv_virtio_snd_poll(b->sound[i]);
+        uint64_t due = hv_counter() + 240000; /* a stream is looked at every 10 ms */
+        if (b->sound[i] && b->sound[i]->running && (!deadline || due < deadline)) deadline = due;
+    }
     hv_virtio_balloon_poll(b->balloon);
     hv_virtio_hvcodec_poll(b->codec);
     return deadline;
@@ -97,6 +101,13 @@ int hv_virt_create(HvVirt *b, HvMachine *m, HvCpu *cpus, int ncpus, uint64_t ram
 
     m->tick = tick;
     m->tick_opaque = b;
+    if (!getenv("HV_NO_TLBI_RANGE")) m->id.isar0 |= 2ull << 56; /* TLBI by range: Linux sends one for a run of pages, not one a page */
+    if (!getenv("HV_NO_NEW_ID")) { /* what runs as it is on this host, or (ECV: CNTVCTSS_EL0) is translated */
+        if (hv_host_has("hw.optional.arm.FEAT_FlagM2")) m->id.isar0 = (m->id.isar0 & ~(15ull << 52)) | 2ull << 52;
+        if (hv_host_has("hw.optional.arm.FEAT_BF16")) m->id.isar1 |= 1ull << 44;
+        if (hv_host_has("hw.optional.arm.FEAT_I8MM")) m->id.isar1 |= 1ull << 52;
+        m->id.mmfr0 |= 1ull << 60; /* ECV: the self-synchronizing counter, with no ISB before each read */
+    }
     m->id.mmfr2 = 1ull << 60; /* E0PD: with it, a KASLR kernel does not force page-table isolation (a flush per syscall) */
     cpus->m = m;
     return 0;

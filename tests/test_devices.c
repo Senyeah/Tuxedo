@@ -315,7 +315,12 @@ static void test_virtio_net(void) {
     check("RX with no buffer drops", hv_virtio_net_receive(board.net, frame, 64), 0);
     put_desc(rxq, 0, buf + 0x1000, 2048, 2, 0);
     offer(rxq, 0);
+    m.percpu[0].wake_pending = 0;
     wr16(bar + 0x3000, 0);
+    check("RX: a buffer for a waiting frame wakes CPU 0", (uint64_t)m.percpu[0].wake_pending, 1);
+    m.percpu[0].wake_pending = 0;
+    wr16(bar + 0x3000, 0);
+    check("RX: no frame waits, no wake-up", (uint64_t)m.percpu[0].wake_pending, 0);
     check("RX delivered", hv_virtio_net_receive(board.net, frame, 64), 1);
     check("RX bytes", memcmp(ram(buf + 0x1000 + 12), frame, 64), 0);
     uint32_t used_len;
@@ -578,6 +583,15 @@ static void test_reset_input(void) {
     offer(mring, 0);
     hv_virtio_input_poll(board.mouse);
     check("first probe keeps early events", rd32(buf + 4), 5);
+    hv_virtio_input_send(board.mouse, HV_EV_REL, HV_REL_X, 6); /* no buffer for it yet */
+    hv_virtio_input_poll(board.mouse);
+    m.percpu[0].wake_pending = 0;
+    put_desc(mring, 1, buf + 0x40, 8, 2, 0);
+    offer(mring, 1);
+    wr16(mbar + 0x3000, 0);
+    check("a buffer for a waiting event wakes CPU 0", (uint64_t)m.percpu[0].wake_pending, 1);
+    hv_virtio_input_poll(board.mouse);
+    check("and the event is delivered", rd32(buf + 0x44), 6);
     /* a driver has run: what piled up for it is dropped at the next reset */
     uint64_t kbar = VIRT_PCIE_MMIO + 0x500000;
     uint64_t kring = reprobe(kslot, kbar, VIRT_MEM + 0x2700000);

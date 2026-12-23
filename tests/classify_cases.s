@@ -11,6 +11,8 @@ _hv_classify_cases:
     movz x7, #0x1234            // copy
     nop                         // copy
     bti c                       // copy
+    .inst 0xd500401f            // copy (cfinv)
+    .inst 0xd500405f            // copy (axflag)
     adr x0, .                   // pcrel
     adrp x1, _hv_classify_cases@PAGE // pcrel
     b .                         // branch

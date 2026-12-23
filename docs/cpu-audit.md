@@ -1,0 +1,231 @@
+# CPU engine audit
+
+An audit of the translator, the MMU, the CPU threads and what the guest sees of the CPU, made on 24/12/2026. Each finding
+has its place in the code, the evidence for its cost, the fix, the risk and its status.
+
+Every number is marked with where it comes from: **measured** on a Mac with an M4 Pro, **documented** by a named source, or
+**assumed**. No number here comes from an iPhone.
+
+## How it was measured
+
+- `tools/linux/engine-bench.py` boots Debian's kernel with one static program as PID 1. Each test isolates one cost, and the
+  host reads the instruction and cycle counters of `tuxvm` at its start and end. `--ref` runs the same guest on
+  Hypervisor.framework, which is the native speed.
+- `tools/linux/cpu-bench.py` boots Debian and times shell work. `--image` adds a parallel compile, Python and gzip.
+- `build/test_bench` compares translated blocks with the same code run natively.
+
+Other work ran on the Mac at the same time, so each comparison alternates the builds and takes the least or the median of
+several runs. Host instructions vary by less than 1% between runs, and times by 2 to 5%, but
+`wake` by 20%, because it waits for the Mac to start a sleeping thread.
+
+## The target: A20 Pro
+
+| Fact | Value | Source |
+| --- | --- | --- |
+| Cores | 2 performance, 4 efficiency | Documented by Apple |
+| L2 | 16 MB for the performance cores, 8 MB for the efficiency cores | Reported by the press, not by Apple |
+| Peak clock | about 4.9 GHz and 2.6 GHz | Reported from benchmark listings |
+| Instruction set | LLVM gives `apple-a20` the features of `apple-m6`: Armv8.7 with SME2, WFxT, CSSC, HBC and MTE | Documented in LLVM's `AArch64Processors.td` |
+| Page size | 16 KB | Documented by Apple for its arm64 phones |
+| Efficiency core speed | a fixed guest task runs about 2.7 times slower | Measured in a guest on the phone, 28/11/2026 |
+
+The M4 Pro has 192 KB and 128 KB of L1 on a performance core (measured with `sysctl`). The A17 Pro has the same sizes
+(documented), so the A20 Pro's are assumed to be no smaller.
+
+What this means for the findings:
+
+- Two fast cores must run two busy guest CPUs, the display and the app. Work that the engine repeats, and wake-ups with
+  nothing to do, cost more there than on a Mac with ten.
+- An efficiency core has a smaller instruction cache and a slower clock, so fewer host instructions for each guest
+  instruction matter more there (assumed).
+- The code cache is 1 to 1.5 GB on the phone. A full one means that every block is translated again, which the user sees as
+  a stall.
+- The M4 predicts the value of a load that keeps giving the same value (measured: a chain of dependent loads from one
+  address runs at 0.36 cycles a load, against 3 for changing addresses). It hides part of the cost of a TLB lookup, and the
+  A20 Pro is assumed to do so too.
+
+## Findings that were fixed
+
+Ranked by value against risk. "Off" names the setting that brings the old way back.
+
+### 1. Every program start translated its libraries again
+
+- **Where:** `lookup` in `core/dispatch.c`, `put_lit` and `put_branch_exit` in `core/translate.c`.
+- **Evidence:** a loop over `/bin/true` translated 740,000 blocks a second and spent about 70% of the CPU's time on it. The
+  code cache of 768 MB filled twice in 3000 programs. A boot to the login prompt left 480 MB of code. With address
+  randomization off in the guest, the same loop took 1.0 s in place of 7.4 s, which shows the cause: blocks were kept by
+  virtual address, and Linux gives each process its own random addresses. Upstream runs macOS, whose shared libraries are
+  at one address in every process, so it never met this.
+- **Fix:** a user block is address-free (`HV_BLOCK_PIC` in `core/machine.h`). It adds what it needs of its address to
+  `cpu->pic_page`, and every jump to a block but a chained one gives it its address. A process that has run for 16 kicks on
+  a CPU, about 16 ms, gets blocks for its own addresses, which can call and chain across pages directly.
+- **Result (measured):** 1000 program starts 2.04 to 0.33 s, boot to login 3.84 to 3.47 s, a parallel compile 7.16 to
+  6.02 s, and 137 MB of code after a boot and 3000 programs with no full flush.
+- **Risk:** medium. It touches each way into a block. `tests/test_pic.c` runs one translation at three addresses, and
+  `tests/test_memfuzz.c` runs random programs this way.
+- **Off:** `HV_PIC=0`.
+
+### 2. System calls and exception returns saved all SIMD registers and always mispredicted
+
+- **Where:** `hv_helper_entry` in `host/enter.S`.
+- **Evidence:** 540 cycles for the shortest system call. Each SVC and each ERET stored and loaded 512 bytes of SIMD
+  registers, ran an ISB, and went on with a RET to an address that the return predictor could not know.
+- **Fix:** `hv_svc_thunk` and `hv_eret_thunk` call C that is built without SIMD, and go on with a BR.
+- **Result (measured):** system call 136 to 89 ns, which is less than under Hypervisor.framework (95 ns). A context switch
+  is 14% faster and a signal 12%.
+- **Risk:** low. **Off:** `HV_NO_FAST_RESUME=1`.
+
+### 3. Accesses on the stack paid for a full TLB lookup
+
+- **Where:** `translate_mem` in `core/translate.c`.
+- **Evidence:** 38 to 59% of guest loads and stores use SP with a constant offset, and more than 99.9% of them are in the
+  page that SP was in before (measured with `HV_PREDSTAT`).
+- **Fix:** they check a copy of that page's TLB entry at a fixed place in the CPU state (`HvSpWin`), in 6 instructions in
+  place of 9 or 10. The copy goes with the entry, for each way an entry goes.
+- **Result (measured):** 10 to 12% fewer host instructions in kernel work and 22% in call-heavy code; 5 to 10% less time.
+- **Risk:** medium. A first version accepted a page's last 15 bytes as part of the next page, and a guest crashed.
+  `test_memfuzz` was written for this and finds it at once; more than 100,000 random programs agree now.
+- **Off:** `HV_SPWIN=0`.
+
+### 4. One TLB invalidation for each page of an unmap
+
+- **Where:** the ID registers in `devices/virt.c`.
+- **Evidence:** a protection change of 256 pages took 9 times as long as native, and each page's TLBI walked every other CPU.
+- **Fix:** the guest is offered TLBI by range. The engine handled the range forms already.
+- **Result (measured):** protection changes 939 to 281 ms, and 238 to 68 ms with three other CPUs of the process running.
+- **Risk:** low. **Off:** `HV_NO_TLBI_RANGE=1`.
+
+### 5. An idle guest kept the host awake
+
+- **Where:** `wait_for_interrupt` in `core/dispatch.c`, `kicker_thread` in `host/vm.c`.
+- **Evidence:** 1190 wake-ups a second with an idle guest: 1000 from the kicker and up to 100 from each idle CPU.
+- **Fix:** the kicker sleeps when no CPU has run for 3 ms. CPU 0, which polls the devices, sleeps up to 100 ms, and the
+  others up to 1 s. What relied on the 10 ms poll now wakes CPU 0.
+- **Result (measured):** 120 wake-ups a second, a third of the cycles, and 0.6 to 2.5 mW in place of 3.4 to 12.2 mW.
+- **Risk:** low to medium: a device that forgets to wake CPU 0 now waits up to 100 ms. The display mode, a sound card that
+  appears and the balloon target still depend on that poll.
+- **Off:** `HV_IDLE_CAP=-1`.
+
+### 6. CPUs shared cache lines that each of them wrote at every exception
+
+- **Where:** `HvStats` in `core/machine.h`.
+- **Evidence:** four CPUs making system calls each took 1.4 times as long as one alone.
+- **Fix:** each CPU keeps its own counters, and the shared ones have their own cache lines.
+- **Result (measured):** 410 to 300 ms, the time that one CPU takes alone.
+- **Risk:** low.
+
+### 7. A loop took two branches for each iteration
+
+- **Where:** `put_branch_exit` in `core/translate.c`.
+- **Fix:** upstream's `aabd75f`: the exit request is tested before the guest's branch.
+- **Result (measured):** the shortest loop 306 to 147 ms, the native speed.
+- **Risk:** low. **Off:** `HV_HOIST_CHECK=0`.
+
+### 8. A process switch left translated code, and late timers
+
+- **Where:** the MSR cases in `core/translate.c`, `write_reg` in `core/sysreg.c`, `wait_for_interrupt`.
+- **Evidence:** each write of TTBR1, where Linux keeps its ASID, went through the dispatcher. A system call that met a due
+  timer went to the dispatcher too, and the timer was looked at only every 64 blocks. A timer that came due between the tick
+  and the sleep was taken at the end of the longest sleep.
+- **Fix:** TTBR1 writes chain on, CONTEXTIDR and the TTBR reads are inline, and a due timer is taken at once.
+- **Result (measured):** 5% for a context switch, and no more 10 ms delays from the engine in the sleep test.
+- **Risk:** low.
+
+### 9. CFINV was advertised and undefined
+
+- **Where:** `core/classify.c`.
+- **Evidence:** the guest saw FlagM, and `CFINV` raised an undefined instruction, which kills a program that uses it.
+- **Fix:** CFINV, AXFLAG and XAFLAG run as they are. The guest also sees FlagM2, I8MM and BF16 when the host has them, ECV,
+  and DIC in `CTR_EL0`.
+- **Result:** a correctness fix; no measured gain. Programs that look for I8MM can use it.
+- **Risk:** low. **Off:** `HV_NO_NEW_ID=1` for all but DIC.
+
+### 10. The Mac tool ignored most engine switches
+
+`knobs_init` ran only on the phone's path, so `HV_GROUPS`, `HV_NO_RAS`, `HV_SYNC_WAIT` and `HV_RANGE_DROP` did nothing on the
+Mac. Every switch is now read there too.
+
+## Before and after
+
+All the changes together, measured with `engine-bench.py --ref`: 4 CPUs, the least of 6 rounds in 2 boots, in ms. The tests
+that are not here changed by less than 5%, except `wake`, which was 5% faster in 18 rounds and noise in 6.
+
+| Test | Before | After | Change | Native |
+| --- | --- | --- | --- | --- |
+| `calls` | 109.6 | 96.4 | -12% | 20.5 |
+| `loop` | 268.8 | 133.8 | -50% | 133.9 |
+| `strings` | 57.6 | 52.0 | -10% | 20.6 |
+| `smallcpy` | 109.2 | 97.0 | -11% | 38.1 |
+| `qsort` | 380.3 | 377.2 | -1% | 186.6 |
+| `memcpy` | 405.1 | 407.9 | +1% | 191.0 |
+| `stream` | 252.3 | 257.0 | +2% | 153.8 |
+| `chase_big` | 1013.5 | 1015.7 | 0% | 816.5 |
+| `syscall` | 557.7 | 347.6 | -38% | 334.7 |
+| `fault` | 358.7 | 306.2 | -15% | 155.8 |
+| `mprotect` | 730.7 | 242.5 | -67% | 70.7 |
+| `file` | 343.2 | 280.4 | -18% | 109.6 |
+| `switch` | 897.1 | 719.3 | -20% | 319.2 |
+| `fork` | 393.2 | 365.8 | -7% | 147.6 |
+| `exec` | 211.6 | 205.2 | -3% | 70.7 |
+| `signal` | 598.3 | 479.5 | -20% | 191.5 |
+| `jit` | 49.6 | 50.3 | +1% | 7.0 |
+| `smp_syscall` | 394.5 | 182.3 | -54% | 189.6 |
+| `smp_calls` | 70.5 | 64.9 | -8% | 13.6 |
+| `smp_mutex` | 129.4 | 121.5 | -6% | 92.3 |
+| `smp_shoot` | 146.2 | 50.7 | -65% | 11.1 |
+| `smp_fork` | 157.0 | 145.5 | -7% | 76.7 |
+
+Computation in registers and in memory copies runs as before. The gains are in the kernel's work and in short programs.
+
+## Measured and left alone
+
+| Setting or idea | Result | Decision |
+| --- | --- | --- |
+| Long blocks (`HV_SUPERBLOCKS=1`) | 0 to 2% faster, 23% more code | Stays off |
+| Grouped accesses (`HV_GROUPS=1`) | 5 to 24% faster in some tests, `memcpy` 49% slower, 15% more code | Stays off; it also holds a checked address for longer (see the first proposal) |
+| Constants in registers (`HV_MOVIMM=1`) | no change | Stays off |
+| No return table (`HV_NO_RAS=1`) | program starts 8 to 11% slower | The table stays |
+| Remote range drops in one pass (`HV_RANGE_DROP=1024`) | no clear change | Stays off |
+| A copy of the TLB entry for each instruction | tight loops 21 to 37% faster, `qsort` 3%, string work 0%, and every invalidation much dearer | Not kept |
+| Two separate loads in the return path | no change | Not kept |
+
+## Proposals
+
+1. **An access can use a page just after another CPU's TLBI of it.** `hv_tlbi_drop_remote_va` drops another CPU's TLB
+   entries without waiting for it. If the host stops that CPU's thread between its check and its access, the access happens
+   later, on a page that Linux may have given to something else. The window is a few instructions, so it is very
+   unlikely, but it would corrupt memory. Upstream has the same design. A fix must wait until the other CPU has left its
+   block, at least when its thread is off a core. That costs time at each unmap, and only a phone, where threads often lose
+   their core, can say how much.
+2. **Waiting CPUs that sleep (`HV_SYNC_WAIT=1`).** It makes no difference on ten fast cores. With six guest CPUs on two it
+   may. It needs a comparison on the phone.
+3. **Guest memory through the host's page tables.** The guest and the host both use 16 KB pages, so user memory could be
+   mapped at a fixed distance and need no check at all. It is the only way to reach native memory speed (`memcpy` takes 2.1
+   times as long as native). It needs a fault handler, thousands of mappings and more address space than iOS may give, and
+   only a phone can test it.
+4. **Hardware access and dirty flags.** Without them Linux takes a fault to mark a page used or written after it cleared the
+   flag. The page walker could set them. The gain is small unless the guest swaps, and an error loses data.
+5. **CSSC, HBC and WFxT for the guest.** The A20 Pro has them and an M4 Pro lacks the first two, so a Mac here cannot test
+   them. Debian does not build for them.
+6. **Recursion through a loop.** If two overlapping blocks contain the same call, the return table holds only the later
+   one's return point, and an outer return mispredicts. A recursive test takes twice as long as it should. Real programs did
+   not show it.
+7. **Fewer locks in the interrupt controller.** Each interrupt takes the GIC's lock four or five times and looks at every
+   CPU each time. At 250 interrupts a second that is under 0.5% of the CPU's time (measured).
+
+## Upstream
+
+Upstream's engine was compared file by file with this fork's, after the renames.
+
+| Commit | Subject | Decision |
+| --- | --- | --- |
+| `aabd75f` | A loop's exit request check in the hot part | Taken, with its author |
+| `262e5ba`, `7b55730` | Mac identity and account compatibility | Left: macOS guests only |
+| `3985012` | Device-tree fix-up | Left: this fork has no such code |
+| `d3e3659`, `67a0eb8` | macOS display device | Left: this fork has no such device |
+| `c6ec7a2` | Mouse reports state both axes | Left: Linux takes a missing axis as no motion, so its pointer does not drift |
+| `f512e8d` | `SCTLR_EL1` bits for macOS 12 | Left: macOS guests only |
+| `89aec21` and later | A machine saved to a file | Left: a feature, not an engine change |
+
+Everything older in upstream's `core/`, `devices/gicv3.c`, `devices/timer.c`, `host/enter.S` and `host/jit_region.c` is in
+this fork already.
