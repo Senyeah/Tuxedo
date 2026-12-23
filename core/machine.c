@@ -43,7 +43,7 @@ static void zfree(void *p, size_t n, size_t sz) {
 }
 
 int hv_knob[HV_K_COUNT];
-static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY", "HV_IDLE_CAP", "HV_SPWIN", "HV_PIC"};
+static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY", "HV_IDLE_CAP", "HV_SPWIN", "HV_PIC", "HV_UNDEF"};
 
 static void knobs_init(void) {
     for (int i = 0; i < HV_K_COUNT; i++)
@@ -143,6 +143,9 @@ static int init_rest(HvMachine *m) {
     /* On unless asked: the Mac bench (2026-11-08) posted 130-400 raced remote drops/s with it against 710-1370
        without (most walks a drop met were of other pages), and the phone's login storm waits up to 24% of a CPU. */
     hv_knob[HV_K_WALKLOG] = getenv("HV_WALK_LOG") ? atoi(getenv("HV_WALK_LOG")) : 1;
+    /* A TLBI by range of up to this many pages (a 32 MB huge page) is done in the other CPUs' TLBs from here. Queued for
+       them, each one waited for every CPU to get a core: with 6 CPUs on 4 slow cores, a shootdown test took 95 s, not 3. */
+    hv_knob[HV_K_RANGEDROP] = getenv("HV_RANGE_DROP") ? atoi(getenv("HV_RANGE_DROP")) : 2048;
     /* On unless asked: a loop's conditional branch back tests exit_req in the hot part instead of its exit
        doing so, which lets chaining take the guest's branch straight to the target block (one taken branch an
        iteration instead of two). Mac bench 2026-12-11, 25 rounds, median JIT/native: a two-instruction chained
@@ -158,6 +161,8 @@ static int init_rest(HvMachine *m) {
     hv_knob[HV_K_SPWIN] = getenv("HV_SPWIN") ? atoi(getenv("HV_SPWIN")) : 1;
     /* A young process's user code is translated once a physical page, not once an address (HV_BLOCK_PIC); 0: never. */
     hv_knob[HV_K_PIC] = getenv("HV_PIC") ? atoi(getenv("HV_PIC")) : 16;
+    /* A word the host's CPU refuses is undefined for the guest (probe.c); 0: it is copied, and ends the host's process. */
+    hv_knob[HV_K_UNDEF] = getenv("HV_UNDEF") ? atoi(getenv("HV_UNDEF")) : 1;
     /* So the tests can run the translator these ways too (the iOS and --phone paths read them in knobs_init). */
     if (getenv("HV_SUPERBLOCKS")) hv_knob[HV_K_SUPERBLOCKS] = atoi(getenv("HV_SUPERBLOCKS"));
     /* The exact check for an access in a page's last 15 bytes, in the access's out-of-line path (code size only):
@@ -348,6 +353,7 @@ void hv_cpu_sync(HvCpu *self, HvCpu *target, uint64_t seq) {
     }
     if (s) {
         __atomic_store_n(&s->tlb_live, 1, __ATOMIC_SEQ_CST);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST); /* as unpark */
         hv_cpu_process_requests(self); /* anything that came in while we were not live */
         __atomic_store_n(&s->phase, HV_PHASE_HELPER, __ATOMIC_RELAXED); /* TLBIs are waited for from a helper */
     }
@@ -413,7 +419,8 @@ void hv_cpu_wake(HvCpu *cpu) {
 void hv_machine_kick_all(HvMachine *m) {
     if (m->stats_interval) m->stats.kick_src[2]++;
     for (int i = 0; i < m->ncpus; i++)
-        if (m->cpus[i]) __atomic_store_n(&m->cpus[i]->exit_req, 1, __ATOMIC_SEQ_CST);
+        if (m->cpus[i] && __atomic_exchange_n(&m->cpus[i]->exit_req, 1, __ATOMIC_SEQ_CST) && __atomic_load_n(&m->percpu[i].active, __ATOMIC_RELAXED))
+            hv_ret_drop_remote(m->cpus[i]); /* the last kick was not seen yet: a loop of predicted returns never looks */
     __asm__ volatile("sev" ::: "memory");
 }
 
@@ -564,7 +571,7 @@ void hv_invalidate_code(HvMachine *m, uint64_t pa) {
     /* Blocks remember the generation they were made under; a stale one is
        retranslated the next time it is looked up. The block running now may
        finish with the old code, as it would with a real instruction pipeline. */
-    r->code_pages[pg] = 0;
+    __atomic_store_n(&r->code_pages[pg], 0, __ATOMIC_SEQ_CST); /* before the generation: see lookup() */
     __atomic_add_fetch(&r->page_gen[pg], 1, __ATOMIC_SEQ_CST);
     m->stats.flush_smc++;
     /* Exits from other pages chained into the stale blocks go back to their stub
@@ -626,6 +633,8 @@ static inline int ram_fits(const HvRam *r, uint64_t pa, uint64_t len) { return l
 void hv_dma_written(HvMachine *m, uint64_t pa, uint64_t len) {
     HvRam *r = hv_ram_lookup(m, pa);
     if (!r || !len || !ram_fits(r, pa, len)) return;
+    /* After the write, and in this order: a CPU that translates the page meanwhile marks it, then reads it (lookup). */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     uint64_t first = (pa - r->pa) >> HV_TLB_PAGE_BITS, last = (pa + len - 1 - r->pa) >> HV_TLB_PAGE_BITS;
     for (uint64_t pg = first; pg <= last; pg++)
         if (__atomic_load_n(&r->code_pages[pg], __ATOMIC_ACQUIRE)) hv_invalidate_code(m, r->pa + (pg << HV_TLB_PAGE_BITS));
@@ -669,9 +678,6 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
     if (r && ram_fits(r, pa, len)) {
         if (r->readonly || !len) return 0; /* ROM: writes are ignored; len 0 would wrap `last` */
         uint64_t off = pa - r->pa;
-        uint64_t first = off >> HV_TLB_PAGE_BITS, last = (off + len - 1) >> HV_TLB_PAGE_BITS;
-        for (uint64_t pg = first; pg <= last; pg++)
-            if (r->code_pages[pg]) hv_invalidate_code(m, r->pa + (pg << HV_TLB_PAGE_BITS)); /* a write to code */
         if (m->watch_pa && m->watch_pa - pa < len) {
             uint64_t v = 0;
             memcpy(&v, (const uint8_t *)buf + (m->watch_pa - pa), len - (m->watch_pa - pa) < 8 ? len - (m->watch_pa - pa) : 8);
@@ -680,6 +686,7 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
                     (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
         }
         memcpy(r->host + off, buf, len);
+        hv_dma_written(m, pa, len);
         return 0;
     }
     HvMmio *d = hv_mmio_lookup(m, pa);

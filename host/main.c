@@ -30,6 +30,7 @@
 #include "mmu.h"
 #include "status.h"
 #include "vm.h"
+#include "probe.h"
 #include "audio_mac.h"
 #include "virt_window.h"
 #include <ImageIO/ImageIO.h>
@@ -823,6 +824,7 @@ static struct sigaction prior_fatal[sizeof fatal_sigs / sizeof *fatal_sigs];
 /* Restores the tty and runs the handler before ours (vm.c's crash report), then the default action.
    macOS gives a sent SIGSEGV a fault's si_code, so a fault cannot be told apart and left to recur. */
 static void on_fatal(int sig, siginfo_t *info, void *ctx) {
+    if (hv_probe_signal(sig, ctx)) return; /* the engine asked the CPU about a word: nothing is wrong */
     tty_restore();
     for (size_t i = 0; i < sizeof fatal_sigs / sizeof *fatal_sigs; i++) {
         struct sigaction *p = &prior_fatal[i];
@@ -845,6 +847,7 @@ static void tty_raw(void) {
     struct sigaction sa = {.sa_flags = SA_SIGINFO | SA_ONSTACK};
     sa.sa_sigaction = on_fatal;
     for (size_t i = 0; i < sizeof fatal_sigs / sizeof *fatal_sigs; i++) sigaction(fatal_sigs[i], &sa, &prior_fatal[i]);
+    hv_probe_enable(on_fatal);
 }
 
 static void console_out(void *opaque, uint8_t c) {

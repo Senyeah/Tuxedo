@@ -16,7 +16,7 @@ enum HvHaltReason {
    translated code checks "same page, and the access ends in it" for any access
    of up to 16 bytes with one subtract and shift: VA - tag = offset + 15 must
    be below 16 KB. (An access in a page's last 15 bytes takes the slow path.)
-   Invalid tags are HV_TLB_INVALID, which no address minus it brings near 0. */
+   An empty read or write tag is hv_tlb_none(slot), and an empty exec tag HV_EXEC_NONE. */
 typedef struct HvTlbEntry {
     uint64_t read_tag;
     uint64_t write_tag;
@@ -32,20 +32,29 @@ static inline uint64_t hv_exec_key(uint64_t page_va, int64_t addend) {
 
 /* A copy of the TLB entry for the page SP was last seen in, one for each TLB table, at a fixed place in the HvCpu: four
    in ten guest accesses are on SP, nearly all in that page, and they check this with no table lookup (translate_mem). It
-   goes whenever the entry it copies would (mmu.c). The tags are the page's VA itself, or HV_TLB_INVALID. The addend is in
-   the middle, so a read's tag and a write's are each one LDP with it. */
+   goes whenever the entry it copies would (mmu.c). The tags are the page's VA itself, and mean nothing while the addend
+   next to them is HV_SPWIN_NONE: a real one is a multiple of the page size, and the check looks at its low bits too, so no
+   address passes an empty window. */
 typedef struct HvSpWin {
     uint64_t read_tag;
-    int64_t addend;
+    int64_t read_addend;
     uint64_t write_tag;
+    int64_t write_addend;
 } HvSpWin;
+#define HV_SPWIN_NONE 1
 #define HV_SPWIN_CREDIT 16 /* accesses that miss the window and use the TLB before it is moved: a frame over a page's end uses two pages in turn */
 
 #define HV_TLB_PAGE_BITS 14
 #define HV_TLB_ADJ 15
-#define HV_TLB_INVALID 0x8080808080808080ull /* what memset(0x80) leaves */
 #define HV_TLB_BITS 14 /* 16384 entries per EL: 256 MB of 16 KB pages (a kernel's working set overflowed 64 MB) */
 #define HV_TLB_SIZE (1u << HV_TLB_BITS)
+#define HV_EXEC_NONE 0x8080808080808080ull
+/* What an empty entry's read and write tags are. A check passes for the 16 KB of addresses from about a tag on, whatever the
+   tag, but those of an empty one are half the TLB away from its own slot, so no address that is looked up here is among them. */
+static inline uint64_t hv_tlb_none(uint32_t slot) {
+    return 0x8080808000000000ull | (uint64_t)(slot < HV_TLB_SIZE / 2 ? 0x3000 : 0x1000) << HV_TLB_PAGE_BITS;
+}
+static inline int hv_tag_ok(uint64_t tag) { return (tag & ((1u << HV_TLB_PAGE_BITS) - 1)) != 0; } /* a page's VA - HV_TLB_ADJ */
 #define HV_IJC_TABLES 16
 #define HV_RET_BITS 13 /* entries in a return table */
 #define HV_RET_TAB_BYTES ((1u << HV_RET_BITS) * 16)
@@ -66,7 +75,6 @@ typedef struct HvCpu {
     uint32_t exit_reason;    /* 0x138 */
     uint32_t exit_insn;      /* 0x13c */
     HvSpWin spwin[3];        /* 0x140: by TLB table; here, in reach of LDP */
-    uint32_t spwin_credit;   /* 0x188: misses left before the window moves */
     __uint128_t v[32] __attribute__((aligned(32))); /* 0x1a0: no pair of them crosses a cache line */
     /* System registers translated code reads and writes directly (more at 0x538). */
     uint64_t pstate_extra;   /* 0x3a0: PAN (bit 22), UAO (23), SSBS (12), DIT (24), TCO (25) */
@@ -117,6 +125,7 @@ typedef struct HvCpu {
     uint64_t svc_thunk;      /* 0x590: hv_svc_thunk */
     uint64_t eret_thunk;     /* 0x598: hv_eret_thunk */
     uint64_t pic_page;       /* 0x5a0: the page VA of the address-free block running (HV_BLOCK_PIC) */
+    uint32_t spwin_credit;   /* 0x5a8: misses left before the stack window moves */
     /* 0x600: [0] EL0 and unprivileged accesses, [1] EL1, [2] EL1 with PSTATE.PAN set,
        so toggling PAN (the kernel does it around every user copy) flushes nothing.
        [slot][EL0, EL1, EL1 with PAN, unused]: a slot's three in one 128-byte cache line. */
@@ -195,8 +204,8 @@ typedef struct HvCpu {
 #define HV_CPU_EXIT        0x110
 #define HV_CPU_SPILL(n)    (0x118 + (n) * 8)
 #define HV_CPU_REASON      0x138
-#define HV_CPU_SPWIN(t)    (0x140 + (t) * 24)
-#define HV_CPU_SPWIN_CREDIT 0x188
+#define HV_CPU_SPWIN(t)    (0x140 + (t) * 32)
+#define HV_CPU_SPWIN_CREDIT 0x5a8
 #define HV_CPU_V           0x1a0
 #define HV_CPU_FPCR        0x518
 #define HV_CPU_FPSR        0x520
@@ -259,7 +268,7 @@ _Static_assert(offsetof(HvCpu, exit_routine) == HV_CPU_EXIT, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, spill) == HV_CPU_SPILL(0), "HvCpu layout");
 _Static_assert(offsetof(HvCpu, exit_reason) == HV_CPU_REASON, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, v) == HV_CPU_V, "HvCpu layout");
-_Static_assert(offsetof(HvCpu, spwin[2]) == HV_CPU_SPWIN(2) && sizeof(HvSpWin) == 24, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, spwin[2]) == HV_CPU_SPWIN(2) && sizeof(HvSpWin) == 32, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, spwin_credit) == HV_CPU_SPWIN_CREDIT, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, tpidrro_el0) == HV_CPU_TPIDRRO_EL0 && offsetof(HvCpu, tpidr_el1) == HV_CPU_TPIDR_EL1, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, elr_el1) == HV_CPU_ELR_EL1 && offsetof(HvCpu, spsr_el1) == HV_CPU_SPSR_EL1, "HvCpu layout");
@@ -334,6 +343,12 @@ static inline int hv_tlb_table(const HvCpu *cpu, int el) {
 extern int hv_tlb_tmajor;
 static inline uint32_t hv_tlb_code(uint32_t slot, int table) {
     return hv_tlb_tmajor ? (uint32_t)table << HV_TLB_BITS | slot : slot << 2 | (uint32_t)table;
+}
+static inline uint32_t hv_tlb_slot_of(uint32_t code) { return hv_tlb_tmajor ? code & (HV_TLB_SIZE - 1) : code >> 2; }
+/* Whether e lets code be fetched from the page at page_va. */
+static inline int hv_exec_hit(const HvTlbEntry *e, uint64_t page_va) {
+    uint64_t x = __atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED);
+    return x != HV_EXEC_NONE && x == hv_exec_key(page_va, e->addend);
 }
 static inline HvTlbEntry *hv_tlb_ent(HvCpu *cpu, uint32_t slot, int table) { return &cpu->tlb[hv_tlb_code(slot, table)]; }
 

@@ -83,7 +83,10 @@ static HvInsnKind classify_memory(uint32_t insn) {
 
 static HvInsnKind classify_dp_register(uint32_t insn) {
     /* Data-processing (1 source) with opcode2 = 00001: PAC*, AUT*, XPAC*. */
-    if ((insn & 0xffff0000) == 0xdac10000) return HV_INSN_PAC;
+    if ((insn & 0xffff0000) == 0xdac10000) {
+        uint32_t opcode = (insn >> 10) & 0x3f, rn = (insn >> 5) & 0x1f;
+        return opcode < 8 || (opcode < 18 && rn == 31) ? HV_INSN_PAC : HV_INSN_UNDEFINED; /* 8 up: the forms with a zero modifier, and XPAC */
+    }
     /* PACGA: Data-processing (2 source), opcode 001100. */
     if ((insn & 0xffe0fc00) == 0x9ac03000) return HV_INSN_PAC;
     return HV_INSN_COPY;

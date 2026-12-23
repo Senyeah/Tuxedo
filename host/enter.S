@@ -57,6 +57,8 @@
     .globl _hv_eret_thunk
     .globl _hv_fp_enter
     .globl _hv_fp_leave
+    .globl _hv_probe_run
+    .globl _hv_probe_back
 
 // Not x6, x7, x15: guest x6, x7 and x15 live in the HvCpu, the host registers are scratch.
 .macro SAVE_X2_X29
@@ -515,4 +517,47 @@ _hv_fp_leave:
     str x1, [x0, #CPU_FPCR]
     mrs x1, fpsr
     str x1, [x0, #CPU_FPSR]
+    ret
+
+// hv_probe_run(slot, save): runs the word at slot (core/probe.c), which goes on to hv_probe_back, as a refused word's signal
+// handler does, with x17 = save. The word may change any register. Each holds 64, where nothing is mapped.
+_hv_probe_run:
+    stp x19, x20, [x1]
+    stp x21, x22, [x1, #16]
+    stp x23, x24, [x1, #32]
+    stp x25, x26, [x1, #48]
+    stp x27, x28, [x1, #64]
+    stp x29, x30, [x1, #80]
+    mov x9, sp
+    mrs x10, fpcr
+    stp x9, x10, [x1, #96]
+    mrs x9, fpsr
+    str x9, [x1, #112]
+    stp d8, d9, [x1, #120]
+    stp d10, d11, [x1, #136]
+    stp d12, d13, [x1, #152]
+    stp d14, d15, [x1, #168]
+    mov x17, x0
+    msr fpcr, xzr
+    .irp r, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,19,20,21,22,23,24,25,26,27,28,29,30
+    mov x\r, #64
+    .endr
+    mov sp, x0
+    br x17
+_hv_probe_back:
+    ldp x19, x20, [x17]
+    ldp x21, x22, [x17, #16]
+    ldp x23, x24, [x17, #32]
+    ldp x25, x26, [x17, #48]
+    ldp x27, x28, [x17, #64]
+    ldp x29, x30, [x17, #80]
+    ldp x9, x10, [x17, #96]
+    mov sp, x9
+    msr fpcr, x10
+    ldr x9, [x17, #112]
+    msr fpsr, x9
+    ldp d8, d9, [x17, #120]
+    ldp d10, d11, [x17, #136]
+    ldp d12, d13, [x17, #152]
+    ldp d14, d15, [x17, #168]
     ret

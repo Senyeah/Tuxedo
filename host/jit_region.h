@@ -15,6 +15,8 @@
    Everything outside this file and the final copy in the translator sees only
    the executable addresses. HV_JIT_SPLIT=1 makes the macOS build use the iOS
    shape, to test it. */
+#define HV_JIT_RESERVED 8 /* instructions at the region's end that no block gets (core/probe.c); not in one under 16 KB */
+#define HV_JIT_HAS_RESERVED(r) ((r)->capacity >= 4096)
 typedef struct HvJitRegion {
     uint32_t *base;     /* executable addresses */
     intptr_t rw_diff;   /* writable alias = base + rw_diff (bytes), or 0 */

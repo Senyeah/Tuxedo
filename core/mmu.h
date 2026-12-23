@@ -52,8 +52,16 @@ static inline uint32_t hv_ijc_index(uint64_t tag) {
 static inline uint32_t hv_ijc_key(uint64_t va, uint64_t salt) {
     return (uint32_t)(((va >> 14) * 0x9e3779b97f4a7c15ull ^ (salt >> 48) * 0xc2b2ae3d27d4eb4full) >> 44);
 }
+/* From any thread: cpu's next return misses its table, and a miss checks exit_req. */
+void hv_ret_drop_remote(HvCpu *cpu);
+/* Only such a VA may be looked up in the branch cache or a return table: the salts are in bits 63..48, so with others there
+   its tag can be an empty entry's (0), or another process's. */
+static inline int hv_va_in_half(uint64_t va, int kernel) { return va >> 48 == (kernel ? 0xffffu : 0u); }
 /* Forget one address space's cached user targets. */
 void hv_ijc_drop_asid(HvCpu *cpu, uint16_t asid);
+/* If cpu's TLB may hold entries from a block mapping that [va, va + len) touches (asid -1: in any address space), widen the
+   range to all of the block and return 1. */
+int hv_blk_widen(HvCpu *cpu, uint64_t *va, uint64_t *len, int asid);
 /* TTBR0 changed: use the new address space's user entries. */
 void hv_ijc_switch(HvCpu *cpu);
 void hv_tlb_flush_va_asid(HvCpu *cpu, uint64_t va, int asid); /* asid -1: every address space */
@@ -74,14 +82,16 @@ void *hv_ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags);
    that is enough (no page walk of target's raced it), 0 if target must do it
    itself and be waited for. Its branch cache is still target's own business. */
 /* asid -1: all. 1: done; 0: raced the target's own page walk or cache fill
-   (try again); -1: the target has to do it itself. */
-int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid);       /* just the cached branch targets in the page */
+   (try again); -1: the target has to do it itself. *held gets 1 if the target had an entry for data in the page: it
+   may have checked it and not made its access yet; and 2 if it may be running code from there. Then wait until it has left its block. */
+int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid, int *held);       /* just the cached branch targets in the page */
 /* The same for npages pages from va in one go (big range TLBIs; HV_RANGE_DROP sets how big). */
-int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int asid);
+int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int asid, int *held);
 void hv_ijc_drop_range(HvCpu *cpu, uint64_t va, uint64_t len, int asid);
 void hv_ucode_add(HvCpu *cpu, uint64_t va); /* a user target was cached in this page (current address space) */
 void hv_tlb_protect_code(HvCpu *cpu, const uint8_t *host_page);
-void hv_tlb_protect_code_page(HvCpu *cpu, struct HvRam *ram, uint64_t pg); /* the same, through the page's write hints */
+uint64_t hv_tlb_protect_code_page(HvCpu *cpu, struct HvRam *ram, uint64_t pg); /* the same, through the page's write hints */
+void hv_tlb_protect_done(HvCpu *cpu, struct HvRam *ram, uint64_t pg, uint64_t h);
 
 /* Translates for a C access of `len` bytes that stays inside one 16 KB page,
    filling the TLB when the page is ordinary RAM. Returns 0 and sets *pa, or the

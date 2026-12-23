@@ -8,6 +8,7 @@
 #include "memop.h"
 #include "mmu.h"
 #include "operands.h"
+#include "probe.h"
 #include "sysreg.h"
 
 /* A block has two parts. The hot part is the code that runs every time: the translated
@@ -260,10 +261,17 @@ static void put_ijc_jump(Emit *e, int check) {
     }
     int p0 = e->in_cold;
     uint32_t to_exit = 0;
+    /* The VA must be in this half (hv_va_in_half): the exit's test looks at that too. A target known now was looked at then. */
+    uint32_t top = e->flags & HV_BLOCK_EL1 ? 0xaaa00000u : 0xaa400000u; /* orn with asr: 0 if all ones; orr with lsr */
     if (check) {
         put(e, 0xb9400000u | (HV_CPU_EXIT_REQ / 4) << 10 | 28 << 5 | 6); /* ldr w6, [x28, #exit_req] */
+        put(e, top | 15 << 16 | 48 << 10 | 6 << 5 | 6);     /* orr x6, x6, x15, lsr #48 */
+    } else if (e->pic) {
+        put(e, UBFM_X(6, 15, 48, 63));                      /* the page is not known now */
+    }
+    if (check || e->pic) {
         to_exit = e->n;
-        put(e, 0x35000000u | 6);                            /* cbnz w6, exit (x15 still the VA) */
+        put(e, CBNZ_X(6));                                  /* exit (x15 still the VA) */
     }
     /* The tag, VA ^ salt, also picks the slot (hv_ijc_index), so each address
        space's copy of shared library code gets its own slots. */
@@ -298,7 +306,7 @@ static void put_ijc_jump(Emit *e, int check) {
     put(e, e->flags);
     put(e, STP_X(0, 1, 28, 0));
     put(e, MOV_X(0, 7));
-    if (check) {
+    if (check || e->pic) {
         uint32_t to_common = e->n;
         put(e, B_OP);
         link_here(e, to_exit, p0);                          /* exit_req: x15 is the VA */
@@ -385,7 +393,7 @@ static uint64_t cross_addend(Emit *e, uint64_t target) {
     int table = !(e->flags & HV_BLOCK_EL1) ? 0 : (e->flags & HV_BLOCK_PAN) ? 2 : 1;
     const HvTlbEntry *te = hv_tlb_ent(cpu, (target >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
     uint64_t tpage = target & ~((1ull << HV_TLB_PAGE_BITS) - 1);
-    if (te->exec_tag == hv_exec_key(tpage, te->addend)) return (uint64_t)te->addend;
+    if (hv_exec_hit(te, tpage)) return (uint64_t)te->addend;
     HvWalk w;
     hv_mmu_walk(cpu, target, HV_ACC_EXEC, (e->flags & HV_BLOCK_EL1) ? 1 : 0, &w);
     if (w.fsc || w.block_size < (1ull << HV_TLB_PAGE_BITS)) return 0;
@@ -411,6 +419,10 @@ static void put_branch_exit(Emit *e, uint64_t target, int plain) {
     if (same_page || xa) {
         slot_index = __atomic_fetch_add(&e->m->nslots, 1, __ATOMIC_RELAXED); /* translations run in parallel */
         if (slot_index >= e->m->max_slots) slot_index = ~0u; /* out of slots until the next flush: no chaining */
+    }
+    if (slot_index == ~0u && !e->pic && !e->no_ijc && !hv_va_in_half(target, e->flags & HV_BLOCK_EL1)) { /* over the end of the half */
+        put_exit(e, target);
+        return;
     }
     if (slot_index == ~0u) {
         /* Another page may be remapped under us, so look it up by VA instead of chaining. */
@@ -820,6 +832,9 @@ static void put_return(Emit *e) {
     put(e, LDR_X(7, 28, HV_CPU_RET_SALT + 8 * (e->flags & HV_BLOCK_EL1)));
     put(e, 0xca000000u | 30 << 16 | 7 << 5 | 7);                          /* eor x7, x7, x30 */
     put(e, 0xca000000u | 7 << 16 | 15 << 5 | 15);                         /* eor x15, x15, x7 */
+    /* And bits 63..48, where the salt is, must be a VA's: 0 at EL0, bit 47's value at EL1 (firmware runs in the low half). */
+    if (e->flags & HV_BLOCK_EL1) put(e, 0xca000400u | 30 << 16 | 30 << 5 | 7); /* eor x7, x30, x30, lsl #1 */
+    put(e, 0xaa400000u | (e->flags & HV_BLOCK_EL1 ? 7u : 30u) << 16 | 48 << 10 | 15 << 5 | 15); /* orr x15, x15, xN, lsr #48 */
     uint32_t to_miss = e->n;
     put(e, CBNZ_X(15));
     put(e, 0xd65f0000u | 6 << 5);                                         /* ret x6 */
@@ -973,7 +988,7 @@ static void translate_excl(Emit *e, uint32_t insn, uint64_t pc) {
         if ((insn >> 15) & 1) /* LDAXR: keep the acquire (other CPUs' stores must be seen in order) */
             translate_mem(e, size << 30 | 0x08dffc00u | (uint32_t)rn << 5 | (uint32_t)rt, pc); /* ldar{b,h} rt, [rn] */
         else
-            translate_mem(e, size << 30 | 0x39400000u | (uint32_t)rn << 5 | (uint32_t)rt, pc); /* ldr{b,h} rt, [rn] */
+            translate_mem(e, size << 30 | 0x38bfc000u | (uint32_t)rn << 5 | (uint32_t)rt, pc); /* ldapr{b,h} rt, [rn]: an LDR would take a misaligned one */
         put_store_field(e, rt, HV_CPU_EXCL_VAL);
         return;
     }
@@ -1134,11 +1149,11 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
     if (win) {
         /* The stack window, whose place is known: tag and addend with one LDP (HvSpWin). The tag is the page's own VA and
            the check wants alignment: the TLB's check would take a page's last 15 bytes for the next page's, which only
-           the slot number tells apart. */
-        uint32_t at = HV_CPU_SPWIN(el_idx);
-        put(e, op.store ? LDP_X(U, T, 28, at + 8) : LDP_X(T, U, 28, at));
+           the slot number tells apart. An empty window's addend has a low bit set. */
+        uint32_t k = (uint32_t)__builtin_ctz(op.bytes);
+        put(e, LDP_X(T, U, 28, HV_CPU_SPWIN(el_idx) + (op.store ? 16u : 0)));
         put(e, SUB_X(T, A, T));
-        put(e, 0x92400000u | 50u << 16 | (49u + (uint32_t)__builtin_ctz(op.bytes)) << 10 | (uint32_t)T << 5 | (uint32_t)T); /* and T, T, #~(0x3fff & ~(bytes - 1)): in the page and aligned */
+        put(e, BFM_X(T, U, (64 - k) & 63, 13 - k)); /* bfi T, U, #k, #(14 - k): the addend's low bits over the offset's, but for those that must be 0 to be aligned */
         put(e, CBNZ_X(T));
         put_ool(e, (Ool){.kind = OOL_SPWIN, .pc = pc, .insn = insn, .nrestore = 3, .restore = {A, T, U}, .addr = (uint8_t)A,
                          .t = (uint8_t)T, .u = (uint8_t)U, .bytes = (uint8_t)op.bytes, .table = (uint8_t)el_idx, .retry = retry,
@@ -1161,8 +1176,9 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
     put(e, CBNZ_X(U));
     /* RMW, exclusive and vector forms go straight to the helper. Writeback comes after the access: nothing has changed yet. */
     int can_refill = !vec_kind && !rmw && op.bytes <= 64 && !e->slow_mem;
-    /* hv_tlb_refill's flags: bit 9 set (so never 0), bit 0 write, bits 2..1 the table, 8..3 bytes - 1 */
-    uint32_t rflags = can_refill ? 1u << 9 | (uint32_t)(op.store ? 1 : 0) | (uint32_t)el_idx << 1 | (op.bytes - 1) << 3 : 0;
+    /* hv_tlb_refill's flags: bit 9 set but for an access that must be aligned (of 2 bytes or more, so never 0), bit 0 write,
+       bits 2..1 the table, 8..3 bytes - 1 */
+    uint32_t rflags = can_refill ? (op.align && op.bytes > 1 ? 0 : 1u << 9) | (uint32_t)(op.store ? 1 : 0) | (uint32_t)el_idx << 1 | (op.bytes - 1) << 3 : 0;
     put_ool(e, (Ool){.kind = OOL_SLOW, .pc = pc, .insn = insn, .nrestore = 3, .restore = {A, T, U},
                      /* The exact recheck for a page's last 15 bytes costs 6 words in every access's slow path (on by default,
                         see machine.c); with HV_RECHECK=0 such an access takes the refill, which sends it to the helper. */
@@ -1586,6 +1602,13 @@ static int translate_sysreg_inline(Emit *e, uint32_t insn, uint64_t pc) {
     case SR(3, 3, 4, 4, 0): /* FPCR */
     case SR(3, 3, 4, 4, 1): /* FPSR */
         if (!fp_ok) return 0; /* traps: leave it to the helper */
+        if (!read && reg == SR(3, 3, 4, 4, 0) && rt != 31) { /* no trap enables: a trapped exception would be the host's */
+            if (is_stolen(rt)) put(e, LDR_X(6, 28, slot_of(rt)));
+            put(e, 0xd2800007u | HV_FPCR_TRAPS << 5);                                     /* movz x7, #traps */
+            put(e, 0x8a200000u | 7 << 16 | (uint32_t)(is_stolen(rt) ? 6 : rt) << 5 | 6); /* bic x6, rt, x7 */
+            put(e, (insn & ~0x1fu) | 6);
+            return 1;
+        }
         put_native_sysreg(e, insn, read);
         return 1;
     case SR(3, 3, 13, 0, 2): /* TPIDR_EL0 */
@@ -1671,6 +1694,12 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
     HvInsnKind kind = hv_classify(insn);
     if ((e->flags & HV_BLOCK_FPOFF) && kind != HV_INSN_UNDEFINED && is_fp_insn(insn)) {
         put_helper(e, pc, insn, HV_OP_FPTRAP);
+        return 1;
+    }
+    /* These run as they are, or on the host's copy of memory: a word the host refuses would end its process. */
+    if ((kind == HV_INSN_COPY || kind == HV_INSN_MEMORY || kind == HV_INSN_BARRIER) && !hv_insn_runs(e->m, insn)) {
+        put_helper(e, pc, insn, HV_OP_UNDEF);
+        put_exit(e, pc + 4);
         return 1;
     }
     switch (kind) {
@@ -1809,6 +1838,7 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
             /* Writes that change how blocks are translated already left. What is
                left to synchronise is code invalidation, which sets exit_req: the
                chainable exit checks it. */
+            put(e, 0xd50339bfu); /* dmb ishld: a flag read before it, and the exit request that came before the flag */
             if (e->no_ijc) put_exit(e, pc + 4);
             else put_branch_exit(e, pc + 4, 0);
             return 1;
@@ -1836,6 +1866,11 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
         put_exit(e, pc + 4);
         return 1;
     case HV_INSN_ERET:
+        if (!(e->flags & HV_BLOCK_EL1)) {
+            put_helper(e, pc, insn, HV_OP_UNDEF);
+            put_exit(e, pc + 4);
+            return 1;
+        }
         if (!e->no_ijc) {
             put_light(e, pc, insn, HV_OP_ERET);
             return 1;
@@ -2247,6 +2282,7 @@ int hv_translate_place(HvMachine *m, HvBlock *b) {
         m->slot_site[e->site[k].slot] = (e->site[k].cold ? cold : dst) + e->site[k].at;
         m->slot_stub[e->site[k].slot] = (e->site[k].stub_cold ? cold : dst) + e->site[k].stub;
         m->slot_cond[e->site[k].slot] = e->site[k].has_cond ? dst + e->site[k].cond_at : NULL;
+        if (!m->slot_xa[e->site[k].slot]) m->slot_xpa[e->site[k].slot] = b->pa & ~((1ull << HV_TLB_PAGE_BITS) - 1); /* chain() checks it */
     }
     return 0;
 }

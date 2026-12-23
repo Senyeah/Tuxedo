@@ -30,7 +30,7 @@ define GFX_CHECK
 endef
 
 CORE = $(B)/classify.o $(B)/operands.o $(B)/translate.o $(B)/dispatch.o $(B)/mmu.o $(B)/memop.o \
-       $(B)/exception.o $(B)/light.o $(B)/sysreg.o $(B)/machine.o
+       $(B)/exception.o $(B)/light.o $(B)/sysreg.o $(B)/machine.o $(B)/probe.o
 HOST = $(B)/jit_region.o $(B)/enter.o $(B)/disk.o
 DEV = $(B)/vgpu_metal.o $(B)/gicv3.o $(B)/timer.o $(B)/pl011.o $(B)/pl031.o $(B)/pcie.o \
       $(B)/virtio.o $(B)/virtio_blk.o $(B)/virtio_net.o $(B)/virtio_rng.o $(B)/virtio_input.o $(B)/virtio_gpu.o $(B)/virtio_snd.o $(B)/virtio_balloon.o $(B)/virtio_hvcodec.o $(B)/xhci.o $(B)/pl061.o $(B)/fdt.o $(B)/guest_ram.o $(B)/virt.o $(B)/virt_fdt.o $(B)/ocores_i2c.o $(B)/devstatus.o \
@@ -43,8 +43,8 @@ VT_OBJ = $(B)/vt_decode.o $(B)/vt_caps.o
 VCODEC_OBJ = $(B)/vcodec.o $(VT_OBJ)
 METAL_LIBS = -framework Foundation -framework QuartzCore -framework Metal -framework IOSurface -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers $(GFX_LDLIBS)
 
-TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem $(B)/test_memfuzz $(B)/test_pic $(B)/test_share_keyboard \
-        $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_virtio_hvcodec $(B)/test_shutdown $(B)/test_pause $(B)/test_idle $(B)/test_big_lock $(B)/test_machine_rebuild $(B)/test_fdt $(B)/test_console $(B)/test_virt $(B)/test_xhci_remote $(B)/test_cli \
+TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem $(B)/test_memfuzz $(B)/test_tlbfuzz $(B)/test_tlbi_late $(B)/test_code_late $(B)/test_pic $(B)/test_smc $(B)/test_picfuzz $(B)/test_share_keyboard \
+        $(B)/test_mmu $(B)/test_exc $(B)/test_light $(B)/test_devices $(B)/test_virtio_hvcodec $(B)/test_shutdown $(B)/test_pause $(B)/test_idle $(B)/test_wake $(B)/test_codewrite $(B)/test_hostfault $(B)/test_big_lock $(B)/test_machine_rebuild $(B)/test_fdt $(B)/test_console $(B)/test_virt $(B)/test_xhci_remote $(B)/test_cli \
         $(B)/test_status $(B)/test_thermal $(B)/test_secrets $(B)/test_share_paths $(B)/test_fs_server $(B)/test_additions $(B)/test_additions_share $(B)/test_additions_vm $(B)/test_virtio_fs $(B)/test_vgpu_metal $(B)/test_vcodec $(B)/test_screen_encoder $(B)/test_audio_sink $(B)/test_audio_route $(B)/test_sound $(B)/test_power $(B)/test_net_forward $(if $(GFX),$(B)/test_vgpu_virgl)
 
 all: $(TESTS) $(B)/tuxvm $(B)/tuxvm-ref $(B)/hvsparse
@@ -116,10 +116,31 @@ $(B)/test_pause: tests/test_pause.c $(ENGINE)
 $(B)/test_memfuzz: tests/test_memfuzz.c $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
 
+$(B)/test_tlbfuzz $(B)/test_tlbi_late $(B)/test_code_late: $(B)/%: tests/%.c $(ENGINE)
+	$(CC) $(CFLAGS) $< $(ENGINE) -o $@
+
 $(B)/test_pic: tests/test_pic.c tests/pic_programs.S $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
 
+$(B)/test_smc: tests/test_smc.c $(ENGINE)
+	$(CC) $(CFLAGS) $^ -o $@
+
+$(B)/test_picfuzz: tests/test_picfuzz.c $(ENGINE)
+	$(CC) $(CFLAGS) $^ -o $@
+
 $(B)/test_idle: tests/test_idle.c $(ENGINE)
+	$(CC) $(CFLAGS) $^ -o $@
+
+$(B)/test_wake: tests/test_wake.c $(ENGINE) $(B)/gicv3.o $(B)/timer.o
+	$(CC) $(CFLAGS) $^ -o $@
+
+$(B)/test_hostfault: tests/test_hostfault.c $(ENGINE)
+	$(CC) $(CFLAGS) $^ -o $@
+
+$(B)/test_codewrite: tests/test_codewrite.c $(ENGINE)
+	$(CC) $(CFLAGS) $^ -o $@
+
+$(B)/test_light: tests/test_light.c $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
 
 $(B)/test_big_lock: tests/test_big_lock.c $(ENGINE)

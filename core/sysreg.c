@@ -160,7 +160,7 @@ static int write_reg(HvCpu *cpu, uint32_t reg, uint64_t v) {
     case R(3, 0, 4, 2, 4): cpu->pstate_extra = (cpu->pstate_extra & ~(1ull << 23)) | (v & (1u << 23)); return 0;
     case R(3, 3, 4, 2, 5): cpu->pstate_extra = (cpu->pstate_extra & ~(1ull << 24)) | (v & (1u << 24)); return 0;
     case R(3, 3, 4, 2, 6): cpu->pstate_extra = (cpu->pstate_extra & ~(1ull << 12)) | (v & (1u << 12)); return 0;
-    case R(3, 3, 4, 4, 0): v &= 0x07ff9f00; __asm__ volatile("msr fpcr, %0" ::"r"(v)); return 0;
+    case R(3, 3, 4, 4, 0): v &= 0x07ff9f00 & ~(uint64_t)HV_FPCR_TRAPS; __asm__ volatile("msr fpcr, %0" ::"r"(v)); return 0;
     case R(3, 3, 4, 4, 1): v &= 0xf800009f; __asm__ volatile("msr fpsr, %0" ::"r"(v)); return 0;
     case R(3, 0, 4, 1, 0):
         if (!cpu->spsel) return -1; /* SP_EL0 is not accessible as a sysreg while it is the SP */
@@ -322,6 +322,25 @@ int hv_sysreg_msr(HvCpu *cpu, uint32_t insn, uint64_t pc) {
     return 0;
 }
 
+/* Everything from va to va + len in one address space (asid -1: in all), and the rest of any block that it touches. */
+static void tlbi_range(HvCpu *cpu, uint64_t va, uint64_t len, int asid) {
+    hv_blk_widen(cpu, &va, &len, asid);
+    if (len > (256ull << HV_TLB_PAGE_BITS)) { /* big: what of that half lies in it */
+        if ((va >> 55) & 1) {
+            hv_tlb_flush_kernel_range(cpu, va, len);
+            return;
+        }
+        hv_tlb_flush_user_range(cpu, va, len);
+        hv_tlb_stash_drop(cpu, asid);
+        cpu->m->stats.reset_why[7]++;
+        hv_ijc_drop_range(cpu, va, len, asid);
+        return;
+    }
+    uint64_t first = va & ~((1ull << HV_TLB_PAGE_BITS) - 1);
+    for (uint64_t p = first; p - first < va - first + len; p += 1ull << HV_TLB_PAGE_BITS) /* va + len may be 0 */
+        hv_tlb_flush_va_asid(cpu, p, asid);
+}
+
 /* One TLBI, applied to one CPU's TLB and indirect-branch cache. */
 void hv_tlbi_apply(HvCpu *cpu, uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2, uint64_t xt) {
     uint64_t pc = cpu->pc;
@@ -341,27 +360,19 @@ void hv_tlbi_apply(HvCpu *cpu, uint32_t op1, uint32_t crn, uint32_t crm, uint32_
         /* BaseADDR is VA[36+shift:shift], sign-extended so TTBR1 ranges come out as kernel VAs. */
         uint64_t va = shift ? (uint64_t)((int64_t)((xt & 0x1fffffffffull) << (64 - 37)) >> (64 - 37 - shift)) : 0;
         uint64_t len = shift ? pages << shift : 0;
-        if (!shift || len > (256ull << HV_TLB_PAGE_BITS)) {
-            /* Reserved granule: everything. A big range: what of that half lies in it. */
-            if (!shift) cpu->m->stats.flush_why[6]++, hv_tlb_flush(cpu);
-            else if ((va >> 55) & 1) hv_tlb_flush_kernel_range(cpu, va, len);
-            else {
-                hv_tlb_flush_user_range(cpu, va, len);
-                hv_tlb_stash_drop(cpu, all_asids ? -1 : (int)(xt >> 48));
-                cpu->m->stats.reset_why[7]++;
-                hv_ijc_drop_range(cpu, va, len, all_asids ? -1 : (int)(xt >> 48));
-            }
-        } else {
-            uint64_t first = va & ~((1ull << HV_TLB_PAGE_BITS) - 1);
-            for (uint64_t p = first; p < va + len; p += 1ull << HV_TLB_PAGE_BITS)
-                hv_tlb_flush_va_asid(cpu, p, all_asids ? -1 : (int)(xt >> 48));
-        }
+        /* Reserved granule: everything. */
+        if (!shift) cpu->m->stats.flush_why[6]++, hv_tlb_flush(cpu);
+        else tlbi_range(cpu, va, len, all_asids ? -1 : (int)(xt >> 48));
         return;
     }
     if (by_va) {
         uint64_t va = (uint64_t)((int64_t)((xt & 0xfffffffffffull) << 20) >> 8);
         int all_asids = op2 == 3 || op2 == 7; /* VAAE1, VAALE1 */
-        hv_tlb_flush_va_page(cpu, va, all_asids ? -1 : (int)(xt >> 48));
+        int asid = all_asids ? -1 : (int)(xt >> 48);
+        /* The entry it names may be a block's: then all of the block goes, unless the level hint (TTL) says it is a page. */
+        uint64_t len = 1ull << HV_TLB_PAGE_BITS, start = va & ~(len - 1);
+        if (!((xt >> 46 & 3) && (xt >> 44 & 3) == 3) && hv_blk_widen(cpu, &start, &len, asid)) tlbi_range(cpu, start, len, asid);
+        else hv_tlb_flush_va_page(cpu, va, asid);
     } else if (by_asid) {
         hv_tlb_flush_user(cpu);
         hv_tlb_stash_drop(cpu, (int)(xt >> 48));
@@ -431,8 +442,8 @@ int hv_sysreg_sys(HvCpu *cpu, uint32_t insn, uint64_t pc) {
         if (broadcast) {
             /* One page or a small range (the common cases): the others' TLB
                entries, stashed entries and cached branch targets for it go from
-               here (hv_tlbi_drop_remote_va), with nobody waited for unless a page
-               walk or cache fill of theirs raced; one that may be running code
+               here (hv_tlbi_drop_remote_va), with nobody waited for unless it had
+               the page or a page walk or cache fill of its raced; one that may be running code
                from the page is made to leave its block. */
             int by_va = crn == 8 && op1 == 0 && (crm == 1 || crm == 3) && (op2 & 1);
             uint64_t va = (uint64_t)((int64_t)((xt & 0xfffffffffffull) << 20) >> 8);
@@ -443,11 +454,13 @@ int hv_sysreg_sys(HvCpu *cpu, uint32_t insn, uint64_t pc) {
             if (by_range && ((xt >> 46) & 3) == 2) { /* 16 KB granule */
                 npages = (((xt >> 39) & 31) + 1) << (5 * ((xt >> 44) & 3) + 1);
                 va = (uint64_t)((int64_t)((xt & 0x1fffffffffull) << (64 - 37)) >> (64 - 37 - 14));
-                /* HV_RANGE_DROP=N: ranges up to N pages are done from here too, in one pass (hv_tlbi_drop_remote_range) */
+                /* HV_RANGE_DROP=N (2048): ranges up to N pages are done from here too, in one pass (hv_tlbi_drop_remote_range) */
                 if (npages > (hv_knob[HV_K_RANGEDROP] > 32 ? (uint64_t)hv_knob[HV_K_RANGEDROP] : 32)) npages = 0;
             } else if (by_va) {
                 npages = 1;
             }
+            static int no_wait = -1; /* HV_TLBI_NOWAIT: as before, a CPU that held the page is not waited for */
+            if (no_wait < 0) no_wait = getenv("HV_TLBI_NOWAIT") != NULL;
             uint64_t seq[HV_MAX_CPUS] = {0};
             for (int i = 0; i < m->ncpus; i++) {
                 HvCpu *c = m->cpus[i];
@@ -455,10 +468,11 @@ int hv_sysreg_sys(HvCpu *cpu, uint32_t insn, uint64_t pc) {
                 /* Done from here entirely if it can be; else c does it, and we wait.
                    A drop that raced a page walk or cache fill of c's (they are
                    short) is tried again a few times first. */
-                int done = npages > 0, why = !npages ? (by_range ? 1 : 2) : 0;
+                int held = 0, done = npages > 0, why = !npages ? (by_range ? 1 : 2) : 0;
+                if (npages > 32 && !__atomic_load_n(&c->pc_state->tlb_live, __ATOMIC_SEQ_CST)) done = 0; /* asleep: it does it when it wakes, and nobody waits */
                 if (done && npages > 1 && hv_knob[HV_K_RANGEDROP] > 0) {
                     int r = 0;
-                    for (int t = 0; t < 4 && (r = hv_tlbi_drop_remote_range(c, va, npages, asid)) == 0; t++)
+                    for (int t = 0; t < 4 && (r = hv_tlbi_drop_remote_range(c, va, npages, asid, &held)) == 0; t++)
                         for (int s = 0; s < 64; s++) __asm__ volatile("yield");
                     done = r == 1;
                     if (r < 0) why = 3;
@@ -466,12 +480,17 @@ int hv_sysreg_sys(HvCpu *cpu, uint32_t insn, uint64_t pc) {
                 else for (uint64_t p = 0; done && p < npages; p++) {
                     uint64_t pva = va + (p << HV_TLB_PAGE_BITS);
                     int r = 0;
-                    for (int t = 0; t < 4 && (r = hv_tlbi_drop_remote_va(c, pva, asid)) == 0; t++)
+                    for (int t = 0; t < 4 && (r = hv_tlbi_drop_remote_va(c, pva, asid, &held)) == 0; t++)
                         for (int s = 0; s < 64; s++) __asm__ volatile("yield");
                     done = r == 1;
                     if (r < 0) why = 3;
                 }
-                if (done) continue;
+                if (done) {
+                    /* It may have checked the entry and not made its access yet, and the page's next owner must not see that. */
+                    if (held && !no_wait) seq[i] = hv_cpu_post(c, 0);
+                    else if (held & 2) hv_cpu_kick(c);
+                    continue;
+                }
                 if (m->stats_interval) m->stats.posted_kind[why]++;
                 seq[i] = hv_cpu_post_tlbi(c, op1, crn, crm, op2, xt);
             }

@@ -100,7 +100,7 @@ static int decode_exclusive(uint32_t insn, HvMemOp *op) {
             op->rt2 = (insn >> 10) & 0x1f;
             return 0;
         }
-        if ((op->rs & 1) || (op->rt & 1)) return -1;
+        if ((op->rs & 1) || (op->rt & 1) || op->rt2 != 31) return -1; /* the host refuses it too, and that would end the machine */
         op->kind = HV_MEM_CASP;
         op->load = op->store = 1;
         return 0;
@@ -112,6 +112,7 @@ static int decode_exclusive(uint32_t insn, HvMemOp *op) {
         op->bytes = 1u << size;
         return 0;
     }
+    if (op->rt2 != 31) return -1;
     op->kind = HV_MEM_CAS;
     op->load = op->store = 1;
     op->bytes = 1u << size;
@@ -156,6 +157,7 @@ int hv_mem_decode(uint32_t insn, HvMemOp *op) {
         uint32_t opc = (insn >> 22) & 3;
         op->kind = HV_MEM_ORDERED;
         op->mode = HV_ADDR_OFFSET;
+        op->align = 1; /* the guest is not offered LSE2, and over a 16-byte line the host faults */
         op->imm = sext((insn >> 12) & 0x1ff, 9);
         op->size = size;
         op->rm = 31;
@@ -188,6 +190,7 @@ int hv_mem_decode(uint32_t insn, HvMemOp *op) {
         } else {
             op->size = opc ? 3 : 2;
         }
+        if (l && op->rt == op->rt2) return -1; /* CONSTRAINED UNPREDICTABLE: undefined on Apple's CPUs, and it would end the host's process */
         op->imm = sext((insn >> 15) & 0x7f, 7) << op->size;
         op->mode = mode == 1 ? HV_ADDR_POST : mode == 3 ? HV_ADDR_PRE : HV_ADDR_OFFSET;
         op->bytes = 2u << op->size;
@@ -304,10 +307,10 @@ int hv_vmem_xfer(HvCpu *cpu, uint64_t va, void *buf, uint32_t len, int write, in
         if (cpu->m->stats_interval) { /* --stats: was the TLB entry there before this access? */
             HvTlbEntry *t = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), hv_tlb_table(cpu, el));
             uint64_t tag = write ? t->write_tag : t->read_tag;
-            had_entry = tag != HV_TLB_INVALID && ((va - tag) >> HV_TLB_PAGE_BITS) == 0 ? 1 :
-                        tag != HV_TLB_INVALID && ((va - tag - HV_TLB_ADJ) >> HV_TLB_PAGE_BITS) == 0 ? 2 : 0;
+            had_entry = hv_tag_ok(tag) && ((va - tag) >> HV_TLB_PAGE_BITS) == 0 ? 1 :
+                        hv_tag_ok(tag) && ((va - tag - HV_TLB_ADJ) >> HV_TLB_PAGE_BITS) == 0 ? 2 : 0;
             if (!had_entry) {
-                int other = t->read_tag != HV_TLB_INVALID || t->write_tag != HV_TLB_INVALID || t->exec_tag != HV_TLB_INVALID;
+                int other = hv_tag_ok(t->read_tag) || hv_tag_ok(t->write_tag) || t->exec_tag != HV_EXEC_NONE;
                 cpu->m->stats.tlb_miss_kind[(el ? 2 : 0) + other]++;
             }
         }
@@ -412,12 +415,7 @@ static int rmw_target(HvCpu *cpu, uint64_t va, uint32_t bytes, int el, uint64_t 
         *mmio_pa = pa;
         return 0;
     }
-    *host = hv_phys_ptr(cpu->m, pa, bytes);
-    if (*host) {
-        /* Same rule as other writes: drop translations made from this page. */
-        uint64_t pg = (pa - ram->pa) >> HV_TLB_PAGE_BITS;
-        if (ram->code_pages[pg]) hv_invalidate_code(cpu->m, pa);
-    }
+    *host = hv_phys_ptr(cpu->m, pa, bytes); /* the caller calls hv_dma_written after its write */
     *mmio_pa = pa;
     return 0;
 }
@@ -472,7 +470,7 @@ static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_
         uint64_t desired = gpr(cpu, op->rt) & mask;
         if (host) {
             old = s & mask;
-            cas_host(host, size, &old, desired);
+            if (cas_host(host, size, &old, desired)) hv_dma_written(cpu->m, pa, bytes);
         } else {
             old = 0;
             if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
@@ -485,6 +483,7 @@ static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_
         old = load_host(host, size);
         while (!cas_host(host, size, &old, atomic_result(op->atomic_op, size, old, s))) {
         }
+        hv_dma_written(cpu->m, pa, bytes);
     } else {
         old = 0;
         if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
@@ -510,13 +509,14 @@ static int do_casp(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_t 
     uint64_t o0, o1;
     if (host && esize == 4) {
         uint64_t old = c0 | c1 << 32;
-        cas_host(host, 3, &old, n0 | n1 << 32);
+        if (cas_host(host, 3, &old, n0 | n1 << 32)) hv_dma_written(cpu->m, pa, bytes);
         o0 = old & mask;
         o1 = old >> 32;
     } else if (host) {
         __uint128_t old = (__uint128_t)c1 << 64 | c0;
-        __atomic_compare_exchange_n((__uint128_t *)host, &old, (__uint128_t)n1 << 64 | n0, 0, __ATOMIC_SEQ_CST,
-                                    __ATOMIC_SEQ_CST);
+        if (__atomic_compare_exchange_n((__uint128_t *)host, &old, (__uint128_t)n1 << 64 | n0, 0, __ATOMIC_SEQ_CST,
+                                        __ATOMIC_SEQ_CST))
+            hv_dma_written(cpu->m, pa, bytes);
         o0 = (uint64_t)old;
         o1 = (uint64_t)(old >> 64);
     } else {
@@ -572,6 +572,7 @@ static int do_exclusive(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint
             ok = __atomic_compare_exchange_n((__uint128_t *)host, &expect, (__uint128_t)n1 << 64 | n0, 0,
                                              __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
         }
+        if (ok && host) hv_dma_written(cpu->m, pa, bytes);
     }
     cpu->excl_addr = ~0ull;
     set_gpr(cpu, op->rs, ok ? 0 : 1);
