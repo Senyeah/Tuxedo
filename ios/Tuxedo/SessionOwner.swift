@@ -54,6 +54,8 @@ final class SessionOwner: ObservableObject {
     @Published private(set) var vitals: Vitals?
     /// Linux has drawn since this start: the start screen can go.
     @Published private(set) var guestDrew = false
+    /// The memory Linux got at this start: less than the setting when storage was short.
+    private(set) var grantedMB: Int?
     private var lastSample: VitalsSample?
     private var drawWatch = DrawWatch()
     private var lastLook: TimeInterval = 0
@@ -101,6 +103,7 @@ final class SessionOwner: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var authTask: Task<Void, Never>?
     private var choiceKey: ScreenChoiceKey?
+    private var gateRule: RequireFaceID?
     /// Closes the screen that shows the session (the root's `running`); nil while the screen is away.
     private var screenClose: (() -> Void)?
 
@@ -151,19 +154,20 @@ final class SessionOwner: ObservableObject {
         guard let r = LiveRecord.read() else { return }
         LiveRecord.write(nil)
         Machines.shared.setLastRun(r.lastRun, of: r.machine)
-        Machines.shared.setIssue(.stoppedByItself, of: r.machine)
+        saySelfStopped(r.machine, nil)
         TuxLog.log("session", "the last launch ended with a machine running: \(r.lastRun.cause.rawValue), used \(r.usedMB) MB, free \(r.freeMB) MB")
     }
 
     /// Looks at the picture five times a second until Linux shows something to work with.
     private func noteDrawing() {
-        guard userCode, !guestDrew else { return }
+        guard !guestDrew else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastLook >= 0.2 else { return }
         lastLook = now
         var pixels = [UInt8](repeating: 0, count: DrawWatch.side * DrawWatch.side * 4)
         let got = tux_vm_snapshot(&pixels, Int32(DrawWatch.side), Int32(DrawWatch.side)) == 0
-        if consoleShown || drawWatch.look(at: now, bgra: got ? pixels : []) { guestDrew = true }
+        // Before user code there is only the firmware and the kernel; a disk that never gets further shows after the longest wait.
+        if (userCode && consoleShown) || drawWatch.look(at: now, bgra: got && userCode ? pixels : []) { guestDrew = true }
     }
 
     private init() {
@@ -201,7 +205,9 @@ final class SessionOwner: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, let key = self.current.map(ScreenChoiceKey.init), key != self.choiceKey else { return }
+                    guard let self else { return }
+                    if let now = self.current, now.requireFaceID != self.gateRule { self.gateRule = now.requireFaceID; self.gate.apply(now.requireFaceID) }
+                    guard let key = self.current.map(ScreenChoiceKey.init), key != self.choiceKey else { return }
                     self.choiceKey = key
                     self.screenChoiceChanged()
                 }
@@ -345,7 +351,7 @@ final class SessionOwner: ObservableObject {
         screenClose = nil
         releaseScreenInput()
         guard core.machine == id else { return }
-        switch SessionMachine.leave(from: core.phase) {
+        switch core.leaveEffect {
         case .nothing:
             break
         case .cancelStart, .closeCard:
@@ -392,7 +398,8 @@ final class SessionOwner: ObservableObject {
         machine = m
         Machines.shared.clearIssue(of: m.id, reason: .stoppedByItself)
         gate = Self.makeGate()
-        gate.apply(current?.requireFaceID) // the machine's own field (nil: once for each launch, as before)
+        gateRule = current?.requireFaceID
+        gate.apply(gateRule) // the machine's own field (nil: once for each launch, as before)
         inactive = scenePhase != .active
         choiceKey = current.map(ScreenChoiceKey.init)
         screenLink.attach(display: display)
@@ -405,6 +412,7 @@ final class SessionOwner: ObservableObject {
     }
 
     private func beginRun() {
+        if let now = current { machine = now } // a restart takes the settings that waited for it
         guard let m = machine else { return }
         error = nil // before the first frame: a stale stopped card must not show
         readout = EngineReadout()
@@ -413,6 +421,17 @@ final class SessionOwner: ObservableObject {
         keyboardTask?.cancel()
         runTask = Task { @MainActor [weak self] in await self?.run(m) }
         keyboardTask = Task { @MainActor [weak self] in await self?.followGuestKeyboard() }
+    }
+
+    /// The start screen shows a failure. With none up (a restart from inside Linux) the list has to say it.
+    private func bootDidFail() {
+        core.send(.bootFailed)
+        guard StartModel.shared.progress == nil, let id = machine?.id else { return }
+        Machines.shared.setIssue(.stoppedAtStart, detail: error, of: id)
+        let close = screenClose
+        core.send(.leaveScreen)
+        endSession()
+        close?()
     }
 
     /// A start of the same machine again.
@@ -641,9 +660,10 @@ final class SessionOwner: ObservableObject {
         TuxLog.log("session", "available memory \(tux_available_memory() >> 20) MB")
         guard ram >= 1024 else {
             error = "There is not room for this machine's memory: it needs a few GB of free storage."
-            core.send(.bootFailed)
+            bootDidFail()
             return
         }
+        grantedMB = Int(ram)
         var buffer = [CChar](repeating: 0, count: 256)
         JITBootstrap.releaseLingeringDebugger()
         Sharing.prepare()
@@ -683,9 +703,9 @@ final class SessionOwner: ObservableObject {
                                    machine.decodesVideo ? 1 : 0, machine.encodesVideo ? 1 : 0, &buffer, buffer.count)
         if rc != 0 {
             error = String(cString: buffer)
-            core.send(.bootFailed)
             FolderSession.shared.end()
             ForwardSession.shared.end()
+            bootDidFail()
             return
         }
         started = Date()
@@ -800,7 +820,13 @@ final class SessionOwner: ObservableObject {
         run.cause = asked ? .asked : .engine
         run.detail = asked ? nil : reason
         Machines.shared.setLastRun(run, of: id)
-        if !asked { Machines.shared.setIssue(.stoppedByItself, detail: reason, of: id) }
+        if !asked { saySelfStopped(id, reason) }
+    }
+
+    /// A problem that waits for the person (setup, a restart) says more than the stop: it stays.
+    private func saySelfStopped(_ id: UUID, _ reason: String?) {
+        guard Machines.shared.find(id)?.issue?.showing != true else { return }
+        Machines.shared.setIssue(.stoppedByItself, detail: reason, of: id)
     }
 
     /// The engine is at state 2: everything the running guest had goes, the card or the list takes over.

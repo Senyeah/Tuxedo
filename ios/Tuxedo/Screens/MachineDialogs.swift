@@ -28,16 +28,16 @@ struct MachineDialogs: ViewModifier {
                 Button("Cancel", role: .cancel) {}
             } message: { Text(otherMessage) }
             .alert(MachineText.shutDownTitle(machine?.name ?? ""), isPresented: open { if case .shutDown = $0 { return true }; return false }) {
-                Button("Shut Down") { c.shutDown() }
+                Button("Shut Down") { c.shutDown(c.prompt?.machineID) }
                 Button("Cancel", role: .cancel) {}
             } message: { Text(MachineText.shutDownMessage) }
             .alert(MachineText.leaveTitle(machine?.name ?? ""), isPresented: open { if case .leave = $0 { return true }; return false }) {
                 Button("Keep Running") { c.prompt = nil; c.running = nil }
-                Button("Shut Down", role: .destructive) { c.shutDown() }
+                Button("Shut Down", role: .destructive) { c.shutDown(c.prompt?.machineID) }
                 Button("Cancel", role: .cancel) {}
             }
             .alert(MachineText.forceStopTitle(machine?.name ?? ""), isPresented: open { if case .forceStop = $0 { return true }; return false }) {
-                Button("Force Stop", role: .destructive) { c.forceStop() }
+                Button("Force Stop", role: .destructive) { c.forceStop(c.prompt?.machineID) }
                 Button("Cancel", role: .cancel) {}
             } message: { Text(MachineText.forceStopMessage) }
             .alert(MachineText.lowSpaceTitle, isPresented: open { if case .lowSpace = $0 { return true }; return false }) {

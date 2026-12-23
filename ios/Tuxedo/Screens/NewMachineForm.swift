@@ -14,7 +14,9 @@ struct NewMachineForm: View {
     @State private var showPassword: Bool?
 
     private var m: NewMachineModel { store.model }
-    private var shown: Bool { showPassword ?? true }
+    /// Hidden while the app switcher takes its picture.
+    private var shown: Bool { (showPassword ?? true) && scenePhase == .active }
+    @Environment(\.scenePhase) private var scenePhase
 
     private var needsLinuxSetup: Bool {
         #if DEBUG
@@ -89,7 +91,7 @@ struct NewMachineForm: View {
                     }
                     .textContentType(.newPassword)
                     .focused($focus, equals: .password)
-                    Button(shown ? "Hide" : "Show") { showPassword = !shown }
+                    Button(shown ? "Hide" : "Show") { showPassword = !(showPassword ?? true) }
                         .buttonStyle(.borderless)
                         .fontWeight(.semibold)
                         .frame(minWidth: 44, minHeight: 44)

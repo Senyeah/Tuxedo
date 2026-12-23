@@ -103,7 +103,12 @@ struct ListRowTests {
         check("stopped unexpectedly (card up)", row(core: session([.booting, .guestRan, .engineExited(.error)])) == .stoppedUnexpectedly)
         check("a boot that failed", row(core: session([.bootFailed])) == .stoppedUnexpectedly)
         check("a shutdown the person did not ask for is off", row(core: session([.booting, .guestRan, .engineExited(.shutdown)])) == .off(lastUsed: machine.lastUsed))
-        check("stopped while the screen was away", row(core: session([.booting, .guestRan, .leaveScreen, .engineExited(.error)])) == .stoppedUnexpectedly)
+        let ended = session([.booting, .guestRan, .leaveScreen, .engineExited(.error)])
+        var said = machine
+        said.issue = MachineIssue(.stoppedByItself)
+        check("a stop with the session over is told by the saved issue", row(said, core: ended) == .stoppedUnexpectedly)
+        said.issue?.dismissed = true
+        check("a dismissed stop is off", row(said, core: ended) == .off(lastUsed: machine.lastUsed))
         check("shut down while away is off", row(core: session([.booting, .guestRan, .leaveScreen, .engineExited(.shutdown)])) == .off(lastUsed: machine.lastUsed))
         // the gate belongs to the machine the session holds
         check("another machine's session does not lock this one", row(core: session([.booting, .guestRan], of: other), gate: true) == .off(lastUsed: machine.lastUsed))

@@ -29,6 +29,10 @@ struct AdditionsPage: View {
             let inserted = held && additions.inserted
             let running = held && owner.state == 1 && additions.running
             Section {
+                LabeledContent("System", value: m.osName ?? "Linux")
+                LabeledContent("Account", value: m.user)
+            }
+            Section {
                 LabeledContent("In This App", value: additions.versions?.packages["tux-guest"] ?? (additions.hasMedia ? "Unknown" : "No media"))
                 LabeledContent("In Linux", value: AdditionsPolicy.guestVersion(report?.caps) ?? (report == nil ? AdditionsText.noReport : AdditionsText.notInstalled))
                 LabeledContent("CD", value: inserted ? "Inserted" : "Out")

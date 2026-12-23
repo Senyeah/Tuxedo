@@ -38,7 +38,7 @@ struct SettingKey: Equatable {
 enum SettingsReset {
     static let keys: [SettingKey] = [
         .init("appearance", .look, .settings, "Settings > Appearance"),
-        .init("tux.matchScreenColors", .look, .settings, "Settings > Appearance, and the running machine"),
+        .init("tux.matchScreenColors", .look, .settings, "Settings > Appearance"),
         .init("tux.display.brightness", .runningMachine, .settings, "Running machine"),
         .init("tux.trackpad.ghostShown", .hints, .warnings, "Settings > Reset Settings > Reset Warnings"),
         .init("tux.trackpad.haptics", .trackpad, .settings, "Settings > Input"),
@@ -48,7 +48,7 @@ enum SettingsReset {
         .init("tux.trackpad.swapButtons", .trackpad, .settings, "Settings > Input"),
         .init("tux.mouse.speed", .mouse, .settings, "Settings > Input (iPad)"),
         .init("tux.mouse.reverse", .mouse, .settings, "Settings > Input (iPad)"),
-        .init("tux.mouse.scrollSpeed", .mouse, .settings, "Settings > Input, and the running machine"),
+        .init("tux.mouse.scrollSpeed", .mouse, .settings, "Settings > Input"),
         .init("tux.mouse.swapRightAndMiddle", .mouse, .settings, "Settings > Input (iPad)"),
         .init("tux.mouse.swapScrollAxes", .mouse, .settings, "Settings > Input"),
         .init("tux.mouse.phoneLockOff", .mouse, .settings, "Settings > Input (iPhone)"),

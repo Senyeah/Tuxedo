@@ -128,7 +128,7 @@ struct ForwardDetailView: View {
     @State private var guest = ""
     @State private var pending: Task<Void, Never>?
 
-    private var list: [PortForward] { machines.all.first { $0.id == machine }?.forwards ?? [] }
+    private var list: [PortForward] { machines.find(machine)?.forwards ?? [] }
     private var index: Int? { list.firstIndex { $0.id == id } }
 
     var body: some View {
@@ -143,6 +143,9 @@ struct ForwardDetailView: View {
                     if let blank = blankNote(f) { Text(blank).foregroundStyle(.red) }
                     else if let p = ForwardPolicy.problem(draft(list), at: i) { Text(ForwardPolicy.problemText(p)).foregroundStyle(.red) }
                     else { Text("Other devices connect to port \(String(f.phonePort)) of this \(Device.name).") }
+                }
+                if f.enabled, ForwardPolicy.problem(list, at: i) == nil {
+                    Section { ForwardConnection(machine: machine, rule: f, user: machines.find(machine)?.user ?? "") }
                 }
                 Section { Toggle("On", isOn: Binding(get: { f.enabled }, set: { on in edit { $0.enabled = on } })) }
                 Section {

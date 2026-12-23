@@ -182,7 +182,7 @@ enum MachinesDebug {
                 case "rows": TuxLog.log("ui-drive", "rows: " + (machines.installing + machines.all).map { "\($0.name) [\(c.state(of: $0))]" }.joined(separator: ", "))
                 case "cancelconnect": if let id = c.connecting { c.cancelWait(id) }
                 case "show": if let m = owner.machine { c.show(m) }
-                case "forcestop": c.forceStop()
+                case "forcestop": c.forceStop(owner.core.machine)
                 case "catalogue": // "catalogue URL": the catalogue setting, then load it
                     UserDefaults.standard.set(arg, forKey: LinuxCatalogue.urlKey)
                     await LinuxInstaller.shared.refresh()
@@ -193,7 +193,7 @@ enum MachinesDebug {
                             _ = try? LinuxInstaller.shared.enqueue(image, options: .init(name: w[1], ramMB: 1024, diskBytes: 4 << 30, keepDownload: true))
                         }
                     }
-                case "shutdown": c.shutDown()
+                case "shutdown": c.shutDown(owner.core.machine)
                 case "waitoff":
                     for _ in 0..<600 where owner.phase != .off { try? await Task.sleep(nanoseconds: 200_000_000) }
                     TuxLog.log("ui-drive", "session phase \(owner.phase)")

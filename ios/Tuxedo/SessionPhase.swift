@@ -119,11 +119,15 @@ struct SessionMachine: Equatable {
     /// The last machine that stopped on its own while the screen was away: no card waits, the list says so.
     private(set) var endedAway: (machine: UUID, outcome: StopOutcome)?
     private var waitingSince: TimeInterval?
+    /// Linux restarts: this start is not the person's, so leaving does not cancel it.
+    private var restarting = false
 
     static func == (a: SessionMachine, b: SessionMachine) -> Bool {
         a.machine == b.machine && a.generation == b.generation && a.phase == b.phase && a.outcome == b.outcome && a.screenAway == b.screenAway
             && a.waitingSince == b.waitingSince && a.endedAway?.machine == b.endedAway?.machine && a.endedAway?.outcome == b.endedAway?.outcome
     }
+
+    var leaveEffect: LeaveEffect { restarting && phase == .starting ? .keepRunning : Self.leave(from: phase) }
 
     static func leave(from phase: SessionPhase) -> LeaveEffect {
         switch phase {
@@ -213,7 +217,7 @@ struct SessionMachine: Equatable {
             clear()
             return .accepted
         case .leaveScreen:
-            switch Self.leave(from: phase) {
+            switch leaveEffect {
             case .nothing: return .ignored
             case .cancelStart, .closeCard:
                 clear()
@@ -298,6 +302,7 @@ struct SessionMachine: Equatable {
         machine = id
         generation += 1
         phase = .starting
+        restarting = false
         outcome = nil
         screenAway = false
         waitingSince = nil
@@ -305,6 +310,7 @@ struct SessionMachine: Equatable {
 
     private mutating func restartInPlace() {
         phase = .starting // the screen, if away, stays away
+        restarting = true
         outcome = nil
         waitingSince = nil
     }

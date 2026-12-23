@@ -227,8 +227,6 @@ struct SessionView: View {
             if let request = pendingWizard { wizard = request; pendingWizard = nil }
         }) {
             MachinePageSheet(id: machine.id)
-                .presentationDetents([.fraction(0.72), .large])
-                .presentationDragIndicator(.visible)
         }
         .fullScreenCover(item: $owner.wizard) { request in
             AdditionsWizardView(additions: additions, request: request,

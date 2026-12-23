@@ -61,6 +61,9 @@ struct StartScreen: View {
         .environment(\.colorScheme, .dark)
         .accessibilityAddTraits(.isModal)
         .sheet(isPresented: $showLog) { StartLog() }
+        .onReceive(SessionOwner.shared.firstStart.objectWillChange) { _ in // its page cannot open behind this sheet
+            DispatchQueue.main.async { if SessionOwner.shared.firstStart.panelShown { showLog = false } }
+        }
         .confirmationDialog(MachineText.forceStopTitle(machine.name), isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Force Stop", role: .destructive) { c.forceStartStop(machine.id) }
         } message: { Text(MachineText.forceStopMessage) }

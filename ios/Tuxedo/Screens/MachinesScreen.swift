@@ -102,6 +102,7 @@ struct MachinesScreen: View {
         .overlay { if shown.isEmpty, machines.notices.items.isEmpty, !selecting { emptyState } }
         .refreshable { c.rescan() }
         .navigationTitle(shown.isEmpty && !selecting ? "" : "Machines") // the first-run page has its own title
+        .navigationBarTitleDisplayMode(.large)
         .toolbar { toolbar }
         // A menu with a tap action takes no shortcut of its own.
         .background {

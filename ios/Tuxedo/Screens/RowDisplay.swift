@@ -98,7 +98,7 @@ extension ListRowState {
     /// A machine that runs, starts or stops holds the one session.
     var holdsSession: Bool {
         switch self {
-        case .starting, .running, .shuttingDown, .settingUp, .updatingAdditions, .locked, .stoppedUnexpectedly: return true
+        case .starting, .running, .shuttingDown, .settingUp, .updatingAdditions, .locked: return true
         default: return false
         }
     }

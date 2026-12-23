@@ -165,13 +165,19 @@ enum MachinePreview {
     }
 
     /// Off the main thread.
-    static func save(for machine: VirtualMachine) {
-        let url = file(for: machine), height = Int(640 / machine.aspect)
+    @MainActor static func save(for machine: VirtualMachine) {
+        let url = file(for: machine), height = height()
         Task.detached(priority: .utility) { write(to: url, height: height) }
     }
 
     /// Before the machine stops, while there is still a screen to read.
-    static func saveNow(for machine: VirtualMachine) { write(to: file(for: machine), height: Int(640 / machine.aspect)) }
+    @MainActor static func saveNow(for machine: VirtualMachine) { write(to: file(for: machine), height: height()) }
+
+    /// 640 wide in the shape Linux has now; an upright phone is taller than wide.
+    @MainActor private static func height() -> Int {
+        let g = SessionOwner.shared.guestScreen
+        return min(max(640 * g.height / max(g.width, 1), 160), 1600)
+    }
 
     private static func write(to url: URL, height: Int) {
         guard let image = capture(width: 640, height: height), let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.8) else { return }

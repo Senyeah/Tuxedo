@@ -78,7 +78,8 @@ enum ListRow {
                       install: InstallRow?, files: RowFiles, startQueued: Bool, job: MachineJob? = nil) -> ListRowState {
         let held = core.machine == machine.id
         let session = core.rowState(for: machine.id, locked: held && gateCovered, now: now)
-        if let state = sessionState(session) { return state }
+        // Once the session is over the saved issue says how it ended, and a dismiss clears it.
+        if held || session != .stoppedUnexpectedly, let state = sessionState(session) { return state }
 
         if machine.install != nil || (install != nil && install != .ready) {
             return installState(install ?? .openApp) // a record with no queue row yet: the app has to be open

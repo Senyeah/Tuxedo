@@ -24,6 +24,7 @@ struct NewMachineInstalling: View {
 
 /// The values of the rows under a download.
 struct InstallRows: Equatable {
+    var id: UUID
     var hardware: String
     var folders: String
     var network: String
@@ -98,9 +99,9 @@ struct NewMachineInstallingBody: View {
 
             if let rows {
                 Section {
-                    row("Hardware", rows.hardware, "cpu", .hardware)
-                    row("Folders", rows.folders, "folder", .folders)
-                    row("Network", rows.network, "globe", .network)
+                    row("Hardware", rows.hardware, "cpu", .hardware, rows.id)
+                    row("Folders", rows.folders, "folder", .folders, rows.id)
+                    row("Network", rows.network, "globe", .network, rows.id)
                 }
             }
         }
@@ -125,8 +126,8 @@ struct NewMachineInstallingBody: View {
         if lines.freeUpSpace { WideButton(MachineText.freeUp, kind: .plain, action: freeUp) }
     }
 
-    private func row(_ title: String, _ value: String, _ symbol: String, _ route: MachineRoute) -> some View {
-        NavigationLink(value: route) {
+    private func row(_ title: String, _ value: String, _ symbol: String, _ route: MachineRoute, _ id: UUID) -> some View {
+        NavigationLink { MachineRoutePage(route: route, id: id) } label: {
             LabeledContent { Text(value) } label: { Label(title, systemImage: symbol) }
         }
     }

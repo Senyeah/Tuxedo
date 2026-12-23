@@ -57,7 +57,7 @@ struct MachineInstallBody: View {
         let ssh = (machine.forwards ?? []).contains { $0.enabled && $0.guestPort == 22 }
         let ports = machine.forwards?.count ?? 0
         let cpus = machine.cpuCount(fallback: globalCpus)
-        return InstallRows(hardware: "\(cpus) processor\(cpus == 1 ? "" : "s"), \(MemoryAmount.text(machine.ramMB)) GB",
+        return InstallRows(id: machine.id, hardware: "\(cpus) processor\(cpus == 1 ? "" : "s"), \(MemoryAmount.text(machine.ramMB)) GB",
                            folders: (machine.folders?.isEmpty ?? true) ? "None" : "\(machine.folders?.count ?? 0)",
                            network: ssh ? "SSH on" : ports == 0 ? "SSH off" : "\(ports) port\(ports == 1 ? "" : "s")")
     }

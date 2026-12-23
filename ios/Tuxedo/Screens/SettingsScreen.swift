@@ -43,7 +43,7 @@ struct SettingsScreen: View {
                 }
                 Section {
                     NavigationLink(value: Route.engine) { Label("Engine", systemImage: "cpu") }
-                    ShareLink(item: TuxLog.logFileURL) { Label("Share Log", systemImage: "doc.text") }.foregroundStyle(.primary)
+                    ShareLink(item: TuxLog.logFileURL) { Label { Text("Share Log").foregroundStyle(Color.primary) } icon: { Image(systemName: "doc.text").foregroundStyle(.tint) } }
                     link(.about, "About", "info.circle", value: Self.shortVersion)
                 } footer: {
                     Text("The log has machine names, iPad names and file paths.")

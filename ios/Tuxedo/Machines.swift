@@ -107,6 +107,8 @@ final class Machines: ObservableObject {
     @Published private(set) var unpacked: Double = 0
     /// While a machine is being exported: its name and how far along.
     @Published private(set) var exporting: String?
+    /// The machine of `exporting` and `lastExport`.
+    private(set) var exportID: UUID?
     @Published private(set) var exported: Double = 0
     /// The last finished export, ready to be moved out of Tuxedo.
     @Published var lastExport: URL?
@@ -365,6 +367,7 @@ final class Machines: ObservableObject {
             return
         }
         exporting = machine.name
+        exportID = machine.id
         exported = 0
         lastExport = nil
         lastError = nil
@@ -490,13 +493,16 @@ final class Machines: ObservableObject {
         if FileManager.default.fileExists(atPath: machine.directory.path) { try? MachineFolder.writeIdentity(of: machine, in: machine.directory) }
     }
 
-    private func existing(_ id: UUID) -> VirtualMachine? { (all + missingDisk).first { $0.id == id } }
+    private func existing(_ id: UUID) -> VirtualMachine? { (all + missingDisk + installing).first { $0.id == id } }
+    /// The saved machine, whole or on its way.
+    func find(_ id: UUID) -> VirtualMachine? { existing(id) }
 
     /// Changes a whole machine's record, or one whose disk is missing. False when there is none.
     @discardableResult
     private func modify(_ id: UUID, _ change: (inout VirtualMachine) -> Void) -> Bool {
         if let i = all.firstIndex(where: { $0.id == id }) { change(&all[i]); return true }
         if let i = missingDisk.firstIndex(where: { $0.id == id }) { change(&missingDisk[i]); return true }
+        if let i = installing.firstIndex(where: { $0.id == id }) { change(&installing[i]); return true }
         return false
     }
 
@@ -521,7 +527,7 @@ final class Machines: ObservableObject {
 
     /// machine.json follows the record, so a rescan brings the settings back too.
     private func writeIdentity(_ machine: VirtualMachine) {
-        guard FileManager.default.fileExists(atPath: machine.directory.path) else { return }
+        guard machine.install == nil, FileManager.default.fileExists(atPath: machine.directory.path) else { return } // it also marks the folder as installed
         try? MachineFolder.writeIdentity(of: machine, in: machine.directory)
     }
 

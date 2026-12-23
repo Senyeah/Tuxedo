@@ -460,14 +460,29 @@ final class MachinesController: ObservableObject {
     }
 
     /// Another full wait before Force Stop is offered again.
-    func keepWaiting() { keptWaitingAt = Date(); owner.keepWaiting() }
+    func keepWaiting() {
+        overdueTask?.cancel()
+        overdueTask = nil
+        keptWaitingAt = Date()
+        owner.keepWaiting()
+    }
 
     /// The Start control becomes Cancel: ignore taps for a moment so a double tap does not cancel.
     private func hold() { heldUntil = Date().addingTimeInterval(0.5) }
 
     /// Shut Down and Force Stop go back to the list: its card shows the wait.
-    func shutDown() { owner.requestShutdown(); running = nil }
-    func forceStop() { owner.forceStop(); running = nil }
+    /// `id`: the machine the question was about. Another one can hold the session by the time of the answer.
+    func shutDown(_ id: UUID?) {
+        guard let id, owner.core.machine == id else { return }
+        owner.requestShutdown()
+        running = nil
+    }
+
+    func forceStop(_ id: UUID?) {
+        guard let id, owner.core.machine == id else { return }
+        owner.forceStop()
+        running = nil
+    }
 
     /// The Machines button of a running machine. Linux keeps running, unless the machine says otherwise.
     func leave() {
@@ -476,12 +491,12 @@ final class MachinesController: ObservableObject {
         switch m.onClose ?? .keepRunning {
         case .keepRunning: afterSheets { [weak self] in self?.running = nil }
         case .askMe: present(.leave(m.id))
-        case .shutDown: afterSheets { [weak self] in self?.shutDown() }
+        case .shutDown: afterSheets { [weak self] in self?.shutDown(m.id) }
         }
     }
 
     /// Restart Linux with the saved settings.
-    func restart(_ m: VirtualMachine) { shutDownAndStart(next: m.id) }
+    func restart(_ m: VirtualMachine) { afterSheets { [weak self] in self?.shutDownAndStart(next: m.id) } }
 
     func askShutDown(_ m: VirtualMachine) { guarded(.shutDown, m) { [weak self] in self?.present(.shutDown(m.id)) } }
     func askForceStop(_ m: VirtualMachine) { guarded(.forceStop, m) { [weak self] in self?.present(.forceStop(m.id)) } }
@@ -506,7 +521,7 @@ final class MachinesController: ObservableObject {
             case .start, .tryAgain: machines.clearIssue(of: m.id); start(m)
             case .changeAccountDetails: present(.setupNotFinished(m.id))
             case .show: if state(of: m) == .setupNeedsAttention { present(.setupNotFinished(m.id)) } else { show(m) }
-            case .restartNow, .fixFolders: show(m)
+            case .restartNow, .fixFolders: start(m) // a machine that runs is only shown
             }
         case .none: break
         }

@@ -12,7 +12,6 @@ struct NetworkPage: View {
     @ObservedObject private var session = ForwardSession.shared
     @State private var ask: SSHRules.Offer?
     @State private var job: String?
-    @State private var copied: String?
 
     private var held: Bool { owner.core.machine == id && owner.phase != .off }
     private var running: Bool { held && owner.state == 1 && additions.running }
@@ -29,9 +28,9 @@ struct NetworkPage: View {
             .listStyle(.insetGrouped)
             .pageColumn()
             .pageTitle("Network")
-            .alert("Linux has no SSH server", isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { offer in
+            .alert(serverMissing ? "Install an SSH server in Linux?" : "Turn on SSH in Linux?", isPresented: Binding(get: { ask != nil }, set: { if !$0 { ask = nil } }), presenting: ask) { offer in
                 switch offer {
-                case .install: Button("Install") { install() }
+                case .install: Button(serverMissing ? "Install" : "Turn On") { install() }
                 case .wizard: Button("Set Up SSH") { openWizard(m) }
                 default: EmptyView()
                 }
@@ -42,13 +41,14 @@ struct NetworkPage: View {
         }
     }
 
+    private var serverMissing: Bool { SSHRules.server(liveCaps ?? c.machine(id)?.additionsReport?.caps) != .disabled }
+
     private func offerText(_ offer: SSHRules.Offer) -> String {
         switch offer {
-        case .startFirst: return "Start the machine to install it."
-        case .busy: return "Tuxedo Additions is at work. Try again when it ends."
-        case .install: return "Tuxedo Additions can install it."
-        case .wizard: return "It needs a password or a key first."
-        case .none: return ""
+        case .startFirst: return "Start the machine first."
+        case .busy: return "Another job runs in Linux now."
+        case .wizard: return "SSH needs a password or a key first."
+        case .install, .none: return ""
         }
     }
 
@@ -83,7 +83,9 @@ struct NetworkPage: View {
                       on: Binding(get: { on }, set: { toggle($0, m) }))
                 .disabled(!SSHRules.canTurnOn(forwards))
             if on, let rule = SSHRules.rule(forwards) {
-                connection(rule, in: forwards, user: m.user)
+                ForwardConnection(machine: id, rule: rule, user: m.user)
+            }
+            if let rule = SSHRules.rule(forwards) { // also while it is off: its port can be changed or removed
                 NavigationLink { ForwardDetailView(machine: id, id: rule.id) } label: {
                     LabeledContent("Port") { portText(rule) }
                 }
@@ -104,55 +106,8 @@ struct NetworkPage: View {
                 HStack { ProgressView(); Text("Setting up the SSH server") }.accessibilityElement(children: .combine)
             }
         } else if on, offer(m) != .none {
-            Button("Install the SSH Server") { ask = offer(m) }
+            Button(serverMissing ? "Install the SSH Server" : "Turn On SSH in Linux") { ask = offer(m) }
         }
-    }
-
-    @ViewBuilder private func connection(_ rule: PortForward, in forwards: [PortForward], user: String) -> some View {
-        if session.machine != id {
-            Text("Start the machine to see the command.").foregroundStyle(.secondary)
-        } else {
-            switch session.states[rule.id] ?? .off {
-            case .off:
-                Text("Opening…").foregroundStyle(.secondary)
-            case .listening(let local, _):
-                ForEach(local, id: \.self) { commandBox(rule, $0, user: user, named: local.count > 1) }
-            case .noLocalNetwork(let loopback):
-                Text(ForwardPolicy.noLocalNetworkText).foregroundStyle(.orange)
-                if loopback { commandBox(rule, ForwardPolicy.Address(ip: "127.0.0.1", interface: "lo0"), user: user, named: true) }
-            case .failed(let why, let local):
-                Text(why).foregroundStyle(.red)
-                ForEach(local, id: \.self) { commandBox(rule, $0, user: user, named: true) }
-            }
-        }
-    }
-
-    private func commandBox(_ rule: PortForward, _ address: ForwardPolicy.Address, user: String, named: Bool) -> some View {
-        let text = ForwardPolicy.connectText(rule, address: address.ip, user: user)
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(text)
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            if named {
-                Text(address.isLoopback ? "Only from an app on this \(Device.name)" : ForwardPolicy.networkName(address.interface))
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 10) {
-                WideButton(copied == text ? "Copied" : "Copy", symbol: "doc.on.doc", kind: .plain) {
-                    UIPasteboard.general.string = text
-                    copied = text
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copied == text { copied = nil } }
-                }
-                ShareLink(item: text) { Text("Share").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 28) }
-                    .buttonStyle(.bordered).tint(.primary).buttonBorderShape(.capsule).controlSize(.large)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-            }
-        }
-        .buttonStyle(.borderless)
-        .padding(.vertical, 4)
     }
 
     // MARK: Other ports
@@ -197,5 +152,61 @@ struct NetworkPage: View {
                 }
             }
         }
+    }
+}
+
+/// Where another device connects to one port: the command or address with Copy, or why it cannot.
+struct ForwardConnection: View {
+    let machine: UUID
+    let rule: PortForward
+    let user: String
+    @ObservedObject private var session = ForwardSession.shared
+    @State private var copied: String?
+
+    var body: some View {
+        if session.machine != machine {
+            Text("Start the machine to see the command.").foregroundStyle(.secondary)
+        } else {
+            switch session.states[rule.id] ?? .off {
+            case .off:
+                Text("Opening…").foregroundStyle(.secondary)
+            case .listening(let local, _):
+                ForEach(local, id: \.self) { commandBox(rule, $0, user: user, named: local.count > 1) }
+            case .noLocalNetwork(let loopback):
+                Text(ForwardPolicy.noLocalNetworkText).foregroundStyle(.orange)
+                if loopback { commandBox(rule, ForwardPolicy.Address(ip: "127.0.0.1", interface: "lo0"), user: user, named: true) }
+            case .failed(let why, let local):
+                Text(why).foregroundStyle(.red)
+                ForEach(local, id: \.self) { commandBox(rule, $0, user: user, named: true) }
+            }
+        }
+    }
+
+    private func commandBox(_ rule: PortForward, _ address: ForwardPolicy.Address, user: String, named: Bool) -> some View {
+        let text = ForwardPolicy.connectText(rule, address: address.ip, user: user)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(text)
+                .font(.system(.body, design: .monospaced))
+                .textSelection(.enabled)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            if named {
+                Text(address.isLoopback ? "Only from an app on this \(Device.name)" : ForwardPolicy.networkName(address.interface))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                WideButton(copied == text ? "Copied" : "Copy", symbol: "doc.on.doc", kind: .plain) {
+                    UIPasteboard.general.string = text
+                    copied = text
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copied == text { copied = nil } }
+                }
+                ShareLink(item: text) { Text("Share").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 28) }
+                    .buttonStyle(.bordered).tint(.primary).buttonBorderShape(.capsule).controlSize(.large)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            }
+        }
+        .buttonStyle(.borderless)
+        .padding(.vertical, 4)
     }
 }

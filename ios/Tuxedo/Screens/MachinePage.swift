@@ -419,16 +419,7 @@ struct MachinePageBody: View {
         }
     }
 
-    @ViewBuilder private func destination(_ route: MachineRoute) -> some View {
-        switch route {
-        case .hardware: HardwarePage(id: machine.id)
-        case .folders: FoldersPage(machine: machine.id)
-        case .network: NetworkPage(id: machine.id)
-        case .screen: ScreenControlPage(id: machine.id)
-        case .protection: ProtectionPage(id: machine.id)
-        case .additions: AdditionsPage(id: machine.id)
-        }
-    }
+    private func destination(_ route: MachineRoute) -> some View { MachineRoutePage(route: route, id: machine.id) }
 
     // MARK: Power and the end
 
@@ -457,10 +448,7 @@ struct MachinePageBody: View {
         }
     }
 
-    private func restart() {
-        c.restart(machine)
-        owner.showDetails = false
-    }
+    private func restart() { c.restart(machine) }
 
     @ViewBuilder private func endSection(_ plan: PagePlan) -> some View {
         let shown = plan.end.filter { $0 == .remove || Machines.shared.refusal(for: machine, $0 == .export ? .export : .duplicate) == nil }
@@ -474,21 +462,22 @@ struct MachinePageBody: View {
                     }
                 }
             }
-            ExportProgress(name: machine.name)
+            ExportProgress(id: machine.id)
         }
     }
 }
 
 /// An export of this machine, and the finished folder to move out of Tuxedo.
 private struct ExportProgress: View {
-    let name: String
+    let id: UUID
     @ObservedObject private var machines = Machines.shared
     @State private var moving = false
 
     var body: some View {
-        if machines.exporting == name {
+        if machines.exportID != id { EmptyView() }
+        else if machines.exporting != nil {
             Section { ProgressView(value: machines.exported) { Text("Exporting. Keep Tuxedo open.").font(.footnote) } }
-        } else if let folder = machines.lastExport, folder.lastPathComponent.hasPrefix(MachineName.folderName(for: name)) {
+        } else if let folder = machines.lastExport {
             Section {
                 Button("Move Out of Tuxedo…") { moving = true }
                     .fileMover(isPresented: $moving, file: folder) { result in

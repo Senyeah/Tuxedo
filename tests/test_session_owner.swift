@@ -108,6 +108,13 @@ func leaveAndReturn() {
         (.firstStartSetup, .keepRunning), (.updatingAdditions, .keepRunning), (.shuttingDown, .keepRunning),
         (.forceStopped, .keepRunning), (.stopped, .closeCard), (.failed, .closeCard),
     ]
+    var again = machine(in: .running)
+    again.send(.engineExited(.restart, canStart: true))
+    check(again.phase == .starting && again.leaveEffect == .keepRunning, "leaving while Linux restarts keeps it")
+    check(again.send(.leaveScreen) == .accepted && again.phase == .starting && again.screenAway, "the restart goes on with the screen away")
+    var first = SessionMachine()
+    first.send(.start(a))
+    check(first.leaveEffect == .cancelStart, "leaving a first start cancels it")
     for (phase, effect) in table {
         check(SessionMachine.leave(from: phase) == effect, "leave effect in \(phase)")
         var m = machine(in: phase)

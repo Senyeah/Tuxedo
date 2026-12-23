@@ -37,6 +37,7 @@ struct HardwarePage: View {
         let pending = started.map { PendingChanges.between(started: $0, now: m, fallbackCpus: globalCpus) } ?? PendingChanges(items: [])
         func now(_ item: PendingChanges.Item) -> String? {
             guard let started, pending.contains(item) else { return nil }
+            if item == .memory, live, let got = owner.grantedMB { return PageRows.memory(got) } // storage can cut it at the start
             return PendingText.now(item, started: started, fallbackCpus: globalCpus)
         }
         return List {
@@ -59,7 +60,6 @@ struct HardwarePage: View {
         .alert("Restart Linux?", isPresented: $confirmRestart) {
             Button("Restart", role: .destructive) {
                 c.restart(m)
-                owner.showDetails = false
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Unsaved work can be lost.") }
@@ -98,7 +98,7 @@ struct HardwarePage: View {
     }
 
     private func diskSection(_ m: VirtualMachine) -> some View {
-        let locked = live || machines.jobs[id] != nil
+        let locked = live || machines.jobs[id] != nil || m.install != nil
         return Section {
             SettingRow(title: "Disk", subtitle: MachineSize.used(m.bytesUsed, of: m.logicalDiskBytes) + " used") {
                 Button("Grow…") { growing = true }
@@ -124,7 +124,7 @@ struct HardwarePage: View {
         } header: {
             Text("Graphics")
         } footer: {
-            Text("Acceleration takes more memory, a fault in it can stop Linux, and Linux pauses in the background. With video on, this \(Device.name)'s video hardware reads data that Linux controls.")
+            Text("Acceleration takes more memory, pauses Linux in the background, and can stop Linux when it fails. Video sends data from Linux to this \(Device.name)'s video hardware.")
         }
     }
 

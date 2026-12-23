@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 enum PageEdit {
     static func machine(_ id: UUID, _ change: (inout VirtualMachine) -> Void) {
-        guard var m = (Machines.shared.all + Machines.shared.missingDisk).first(where: { $0.id == id }) else { return }
+        guard var m = Machines.shared.find(id) else { return }
         change(&m)
         Machines.shared.update(m)
     }
@@ -91,6 +91,22 @@ struct ChoiceRows<Value: Hashable>: View {
             }
             .foregroundStyle(.primary)
             .accessibilityAddTraits(selected == item.value ? .isSelected : [])
+        }
+    }
+}
+
+struct MachineRoutePage: View {
+    var route: MachineRoute
+    var id: UUID
+
+    var body: some View {
+        switch route {
+        case .hardware: HardwarePage(id: id)
+        case .folders: FoldersPage(machine: id)
+        case .network: NetworkPage(id: id)
+        case .screen: ScreenControlPage(id: id)
+        case .protection: ProtectionPage(id: id)
+        case .additions: AdditionsPage(id: id)
         }
     }
 }
