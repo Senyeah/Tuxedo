@@ -35,7 +35,7 @@ typedef struct {
     uint8_t cold; /* the instruction is in the cold part */
 } LitFix;
 
-enum { OOL_EXIT, OOL_SLOW, OOL_SYS, OOL_MRS, OOL_GROUP };
+enum { OOL_EXIT, OOL_SLOW, OOL_SYS, OOL_MRS, OOL_GROUP, OOL_SPWIN };
 
 typedef struct {
     uint32_t at;        /* the branch that jumps here */
@@ -47,7 +47,7 @@ typedef struct {
     uint8_t restore[4]; /* scratch registers to reload from cpu->spill first */
     /* Loads and stores: redo the TLB check exactly (the fast one rejects an
        access in a page's last HV_TLB_ADJ bytes) and go back if it passes. */
-    uint8_t recheck, addr, t, u, bytes;
+    uint8_t recheck, addr, t, u, bytes, table;
     uint32_t tag_off;
     uint64_t site;      /* guest PC of the instruction that branches out of line */
     uint32_t retry;     /* loads and stores: where their translation starts, to run again after a refill */
@@ -1036,8 +1036,16 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
                  (op.mode == HV_ADDR_POST || ((op.mode == HV_ADDR_OFFSET || op.mode == HV_ADDR_PRE) && op.imm == 0));
     int addr = direct ? op.rn : A;
     int base = op.rn;
+    /* On SP, with an immediate offset, aligned if SP is (to 16, as Linux has the CPU check): the stack window. */
+    int win = !role && sp_base && hv_knob[HV_K_SPWIN] && (op.kind == HV_MEM_SINGLE || op.kind == HV_MEM_PAIR) && !op.unpriv && !op.align &&
+              op.mode != HV_ADDR_REG && op.bytes <= 16 && !((op.mode == HV_ADDR_POST ? 0 : op.imm) & (op.bytes - 1)) && !e->flat;
     if (role) {
         /* the address is in A already */
+    } else if (sp_base && op.mode != HV_ADDR_REG) {
+        int64_t imm = op.mode == HV_ADDR_POST ? 0 : op.imm;
+        if (imm) put_add_imm(e, A, 31, imm); /* ADD and SUB (immediate) read SP as register 31 */
+        else put(e, ADD_SP_TO(A));
+        base = A;
     } else if (literal) {
         put_lit(e, A, pc + op.imm);
     } else {
@@ -1069,7 +1077,20 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
        makes an access that runs into the next page miss. Uses no flags. */
     int el_idx = g_el;
     uint32_t slow = ~0u;
-    if (!role) {
+    if (win) {
+        /* The stack window, whose place is known: tag and addend with one LDP (HvSpWin). The tag is the page's own VA and
+           the check wants alignment: the TLB's check would take a page's last 15 bytes for the next page's, which only
+           the slot number tells apart. */
+        uint32_t at = HV_CPU_SPWIN(el_idx);
+        put(e, op.store ? LDP_X(U, T, 28, at + 8) : LDP_X(T, U, 28, at));
+        put(e, SUB_X(T, A, T));
+        put(e, 0x92400000u | 50u << 16 | (49u + (uint32_t)__builtin_ctz(op.bytes)) << 10 | (uint32_t)T << 5 | (uint32_t)T); /* and T, T, #~(0x3fff & ~(bytes - 1)): in the page and aligned */
+        put(e, CBNZ_X(T));
+        put_ool(e, (Ool){.kind = OOL_SPWIN, .pc = pc, .insn = insn, .nrestore = 3, .restore = {A, T, U}, .addr = (uint8_t)A,
+                         .t = (uint8_t)T, .u = (uint8_t)U, .bytes = (uint8_t)op.bytes, .table = (uint8_t)el_idx, .retry = retry,
+                         .rflags = HV_REFILL_SP | 1u << 9 | (uint32_t)(op.store ? 1 : 0) | (uint32_t)el_idx << 1 | (op.bytes - 1) << 3});
+        slow = e->nool - 1;
+    } else if (!role) {
     uint32_t tlb = put_tlb_slot(e, T, addr, el_idx);
     put(e, LDR_X(U, T, tlb + (op.store ? 8 : 0)));
     put(e, SUB_X(U, addr, U));
@@ -1084,9 +1105,8 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
         put(e, UBFM_X(U, U, HV_TLB_PAGE_BITS, 63));
     }
     put(e, CBNZ_X(U));
-    /* Writeback forms change their base, and the retry recomputes it: those
-       (and RMW, exclusive and vector forms) go straight to the helper. */
-    int can_refill = !vec_kind && !rmw && op.mode != HV_ADDR_PRE && op.mode != HV_ADDR_POST && op.bytes <= 64 && !e->slow_mem;
+    /* RMW, exclusive and vector forms go straight to the helper. Writeback comes after the access: nothing has changed yet. */
+    int can_refill = !vec_kind && !rmw && op.bytes <= 64 && !e->slow_mem;
     /* hv_tlb_refill's flags: bit 9 set (so never 0), bit 0 write, bits 2..1 the table, 8..3 bytes - 1 */
     uint32_t rflags = can_refill ? 1u << 9 | (uint32_t)(op.store ? 1 : 0) | (uint32_t)el_idx << 1 | (op.bytes - 1) << 3 : 0;
     put_ool(e, (Ool){.kind = OOL_SLOW, .pc = pc, .insn = insn, .nrestore = 3, .restore = {A, T, U},
@@ -1783,7 +1803,7 @@ static uint32_t link_site(Emit *e, uint32_t at) {
 static void emit_ool(Emit *e) {
     for (uint32_t i = 0; i < e->nool; i++) {
         Ool *o = &e->ool[i];
-        int refill = o->kind == OOL_SLOW && o->rflags;
+        int refill = (o->kind == OOL_SLOW || o->kind == OOL_SPWIN) && o->rflags;
         uint32_t retry = o->retry;
         if (refill && !e->flat) { /* the refill's way back counts words, so a word near it to go on from */
             retry = e->n;
@@ -1791,6 +1811,41 @@ static void emit_ool(Emit *e) {
             plink(e, retry, 1, o->retry, 0);
         }
         uint32_t site_at = link_site(e, o->at);
+        uint32_t to_miss[2], nmiss = 0; /* the stack window's ways to the slow path */
+        if (o->kind == OOL_SPWIN) {
+            /* The TLB itself, as any other access; what passes goes back with the addend in u. After a few of these
+               (spwin_credit) the refill moves the window to this page, and the access runs again. */
+            uint32_t tlb = put_tlb_slot(e, o->t, o->addr, o->table), tag = tlb + (o->rflags & 1 ? 8 : 0);
+            put(e, LDR_X(o->u, o->t, tag));
+            put(e, SUB_X(o->u, o->addr, o->u));
+            put(e, UBFM_X(o->u, o->u, HV_TLB_PAGE_BITS, 63));
+            uint32_t to_ok = e->n;
+            put(e, CBZ_X(o->u));
+            if (o->bytes <= HV_TLB_ADJ) { /* a page's last 15 bytes: check exactly */
+                put(e, LDR_X(o->u, o->t, tag));
+                put(e, SUB_X(o->u, o->addr, o->u));
+                put_add_imm(e, o->u, o->u, (int64_t)o->bytes - 1 - HV_TLB_ADJ);
+                put(e, UBFM_X(o->u, o->u, HV_TLB_PAGE_BITS, 63));
+                to_miss[nmiss++] = e->n;
+                put(e, CBNZ_X(o->u));
+                put(e, LDR_X(o->u, o->t, tlb + 24));
+                put(e, B_OP);
+                plink(e, e->n - 1, 1, o->at + 1, 0);
+            } else {
+                to_miss[nmiss++] = e->n;
+                put(e, B_OP);
+            }
+            patch_branch(&e->w[to_ok], (int64_t)e->n - to_ok);
+            put(e, 0xb9400000u | (HV_CPU_SPWIN_CREDIT / 4) << 10 | 28 << 5 | o->u); /* ldr wU, [x28, #spwin_credit] */
+            put(e, 0x51000400u | (uint32_t)o->u << 5 | o->u);                      /* sub wU, wU, #1 */
+            put(e, 0xb9000000u | (HV_CPU_SPWIN_CREDIT / 4) << 10 | 28 << 5 | o->u);
+            to_miss[nmiss++] = e->n;
+            put(e, 0x37000000u | 31u << 19 | o->u);                                 /* tbnz wU, #31 */
+            put(e, LDR_X(o->u, o->t, tlb + 24));
+            put(e, B_OP);
+            plink(e, e->n - 1, 1, o->at + 1, 0);
+            for (uint32_t k = 0; k < nmiss; k++) patch_branch(&e->w[to_miss[k]], (int64_t)e->n - to_miss[k]);
+        }
         if (o->recheck) { /* the fast check refuses a page's last 15 bytes: check exactly, and go back if it fits */
             put(e, LDR_X(o->u, o->t, o->tag_off));
             put(e, SUB_X(o->u, o->addr, o->u));

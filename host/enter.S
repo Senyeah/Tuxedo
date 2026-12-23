@@ -18,10 +18,9 @@
 // reloads x0 itself), or the helper asked to leave and we go out through hv_exit.
 
 #define CPU_NZCV 0x108
-#define CPU_V 0x140
-#define CPU_FPCR 0x340
-#define CPU_FPSR 0x348
-#define CPU_HELPER_RET 0x358
+#define CPU_FPCR 0x518
+#define CPU_FPSR 0x520
+#define CPU_HELPER_RET 0x530
 #define CPU_HELPER_FROM 0x510
 #define CPU_SP 0xf8
 #define CPU_HOST_SP 0x410
@@ -68,44 +67,44 @@
 .macro SAVE_FLAGS_FP
     mrs x0, nzcv
     str x0, [x28, #CPU_NZCV]
-    stp q0, q1, [x28, #320]
-    stp q2, q3, [x28, #352]
-    stp q4, q5, [x28, #384]
-    stp q6, q7, [x28, #416]
-    stp q8, q9, [x28, #448]
-    stp q10, q11, [x28, #480]
-    stp q12, q13, [x28, #512]
-    stp q14, q15, [x28, #544]
-    stp q16, q17, [x28, #576]
-    stp q18, q19, [x28, #608]
-    stp q20, q21, [x28, #640]
-    stp q22, q23, [x28, #672]
-    stp q24, q25, [x28, #704]
-    stp q26, q27, [x28, #736]
-    stp q28, q29, [x28, #768]
-    stp q30, q31, [x28, #800]
+    stp q0, q1, [x28, #416]
+    stp q2, q3, [x28, #448]
+    stp q4, q5, [x28, #480]
+    stp q6, q7, [x28, #512]
+    stp q8, q9, [x28, #544]
+    stp q10, q11, [x28, #576]
+    stp q12, q13, [x28, #608]
+    stp q14, q15, [x28, #640]
+    stp q16, q17, [x28, #672]
+    stp q18, q19, [x28, #704]
+    stp q20, q21, [x28, #736]
+    stp q22, q23, [x28, #768]
+    stp q24, q25, [x28, #800]
+    stp q26, q27, [x28, #832]
+    stp q28, q29, [x28, #864]
+    stp q30, q31, [x28, #896]
 .endm
 
 // Uses x0 and x1 as temporaries. FPCR and FPSR are not here: reading or writing
 // them stalls the pipeline, so the guest's values simply stay in the host
 // registers for as long as hv_run runs (see hv_fp_enter/hv_fp_leave).
 .macro LOAD_FLAGS_FP
-    ldp q0, q1, [x28, #320]
-    ldp q2, q3, [x28, #352]
-    ldp q4, q5, [x28, #384]
-    ldp q6, q7, [x28, #416]
-    ldp q8, q9, [x28, #448]
-    ldp q10, q11, [x28, #480]
-    ldp q12, q13, [x28, #512]
-    ldp q14, q15, [x28, #544]
-    ldp q16, q17, [x28, #576]
-    ldp q18, q19, [x28, #608]
-    ldp q20, q21, [x28, #640]
-    ldp q22, q23, [x28, #672]
-    ldp q24, q25, [x28, #704]
-    ldp q26, q27, [x28, #736]
-    ldp q28, q29, [x28, #768]
-    ldp q30, q31, [x28, #800]
+    ldp q0, q1, [x28, #416]
+    ldp q2, q3, [x28, #448]
+    ldp q4, q5, [x28, #480]
+    ldp q6, q7, [x28, #512]
+    ldp q8, q9, [x28, #544]
+    ldp q10, q11, [x28, #576]
+    ldp q12, q13, [x28, #608]
+    ldp q14, q15, [x28, #640]
+    ldp q16, q17, [x28, #672]
+    ldp q18, q19, [x28, #704]
+    ldp q20, q21, [x28, #736]
+    ldp q22, q23, [x28, #768]
+    ldp q24, q25, [x28, #800]
+    ldp q26, q27, [x28, #832]
+    ldp q28, q29, [x28, #864]
+    ldp q30, q31, [x28, #896]
     ldr x0, [x28, #CPU_NZCV]
     msr nzcv, x0
 .endm

@@ -356,6 +356,74 @@ PROGRAM groups
     ldr x12, [x12, #-8]
 END groups
 
+// Accesses on SP (the stack window): every width, writeback, registers that live in the HvCpu, a page's last bytes, a
+// frame over a page's end (two pages in turn, more often than the window waits before it moves), far offsets.
+PROGRAM spwin
+    mov x1, sp
+    add x2, x0, #0x2000
+    mov sp, x2
+    stp x3, x4, [sp, #-0x40]!
+    str x18, [sp, #0x10]
+    str x28, [sp, #0x18]
+    stp x6, x7, [sp, #0x20]
+    str x15, [sp, #0x30]
+    ldp x7, x15, [sp, #0x20]
+    ldr x6, [sp, #0x30]
+    ldr x18, [sp, #0x18]
+    ldr x28, [sp, #0x10]
+    strb w5, [sp]
+    strh w5, [sp, #2]
+    stur w5, [sp, #5]
+    ldrsb x8, [sp]
+    ldrsh w9, [sp, #2]
+    ldrsw x10, [sp, #4]
+    stp q0, q1, [sp, #0x40]
+    ldp q2, q3, [sp, #0x20]
+    str q4, [sp, #-16]!
+    ldr q5, [sp], #16
+    str d6, [sp, #8]
+    ldr s7, [sp, #8]
+    ldp x11, x12, [sp], #0x40
+    mov x3, #40
+1:  str x3, [sp, #0x1ff0]       // 0x3ff0: the page's last 16 bytes
+    ldr x4, [sp, #0x1ff8]
+    ldr w5, [sp, #0x1ffc]
+    str x4, [sp, #0x2000]       // the next page
+    ldr x5, [sp, #0x2008]
+    stp x5, x3, [sp, #0x100]    // and back
+    ldr x13, [sp, #0x108]
+    subs x3, x3, #1
+    b.ne 1b
+    add x2, x0, #0x3000
+    add x2, x2, #0xff0
+    mov sp, x2
+    mov x3, #40
+2:  stp x3, x4, [sp, #-16]!     // 0x3fe0 and on: inside, then over the page's end
+    ldp x5, x14, [sp], #16
+    stp q0, q1, [sp]
+    ldp q8, q9, [sp]
+    ldur x16, [sp, #11]
+    subs x3, x3, #1
+    b.ne 2b
+    add x2, x0, #0x3000
+    add x2, x2, #0xf00
+    mov sp, x2
+    mov x3, #40
+3:  ldr x4, [sp, #0x140]        // the window moves to the second page,
+    str x3, [sp, #0x148]
+    subs x3, x3, #1
+    b.ne 3b
+    ldr x5, [sp, #0xf8]         // and the last bytes of the first are not in it
+    str x4, [sp, #0xf8]
+    ldp x13, x14, [sp, #0xf0]
+    ldp x16, x15, [sp, #0xf8]   // over the end
+    ldr w12, [sp, #0xfc]
+    sub sp, sp, #0x2, lsl #12
+    str x3, [sp, #0x40]
+    ldr x17, [sp, #0x40]
+    mov sp, x1
+END spwin
+
 PROGRAM mmio
     str w1, [x0]
     ldr w2, [x0, #4]
