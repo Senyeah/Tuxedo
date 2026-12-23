@@ -169,10 +169,12 @@ static void spwin_drop_half(HvCpu *cpu, int kernel) {
 }
 
 /* Every window on a page of [va, va + len): by the low 56 bits, as the TLB's own drops compare tagged addresses. */
-static void spwin_drop_range(HvCpu *cpu, uint64_t va, uint64_t len) {
+static int spwin_drop_range(HvCpu *cpu, uint64_t va, uint64_t len) {
     uint64_t lo = va & VA56 & ~PAGE_MASK, span = (va & PAGE_MASK) + len, w;
+    int any = 0;
     for (int t = 0; t < 3; t++)
-        if (spwin_page(&cpu->spwin[t], &w) && (((w & VA56) - lo) & VA56) < span) spwin_clear(cpu, &cpu->spwin[t]);
+        if (spwin_page(&cpu->spwin[t], &w) && (((w & VA56) - lo) & VA56) < span) spwin_clear(cpu, &cpu->spwin[t]), any = 1;
+    return any;
 }
 
 void hv_tlb_flush(HvCpu *cpu) {
@@ -739,7 +741,12 @@ static int walks_elsewhere(HvCpu *target, uint32_t s1, uint32_t s2, uint64_t va,
     return 1;
 }
 
-int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid) {
+/* A read or write tag of a page of [va, va + span). */
+static int data_tag_in(uint64_t tag, uint64_t va, uint64_t span) {
+    return tag != HV_TLB_INVALID && ((((tag + HV_TLB_ADJ) & VA56) - (va & VA56 & ~PAGE_MASK)) & VA56) < span;
+}
+
+int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid, int *held) {
     HvPerCpu *p = target->pc_state;
     uint32_t s1 = __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST);
     /* mid-walk: it may be about to fill from the old table, unless the walk is of another page (and not a switch's) */
@@ -749,9 +756,11 @@ int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid) {
     if (!((va >> 55) & 1)) stash_drop_va(p, va, asid);
     uint32_t idx = (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
     int fetched = 0; /* the target may be running code from the page: it must leave and look again */
-    spwin_drop_range(target, va, 1);
+    if (spwin_drop_range(target, va, 1)) *held = 1;
     for (int t = 0; t < 3; t++) { /* the slot whatever its tag byte, as hv_tlb_flush_va_asid does */
         HvTlbEntry *e = hv_tlb_ent(target, idx, t);
+        if (data_tag_in(__atomic_load_n(&e->read_tag, __ATOMIC_RELAXED), va, PAGE_MASK + 1) ||
+            data_tag_in(__atomic_load_n(&e->write_tag, __ATOMIC_RELAXED), va, PAGE_MASK + 1)) *held = 1;
         uint64_t x = __atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED);
         if (x != HV_TLB_INVALID && ((hv_exec_key(x, e->addend) ^ va) & 0x00ffffffffffc000ull) == 0) fetched = 1;
         __atomic_store_n(&e->read_tag, HV_TLB_INVALID, __ATOMIC_RELAXED);
@@ -779,7 +788,7 @@ int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid) {
    walk_seq/ijc_seq window. Same answers: 1 done, 0 raced (try again), -1 only the target can do it. */
 static void stash_drop_range(HvPerCpu *p, uint64_t va, uint64_t npages, int asid);
 
-int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int asid) {
+int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int asid, int *held) {
     HvPerCpu *p = target->pc_state;
     uint32_t s1 = __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST);
     if ((s1 & 1) && !walks_elsewhere(target, s1, s1, va, npages)) { if (target->m->stats_interval) target->m->stats.race_kind[0]++; return 0; }
@@ -787,11 +796,13 @@ int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int a
     if (c1 & 1) { if (target->m->stats_interval) target->m->stats.race_kind[1]++; return 0; }
     if (!((va >> 55) & 1)) stash_drop_range(p, va, npages, asid);
     int fetched = 0;
-    spwin_drop_range(target, va, npages << HV_TLB_PAGE_BITS);
+    if (spwin_drop_range(target, va, npages << HV_TLB_PAGE_BITS)) *held = 1;
     for (uint64_t i = 0; i < npages && i < HV_TLB_SIZE; i++) { /* past HV_TLB_SIZE pages the slots come round again */
         uint32_t idx = (uint32_t)((va >> HV_TLB_PAGE_BITS) + i) & (HV_TLB_SIZE - 1);
         for (int t = 0; t < 3; t++) {
             HvTlbEntry *e = hv_tlb_ent(target, idx, t);
+            if (data_tag_in(__atomic_load_n(&e->read_tag, __ATOMIC_RELAXED), va, npages << HV_TLB_PAGE_BITS) ||
+                data_tag_in(__atomic_load_n(&e->write_tag, __ATOMIC_RELAXED), va, npages << HV_TLB_PAGE_BITS)) *held = 1;
             uint64_t x = __atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED);
             /* the slot whatever its tag, as for one page; fetched if it holds code from the range */
             if (x != HV_TLB_INVALID) {

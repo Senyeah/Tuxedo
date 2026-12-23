@@ -15,6 +15,7 @@
 static uint8_t *pt;
 static uint64_t pt_next;
 static int failures, checks;
+static int held; /* hv_tlbi_drop_remote_*: the CPU may have an access through the entry under way */
 
 static uint64_t *host(uint64_t pa) {
     return (uint64_t *)(pt + (pa - PT_PA));
@@ -195,8 +196,8 @@ static void linux_remote(HvMachine *m) {
     linux_switch(&c, empty, rK, rB, B);
     hv_mmu_access(&c, U, HV_ACC_READ, 0, &pa);
 
-    check_that(hv_tlbi_drop_remote_va(&c, U, A) == 1, "A1 remote: a TLBI by VA for a switched-out ASID was not done");
-    check_that(hv_tlbi_drop_remote_range(&c, W, 1, A) == 1, "A1 remote: a range TLBI for a switched-out ASID was not done");
+    check_that(hv_tlbi_drop_remote_va(&c, U, A, &held) == 1, "A1 remote: a TLBI by VA for a switched-out ASID was not done");
+    check_that(hv_tlbi_drop_remote_range(&c, W, 1, A, &held) == 1, "A1 remote: a range TLBI for a switched-out ASID was not done");
     hv_mmu_access(&c, U, HV_ACC_READ, 0, &pa); /* the live slot went too, whatever its ASID */
     linux_switch(&c, empty, rK, rA, A);
     check_that(!tlb_has(&c, U, 0, D), "A1 remote: a TLBI by VA left the switched-out process's entry");
@@ -204,7 +205,7 @@ static void linux_remote(HvMachine *m) {
     check_that(tlb_has(&c, V, 0, D + 0x4000), "A1 remote: a TLBI of other pages dropped this one");
 
     /* The running process's page goes from the live TLB; B's stashed entry for the same VA stays. */
-    check_that(hv_tlbi_drop_remote_va(&c, U, A) == 1 && hv_tlbi_drop_remote_va(&c, V, A) == 1 && !tlb_has(&c, V, 0, D + 0x4000),
+    check_that(hv_tlbi_drop_remote_va(&c, U, A, &held) == 1 && hv_tlbi_drop_remote_va(&c, V, A, &held) == 1 && !tlb_has(&c, V, 0, D + 0x4000),
                "A1 remote: a TLBI by VA for the running ASID left its entry");
     linux_switch(&c, empty, rK, rB, B);
     check_that(tlb_has(&c, U, 0, D + 0xc000), "A1 remote: a TLBI for A dropped B's stashed entry");
@@ -264,10 +265,18 @@ static void stack_windows(HvMachine *m) {
     check_that(!spwin_on(&c, U, 0) && !spwin_on(&c, K, 1), "window: a whole flush");
 
     check_that(BOTH(), "window: refill");
-    check_that(hv_tlbi_drop_remote_va(&c, V, A) == 1 && spwin_on(&c, U, 0), "window: another CPU's TLBI of another page took it");
-    check_that(hv_tlbi_drop_remote_va(&c, U, A) == 1 && !spwin_on(&c, U, 0) && spwin_on(&c, K, 1), "window: another CPU's TLBI by VA");
-    check_that(BOTH() && hv_tlbi_drop_remote_range(&c, 0, 8, A) == 1 && !spwin_on(&c, U, 0), "window: another CPU's range TLBI");
-    check_that(BOTH() && hv_tlbi_drop_remote_va(&c, 0x5a00000000000000ull | U, A) == 1 && !spwin_on(&c, U, 0), "window: a tagged address");
+    held = 0;
+    check_that(hv_tlbi_drop_remote_va(&c, 0xc000, A, &held) == 1 && !held, "remote: a CPU without the page is waited for");
+    HvTlbEntry *slot = hv_tlb_ent(&c, 1, 0), was = *slot;
+    slot->read_tag = slot->write_tag = HV_TLB_INVALID; /* another page took the slot: only the window has it */
+    check_that(hv_tlbi_drop_remote_va(&c, U, A, &held) == 1 && held, "remote: a CPU with the page in its window is not waited for");
+    held = 0, *slot = was;
+    check_that(hv_tlbi_drop_remote_range(&c, 0, 8, A, &held) == 1 && held, "remote: a CPU with a page of the range is not waited for");
+    check_that(BOTH(), "window: refill");
+    check_that(hv_tlbi_drop_remote_va(&c, V, A, &held) == 1 && spwin_on(&c, U, 0), "window: another CPU's TLBI of another page took it");
+    check_that(hv_tlbi_drop_remote_va(&c, U, A, &held) == 1 && !spwin_on(&c, U, 0) && spwin_on(&c, K, 1), "window: another CPU's TLBI by VA");
+    check_that(BOTH() && hv_tlbi_drop_remote_range(&c, 0, 8, A, &held) == 1 && !spwin_on(&c, U, 0), "window: another CPU's range TLBI");
+    check_that(BOTH() && hv_tlbi_drop_remote_va(&c, 0x5a00000000000000ull | U, A, &held) == 1 && !spwin_on(&c, U, 0), "window: a tagged address");
 
     check_that(BOTH(), "window: refill");
     linux_switch(&c, empty, rK, rB, B);
@@ -726,7 +735,7 @@ int main(void) {
         p2->walk_page[(p2->walk_seq >> 1) & 7] = base + (3ull << 14);
         __atomic_store_n(&p2->walk_seq, p2->walk_seq | 1, __ATOMIC_SEQ_CST);
         checks++;
-        if (hv_tlbi_drop_remote_range(&cpu2, base, 64, 5) != 0) printf("  FAIL remote range ignored a page walk in progress\n"), failures++;
+        if (hv_tlbi_drop_remote_range(&cpu2, base, 64, 5, &held) != 0) printf("  FAIL remote range ignored a page walk in progress\n"), failures++;
         __atomic_store_n(&p2->walk_seq, p2->walk_seq + 1, __ATOMIC_SEQ_CST);
     }
 
@@ -750,7 +759,7 @@ int main(void) {
             uint64_t pg = cases[c].walked == ~0ull ? ~0ull : cases[c].walked & 0x00ffffffffffc000ull;
             p3->walk_page[(seq >> 1) & 7] = pg;
             __atomic_store_n(&p3->walk_seq, seq + 1, __ATOMIC_SEQ_CST);
-            int r = cases[c].range ? hv_tlbi_drop_remote_range(&cpu3, P, 2, 5) : hv_tlbi_drop_remote_va(&cpu3, P, 5);
+            int r = cases[c].range ? hv_tlbi_drop_remote_range(&cpu3, P, 2, 5, &held) : hv_tlbi_drop_remote_va(&cpu3, P, 5, &held);
             __atomic_store_n(&p3->walk_seq, seq + 2, __ATOMIC_SEQ_CST);
             checks++;
             if ((r == 1) != cases[c].want) {
