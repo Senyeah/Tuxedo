@@ -190,7 +190,11 @@ static int write_reg(HvCpu *cpu, uint32_t reg, uint64_t v) {
     case R(3, 0, 2, 0, 1): { /* TTBR1: a guest may rewrite it unchanged on context switches; with TCR.A1 Linux switches ASIDs here */
         uint64_t old = cpu->ttbr1_el1;
         cpu->ttbr1_el1 = v;
-        if ((old ^ v) & 0x0000ffffffffffffull) cpu->m->stats.flush_why[3]++, hv_tlb_flush(cpu);
+        if ((old ^ v) & 0x0000ffffffffffffull) {
+            cpu->m->stats.flush_why[3]++;
+            hv_tlb_flush(cpu);
+            __atomic_store_n(&cpu->exit_req, 1, __ATOMIC_RELAXED); /* as SCTLR: not on through a chained exit */
+        }
         /* Kernel entries are not tagged by ASID: kept, as the TTBR1 half is global unless its table changes */
         else if ((old ^ v) >> 48 && (cpu->tcr_el1 >> 22) & 1) hv_tlb_switch_asid(cpu, old);
         return 0;

@@ -1565,6 +1565,16 @@ static int translate_sysreg_inline(Emit *e, uint32_t insn, uint64_t pc) {
         if (!read || !el1) return 0;
         put_load_field(e, rt, reg == SR(3, 0, 2, 0, 2) ? HV_CPU_TCR_EL1 : HV_CPU_PAR_EL1);
         return 1;
+    case SR(3, 0, 2, 0, 0): /* TTBR0_EL1, TTBR1_EL1: reads */
+    case SR(3, 0, 2, 0, 1):
+        if (!read || !el1) return 0;
+        put_load_field(e, rt, reg == SR(3, 0, 2, 0, 0) ? HV_CPU_TTBR0 : HV_CPU_TTBR1);
+        return 1;
+    case SR(3, 0, 13, 0, 1): /* CONTEXTIDR_EL1: plain storage */
+        if (!el1) return 0;
+        if (read) put_load_field(e, rt, HV_CPU_CONTEXTIDR);
+        else put_store_field(e, rt, HV_CPU_CONTEXTIDR);
+        return 1;
     case SR(3, 0, 4, 2, 3): /* PAN: a block is translated for one PAN state (HV_BLOCK_PAN) and every write ends it */
         if (!read || !el1) return 0;
         put_const_to(e, rt, (e->flags & HV_BLOCK_PAN) ? HV_PSTATE_PAN : 0);
@@ -1694,11 +1704,11 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
                 }
                 return 1;
             }
-            /* TTBR0 (a process switch) and SCTLR carry on too: the indirect-branch
+            /* TTBR0 and TTBR1 (a process switch) and SCTLR carry on too: the indirect-branch
                cache reads the new salt at run time, and a change that matters to
                chained exits sets exit_req. */
             if (!imm_form && reg != SR(3, 0, 1, 0, 2) && reg != SR(3, 0, 4, 2, 3) && reg != SR(3, 0, 4, 2, 0) &&
-                reg != SR(3, 0, 2, 0, 1) && reg != SR(3, 0, 2, 0, 2) && !e->no_ijc) {
+                reg != SR(3, 0, 2, 0, 2) && !e->no_ijc) {
                 put_branch_exit(e, pc + 4, 0);
                 return 1;
             }
