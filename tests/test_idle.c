@@ -4,6 +4,7 @@
 
 #include <mach/mach_time.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,8 +24,11 @@ static _Atomic int late; /* CPU 1's timer is due as the tick returns: a few coun
 
 static _Atomic uint64_t due, fired; /* CPU 1's timer (0: not armed), and when a tick found it due */
 
+static _Atomic int low; /* CPU 1's thread takes the class of the phone's small CPUs, whose sleeps end much later */
+
 static uint64_t tick(HvMachine *m, HvCpu *cpu) {
     (void)m;
+    if (cpu->index == 1 && atomic_load(&low) && qos_class_self() != QOS_CLASS_UTILITY) pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
     uint64_t d = cpu->index == 1 ? atomic_load(&due) : 0, now = mach_absolute_time();
     if (d && now < d) return d;
     if (d) atomic_store(&due, 0), atomic_store(&fired, now);
@@ -115,6 +119,8 @@ int main(void) {
 
     timer_late(8);
     check("a timer after a long sleep is not later than after 10 ms sleeps (the host ends a long one up to 5 ms late)", timer_late(60) < 3500);
+    atomic_store(&low, 1);
+    check("nor on a small CPU, where a 10 ms sleep can end 36 ms late", timer_late(60) < 42000);
 
     n0 = naps(0);
     hv_machine_wake(&machine);
