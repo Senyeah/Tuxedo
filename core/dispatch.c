@@ -3,6 +3,7 @@
 
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <pthread/qos.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -432,6 +433,15 @@ static uint64_t wfi_cap(HvCpu *cpu) {
     return knob ? (uint64_t)knob * 24000 : cpu->index ? 24000000 : 2400000;
 }
 
+/* How long to sleep at once towards a timer. The host ends a sleep late: by up to a quarter of its length and 5 ms, or on a
+   thread of a low class (the phone's small CPUs) by up to four times its length and 75 ms. So all but the last 10 ms go in
+   sleeps that cannot end after the timer. */
+static uint64_t nap(uint64_t left) {
+    if (left <= 240000) return left;
+    if (qos_class_self() >= QOS_CLASS_DEFAULT || qos_class_self() == QOS_CLASS_UNSPECIFIED) return left - 144000;
+    return left > 2280000 ? left - 1920000 : left / 5;
+}
+
 /* WFI: sleep until an interrupt is pending (masked or not) or the next timer
    event, at most wfi_cap. WFI may complete early, so the guest just runs again
    if nothing happened. */
@@ -477,14 +487,13 @@ static int wait_for_interrupt(HvCpu *cpu) {
         __asm__ volatile("clrex" ::: "memory");
     }
     pthread_mutex_lock(&p->wake_mu);
-    /* The host may end a sleep a quarter of its length late, 5 ms at most: a long one to a timer ends early, then a short one. */
-    uint64_t early = deadline && deadline - now <= cap && wait_ticks > 240000 ? 144000 : 0, w = wait_ticks - early;
-    while (!p->wake_pending) {
+    int exact = deadline && deadline - now <= cap;
+    for (uint64_t left = wait_ticks; !p->wake_pending;) {
+        uint64_t w = exact ? nap(left) : left, t;
         struct timespec ts = {(time_t)(w / 24000000), (long)(w % 24000000) * 1000 / 24};
         pthread_cond_timedwait_relative_np(&p->wake_cv, &p->wake_mu, &ts);
-        uint64_t t = mach_absolute_time();
-        if (!early || t >= deadline) break;
-        early = 0, w = deadline - t;
+        if (!exact || (t = mach_absolute_time()) >= deadline) break;
+        left = deadline - t;
     }
     p->wake_pending = 0;
     pthread_mutex_unlock(&p->wake_mu);
