@@ -23,11 +23,11 @@
 #define VEC_VA 0xfffffff000000000ull
 #define WORDS (2 * P / 4)
 
-/* EL1's handler: hashes ELR, ESR and FAR into TPIDR_EL1 and goes on after the instruction. */
+/* EL1's handler: hashes ELR, ESR and FAR into TPIDR_EL1 and goes on after the instruction; one that left the code ends the program (STOP_VA). */
 __asm__(".text\n.p2align 2\n.globl _fz_vec\n_fz_vec:\n"
         "stp x0, x1, [sp, #-16]!\nmrs x0, elr_el1\nmrs x1, tpidr_el1\neor x1, x0, x1, ror #7\nmrs x0, esr_el1\nror x1, x1, #9\nadd x1, x0, x1\n"
         "lsr x0, x0, #26\ncmp x0, #0x24\nb.ne 1f\nmrs x0, far_el1\nror x1, x1, #11\nadd x1, x0, x1\n1: msr tpidr_el1, x1\nmrs x0, esr_el1\nlsr x0, x0, #26\n"
-        "cmp x0, #0x15\nb.eq 2f\nmrs x0, elr_el1\nadd x0, x0, #4\nmsr elr_el1, x0\n2: ldp x0, x1, [sp], #16\neret\n.globl _fz_end\n_fz_end:\n");
+        "cmp x0, #0x20\nb.eq 3f\ncmp x0, #0x22\nb.eq 3f\ncmp x0, #0x15\nb.eq 2f\nmrs x0, elr_el1\nadd x0, x0, #4\nmsr elr_el1, x0\n2: ldp x0, x1, [sp], #16\neret\n3: mov x0, #0x31000000\nmsr elr_el1, x0\nb 2b\n.globl _fz_end\n_fz_end:\n");
 extern const char fz_vec[], fz_end[];
 
 static HvMachine m;
