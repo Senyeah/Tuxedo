@@ -21,6 +21,11 @@ enum {
     HV_GPU3D_TRANSFER_TO_HOST = 0x205,
     HV_GPU3D_TRANSFER_FROM_HOST = 0x206,
     HV_GPU3D_SUBMIT = 0x207,
+    /* Vulkan prototype (VENUS=1), only for a renderer with a host window */
+    HV_GPU3D_CREATE_BLOB = 0x10c,
+    HV_GPU3D_SCANOUT_BLOB = 0x10d,
+    HV_GPU3D_MAP_BLOB = 0x208,
+    HV_GPU3D_UNMAP_BLOB = 0x209,
 };
 
 /* Result of a request, for hv_virtio_gpu_3d_done. */
@@ -60,6 +65,14 @@ typedef struct HvGpu3dReq {
     /* ATTACH_BACKING */
     const HvGpu3dRange *ranges;
     uint32_t nranges;
+#ifdef HV_VENUS
+    uint32_t ctx_init;     /* CTX_CREATE: the capset id; 0: virgl */
+    uint32_t ring;         /* fenced on a ring of the context: its index + 1, a timeline of its own; 0: the global one */
+    uint32_t blob_mem, blob_flags;
+    uint64_t blob_id, blob_size;
+    void *map_at;          /* MAP_BLOB: replace blob_size bytes here (in the device's window) with the blob's memory */
+    uint32_t *map_info;    /* MAP_BLOB: the renderer stores the guest's cache mode here before done() */
+#endif
 } HvGpu3dReq;
 
 typedef struct HvGpu3dOps {
@@ -72,6 +85,9 @@ typedef struct HvGpu3dOps {
     /* Queue the request and return; never run it on this thread. Call hv_virtio_gpu_3d_done(cookie, status) exactly
        once, from any thread: after the command ran, or for a fenced request after its fence. */
     void (*submit)(void *r, const HvGpu3dReq *req, void *cookie);
+#ifdef HV_VENUS
+    int blobs; /* 1: takes the blob requests and context fences; the device then offers RESOURCE_BLOB, CONTEXT_INIT and the window */
+#endif
 } HvGpu3dOps;
 
 /* A6: a 3D resource shown as the scanout. The presenter calls blit from its own thread. */
