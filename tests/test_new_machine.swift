@@ -64,25 +64,23 @@ struct NewMachineTests {
     static func system() {
         var m = model()
         let o = m.options
-        check("four rows in order", o.map(\.system) == [.tuxedoDesktop, .plasma, .xfce, .terminal])
-        check("row 1 is the desktop entry, rows 2 to 4 the console entry", o[0].image?.kind == "desktop" && o[1].image?.kind == "console" && o[3].image?.kind == "console")
+        check("four rows in order", o.map(\.system) == [.plasma, .xfce, .tuxedoDesktop, .terminal])
+        check("the Tuxedo row is the desktop entry, the others the console entry", o[2].image?.kind == "desktop" && o[0].image?.kind == "console" && o[3].image?.kind == "console")
         check("all available", o.allSatisfy(\.isAvailable))
-        check("row 1 text", o[0].detail == "A light desktop for touch and pointer. Downloads 353 MB.")
-        check("Plasma text with the extra size", o[1].detail == "A full desktop. Downloads 240 MB, then 455 MB more inside Linux.")
-        check("Xfce text", o[2].detail == "A small desktop. Downloads 240 MB, then 95 MB more inside Linux.")
-        check("terminal text", o[3].detail == "No desktop, for commands and servers. Downloads 240 MB.")
-        check("footer for a desktop install", o[1].footer.contains("15 minutes") && !o[0].footer.contains("15 minutes"))
+        check("row texts", o.map(\.system.title) == ["KDE Plasma", "Xfce", "Tuxedo Desktop", "Terminal"]
+              && o.map(\.detail) == ["Full desktop, installs in Linux", "Small desktop, installs in Linux", "Light, made for touch", "No desktop"])
+        check("sizes include what the desktop adds", o.map(\.size) == ["695 MB", "335 MB", "353 MB", "240 MB"])
         check("preselected row", m.system == .tuxedoDesktop && m.name == "Debian Desktop" && m.touch)
 
         // an entry with none of the optional fields, and no actions.json size
         let bare = NewMachineModel(images: [desktop, console])
-        check("no extra size: the text says more, with no number", bare.options[1].detail == "A full desktop. Downloads 240 MB, then more inside Linux.")
+        check("no extra size: the download alone", bare.options[0].size == "240 MB")
         check("a bare entry can be continued", bare.canContinue)
 
         // one kind missing
         let only = model([console])
-        check("desktop row missing", only.options[0].availability == .missing && only.options[0].detail == "Not available now")
-        check("console rows stay", only.options[1].isAvailable && only.options[3].isAvailable)
+        check("desktop row missing", only.options[2].availability == .missing && only.options[2].detail == "Not available now" && only.options[2].size == nil)
+        check("console rows stay", only.options[0].isAvailable && only.options[3].isAvailable)
         check("Continue is off for the missing row", !only.canContinue)
         var chosen = only
         chosen.choose(.terminal)
@@ -104,7 +102,7 @@ struct NewMachineTests {
 
         // needs a newer app
         let newer = model([image("desktop", disk: 1, unpacked: 1, minBuild: 999), console])
-        check("minBuild above the app", newer.options[0].availability == .needsNewerApp && !newer.canContinue)
+        check("minBuild above the app", newer.options[2].availability == .needsNewerApp && !newer.canContinue)
         check("minBuild equal to the app is fine", model([image("desktop", disk: 1, unpacked: 1, minBuild: 200), console]).canContinue)
 
         // choosing a row
@@ -211,13 +209,6 @@ struct NewMachineTests {
         check("128 bytes pass", m.passwordProblem == nil)
         m.password = "pa:ss word"
         check("colon and space are allowed", m.passwordProblem == nil)
-        m.confirm = ""
-        check("confirm empty", m.confirmProblem == AdditionsText.passwordMismatch)
-        m.confirm = "pa:ss word"
-        check("confirm equal", m.confirmProblem == nil)
-        m.password = ""
-        m.confirm = "x"
-        check("no second error while the password itself is empty", m.confirmProblem == nil)
     }
 
     // MARK: Hardware
@@ -316,8 +307,6 @@ struct NewMachineTests {
         let ok = m.storage(needed: 3 * gb, free: 50 * gb, savedFile: false)
         check("blocked until a password", m.createBlocker(storage: ok) == "Enter a password.")
         m.password = "secret1"
-        check("blocked until it is confirmed", m.createBlocker(storage: ok) == AdditionsText.passwordMismatch)
-        m.confirm = "secret1"
         check("ready", m.canCreate(storage: ok) && m.createBlocker(storage: ok) == nil)
         m.memoryText = "x"
         check("a bad memory blocks", !m.canCreate(storage: ok))
@@ -338,12 +327,20 @@ struct NewMachineTests {
               && machine.folders?.count == 1 && machine.ramMB == 4096)
         check("record gets the plan", machine.firstStart?.userName == "tux" && machine.firstStart?.hostName == "work" && machine.firstStart?.desktop == FirstStartPlan.Desktop.none)
         var auto = model()
-        auto.password = "abcd"; auto.confirm = "abcd"
+        auto.password = "abcd"
         var plain = VirtualMachine(name: "A", ramMB: 1024, diskBytes: 1 << 30)
         auto.configure(&plain)
         check("screen follows the device: no size saved, no folders", plain.screenWidth == nil && plain.screenHeight == nil && plain.folders == nil)
         let blob = (try? JSONEncoder().encode(machine)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         check("the password is nowhere in the record", !blob.contains("secret1") && !blob.contains("password"))
+        check("no SSH unless allowed", machine.forwards == nil && machine.firstStart?.steps.contains { $0.id == "ssh.configure" } == false)
+        var ssh = model()
+        ssh.allowSSH = true
+        var open = VirtualMachine(name: "S", ramMB: 1024, diskBytes: 1 << 30)
+        ssh.configure(&open)
+        check("Allow SSH: a plan step and one forward", open.firstStart?.steps.map(\.id) == ["user.setup", "hostname.set", "ssh.configure"]
+              && open.forwards?.map { [$0.phonePort, $0.guestPort] } == [[2222, 22]] && open.forwards?.first?.enabled == true && open.forwards?.first?.name == "SSH")
+        check("the Hardware row", model().hardwareSummary == "4 processors, 4 GB")
         var plasma = model()
         plasma.choose(.plasma)
         check("Plasma plan has a desktop step", plasma.plan().steps.map(\.id) == ["user.setup", "hostname.set", "desktop.install"])
@@ -429,7 +426,7 @@ struct NewMachineTests {
         check("another machine that is gone", lines(.waitingOther(id)).reason == "Waiting for “another machine”.")
         check("disk queue", lines(.waitingDisk).reason == "Waiting to prepare the disk.")
         let d = lines(.downloading(percent: 60))
-        check("downloading: bytes, pause", d.stage == "Downloading" && d.detail == "212 of 353 MB" && d.action == .pause && d.fraction == 0.4)
+        check("downloading: bytes, pause", d.stage == "Downloading Debian" && d.detail == "212 of 353 MB" && d.action == .pause && d.fraction == 0.4)
         check("checking the file has no pause", lines(.downloading(percent: 10), checking: true).stage == "Checking the file" && lines(.downloading(percent: 10), phase: .checking).action == .none)
         let h = lines(.onHold(done: 100_000_000, total: 353_000_000))
         check("on hold: resume", h.stage == "On hold" && h.detail == "100 of 353 MB" && h.action == .resume)
@@ -449,7 +446,17 @@ struct NewMachineTests {
         check("low storage names the space", lines(.failed(InstallFailure(.lowStorage, bytes: 1_400_000_000))).failure == "Free 1.4 GB in Settings, General, iPhone Storage, then tap Resume.")
         let newer = lines(.failed(InstallFailure(.needsNewerApp)))
         check("a newer app is needed: no retry", newer.action == .none && newer.failure == "“Work” needs a newer Tuxedo. Update Tuxedo in the App Store.")
-        check("the first start line", InstallingModel.firstStartLine(desktop: true).contains("and the desktop") && !InstallingModel.firstStartLine(desktop: false).contains("desktop"))
+        var rate = TransferRate()
+        rate.add(100_000_000, at: 0)
+        rate.add(104_000_000, at: 2)
+        check("too soon to measure", rate.secondsLeft(total: 200_000_000) == nil)
+        rate.add(108_000_000, at: 4)
+        check("2 MB/s leaves 46 s", rate.secondsLeft(total: 200_000_000) == 46)
+        for t in 5...20 { rate.add(108_000_000, at: Double(t)) }
+        check("a stall gives no figure", rate.secondsLeft(total: 200_000_000) == nil)
+        rate.add(1_000_000, at: 21)
+        check("a restart of the file starts over", rate.secondsLeft(total: 200_000_000) == nil)
+        check("time texts", TransferRate.text(20) == "About 20 s left" && TransferRate.text(61) == "About 2 min left" && TransferRate.text(3700) == "About 1 h 1 min left")
     }
 
     // MARK: Sweep

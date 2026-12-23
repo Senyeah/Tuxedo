@@ -2,7 +2,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Customize: the hardware and the options the person may change (design 3.4). Back keeps the values.
+/// Hardware: the values and the options the person may change (design 3.4). Back keeps the values.
 struct NewMachineCustomizePage: View {
     @ObservedObject var store: NewMachineStore
     @FocusState private var memoryFocus: Bool
@@ -48,7 +48,7 @@ struct NewMachineCustomizePage: View {
 
             Section {
                 NavigationLink(value: NewMachinePage.folders) {
-                    LabeledContent("Shared Folders", value: m.folders.isEmpty ? "None" : "\(m.folders.count)")
+                    LabeledContent("Folders", value: m.folders.isEmpty ? "None" : "\(m.folders.count)")
                 }
                 Picker("Control Linux With", selection: $store.model.touch) {
                     Text("Touch").tag(true)
@@ -65,7 +65,7 @@ struct NewMachineCustomizePage: View {
                 Text("Touch moves the pointer where you tap. Pointer works like a trackpad.")
             }
         }
-        .navigationTitle("Customize")
+        .navigationTitle("Hardware")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { memoryFocus = false } } }
         .onChange(of: m.diskOptions) { _, options in if !options.contains(m.diskGB), let first = options.first(where: { $0 >= m.diskGB }) { store.model.diskGB = first } }
@@ -107,7 +107,7 @@ struct NewMachineFoldersPage: View {
                 }
             }
         }
-        .navigationTitle("Shared Folders")
+        .navigationTitle("Folders")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in add(result) }
     }
