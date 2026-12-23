@@ -94,7 +94,9 @@ and the images are in [tools/linux](../tools/linux/README.md).
 The board leaves out QEMU's `fw_cfg`, the virtio-mmio transports, the ITS and the PMU. Its
 PCI devices are created in a fixed order, so each keeps its slot: bridge 0, disk 1, network
 2, entropy 3, xHCI 4 (a USB keyboard and a Magic Trackpad 2), virtio keyboard 5, virtio
-mouse 6, GPU 7, sound 8. The memory balloon is added only when `HV_BALLOON` is set. Every
+mouse 6, GPU 7, sound 8. The memory balloon is added only when `HV_BALLOON` is set.
+`HV_MEM_REPORT=1`, which the app sets, adds the same device after all the others and leaves it
+empty: its driver says how much memory the guest has free (`tux_vm_guest_memory`). Every
 device uses INTx, because Tuxedo's virtio has no MSI-X. Slot *s* uses line *s* mod 4, as in
 QEMU, so that the device tree's `interrupt-map` is true (`hv_pci_set_intx`).
 

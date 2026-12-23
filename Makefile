@@ -420,6 +420,11 @@ test-linux-balloon: $(B)/tuxvm
 	uv run tools/linux/balloon-check.py $(BALLOON_ARGS)
 .PHONY: test-linux-balloon
 
+# The guest's own memory figures reach the host (HV_MEM_REPORT), and the device that carries them moves no other.
+test-linux-memory: $(B)/tuxvm
+	uv run tools/linux/memory-check.py
+.PHONY: test-linux-memory
+
 # P8: snd_virtio binds, speaker-test and a 60 s file reach the host's audio backend whole and in time. SOUND_ARGS=--pipewire adds pw-play.
 test-linux-sound: $(B)/tuxvm
 	uv run tools/linux/sound-check.py $(SOUND_ARGS)
@@ -735,12 +740,20 @@ test-display-mode-policy: $(B)/test_display_mode_policy
 .PHONY: test-display-mode-policy
 
 # The session's places: picture, pad, bar, rail, zoom and the tab of full screen.
-$(B)/test_session_layout: ios/Tuxedo/DisplayModePolicy.swift ios/Tuxedo/Session/SessionGeometry.swift tests/test_session_layout.swift | $(B)
+$(B)/test_session_layout: ios/Tuxedo/DisplayModePolicy.swift ios/Tuxedo/Session/SessionGeometry.swift ios/Tuxedo/Session/DrawerMotion.swift tests/test_session_layout.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-session-layout: $(B)/test_session_layout
 	$<
 .PHONY: test-session-layout
+
+# The indicators beside the camera (history, steps, places) and the control row's drawer.
+$(B)/test_session_indicators: ios/Tuxedo/DisplayModePolicy.swift ios/Tuxedo/Session/SessionGeometry.swift ios/Tuxedo/Session/LoadHistory.swift ios/Tuxedo/Session/IndicatorLayout.swift ios/Tuxedo/Session/DrawerMotion.swift tests/test_session_indicators.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-session-indicators: $(B)/test_session_indicators
+	$<
+.PHONY: test-session-indicators
 
 $(B)/test_key_model: ios/Tuxedo/Session/KeyModel.swift tests/test_key_model.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@

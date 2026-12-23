@@ -17,17 +17,10 @@ struct SessionControl: Identifiable {
 struct SessionControls: View {
     var controls: [SessionControl]
     var frames: [CGRect]
-    var bar: CGRect
     var named: Bool
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if bar != .zero {
-                Color.black.contentShape(Rectangle()) // a touch between two controls is not the trackpad's
-                    .frame(width: bar.width, height: bar.height)
-                    .position(x: bar.midX, y: bar.midY)
-                    .accessibilityHidden(true)
-            }
             ForEach(Array(zip(controls, frames)), id: \.0.id) { control, frame in
                 button(control)
                     .frame(width: frame.width, height: frame.height)
@@ -54,40 +47,6 @@ struct SessionControls: View {
         .accessibilityHint(c.hint ?? "")
         .accessibilityAddTraits(c.open ? .isSelected : [])
         .accessibilityShowsLargeContentViewer { Label(c.title, systemImage: c.symbol) }
-    }
-}
-
-/// Processor load and memory beside the camera.
-struct CameraFigures: View {
-    var vitals: Vitals?
-    /// The size of the screen Linux is on, when that is not the phone's.
-    var screenSize: String?
-    var left: CGPoint
-    var right: CGPoint
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            if let vitals {
-                figure("CPU \(vitals.cpuPercent)%", spoken: "Processor load \(vitals.cpuPercent) percent").position(left)
-            }
-            if (vitals?.heat ?? 0) >= 2 {
-                figure("Hot", spoken: "The phone is hot").position(right)
-            } else if let screenSize {
-                figure(screenSize, spoken: "External display \(screenSize)").position(right)
-            } else if let vitals {
-                let memory = String(format: "%.1f GB", Double(vitals.usedMB) / 1024)
-                figure(memory, spoken: "Memory \(memory)").position(right)
-            }
-        }
-        .dynamicTypeSize(...DynamicTypeSize.large) // the space beside the camera is small
-        .allowsHitTesting(false)
-    }
-
-    private func figure(_ text: String, spoken: String) -> some View {
-        Text(text).font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-            .foregroundStyle(Color(white: 0.85))
-            .frame(maxWidth: 110)
-            .accessibilityLabel(spoken)
     }
 }
 

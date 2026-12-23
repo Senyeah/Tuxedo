@@ -720,6 +720,11 @@ static void *input_thread(void *unused) {
         else if (sscanf(line, "wait %d", &x) == 1) sleep((unsigned)x);
         else if (!strncmp(line, "type ", 5)) type_text(line + 5);
         else if (!strncmp(line, "prof ", 5)) prof_dump(line + 5);
+        else if (!strncmp(line, "memory", 6)) { /* the guest's own report (HV_MEM_REPORT=1 at boot); each ask starts the next one */
+            uint64_t total = 0, available = 0;
+            int said = hv_virtio_balloon_memory(hv_vm_devs()->balloon, &total, &available);
+            fprintf(stderr, "tuxvm: guest memory: said %d, total %llu MB, available %llu MB\n", said, (unsigned long long)(total >> 20), (unsigned long long)(available >> 20));
+        }
         else if (!strncmp(line, "balloon ", 8) || !strncmp(line, "balloonstat", 11)) { /* "balloon MB": target (HV_BALLOON set at boot); both print the counters */
             HvVirtioBalloon *bl = hv_vm_devs()->balloon;
             if (!bl) fprintf(stderr, "tuxvm: no balloon (set HV_BALLOON)\n");

@@ -49,6 +49,9 @@ int tux_vm_knob(const char *name, int value);
 /* The memory balloon (only with HV_BALLOON set before boot): asks the guest to hand over target_mb (when >= 0)
    and returns how many MB it has handed over, or -1 without a balloon. */
 long tux_vm_balloon(long target_mb);
+/* The guest kernel's own figures in MB (HV_MEM_REPORT=1 before boot): 1, or 0 until it has said. Each call asks for
+   the next report. */
+int tux_vm_guest_memory(uint64_t *total_mb, uint64_t *available_mb);
 
 /* Progress, for the session screen. */
 uint64_t tux_vm_blocks(void);            /* blocks the CPUs entered */

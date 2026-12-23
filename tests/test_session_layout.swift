@@ -30,11 +30,11 @@ let phones = [island, islandSide, notch, notchSide, plain, plainSide, pad, padSi
 enum Kind: String, CaseIterable { case phoneLinux, fixed, external, console }
 
 /// The input SessionView makes for a machine of `kind` on `p`.
-func input(_ p: Phone, _ kind: Kind, full: Bool = false, whole: Bool = false, typing: Bool = false, cameraLeft: Bool = true) -> SessionGeometry.Input {
+func input(_ p: Phone, _ kind: Kind, full: Bool = false, whole: Bool = false, typing: Bool = false, cameraLeft: Bool = true, barHidden: Bool = false) -> SessionGeometry.Input {
     var safe = p.safe
     if typing { safe.bottom = 390 }
     let isPad = p.name.hasPrefix("iPad")
-    var i = SessionGeometry.Input(full: p.size, safe: safe, windowBottom: p.safe.bottom, typing: typing, fullScreen: full,
+    var i = SessionGeometry.Input(full: p.size, safe: safe, windowBottom: p.safe.bottom, typing: typing, fullScreen: full, barHidden: barHidden,
                                   console: kind == .console, external: kind == .external, whole: whole, isPad: isPad,
                                   aspect: 16.0 / 9, scale: isPad ? 2 : 3, cameraLeft: cameraLeft)
     if kind == .phoneLinux {
@@ -86,7 +86,7 @@ struct SessionLayoutTests {
                         check(!overlaps(area, g.screen) || kind == .external, "\(n): the pad covers the picture")
                         check(area.height >= 60, "\(n): the pad is \(area.height) high")
                     }
-                    if g.place == .bar { check(g.bar.maxY == p.size.height && g.bar.height >= p.safe.bottom + 52, "\(n): the bar is \(g.bar)") }
+                    if g.place == .bar { check(g.bar.maxY == p.size.height && g.bar.height >= p.safe.bottom + 52 && g.controls.allSatisfy { g.bar.contains($0) && $0.minY == g.bar.minY + 14 }, "\(n): the bar is \(g.bar)") }
                 }
             }
             // The keyboard does not move the phone's picture or the bar's room.
@@ -99,7 +99,7 @@ struct SessionLayoutTests {
 
         // The drawn numbers, on the island phone.
         let up = SessionGeometry.make(input(island, .phoneLinux))
-        check(up.screen.minY >= 42 && up.screen.minY < 44 && up.screen.maxY <= 874 - 34 - 52 && up.bar.minY == 788, "upright: \(up.screen), bar \(up.bar)")
+        check(up.screen.minY >= 51 && up.screen.minY < 53 && up.screen.maxY <= 874 - 34 - 52 && up.bar.minY == 788, "upright: \(up.screen), bar \(up.bar)")
         for cameraLeft in [true, false] {
             let side = SessionGeometry.make(input(islandSide, .phoneLinux, cameraLeft: cameraLeft))
             check(side.screen.minX >= 62 && side.screen.maxX <= 812 && side.screen.height > 399, "on its side: \(side.screen)")
@@ -141,13 +141,28 @@ struct SessionLayoutTests {
         let far = SessionGeometry.panned(moved, by: CGSize(width: 9999, height: 9999), screen: z.screen, visible: z.visible)
         check(far == CGPoint(x: z.visible.width / z.screen.width / 2, y: z.visible.height / z.screen.height / 2), "a pan stops at the picture's corner: \(far)")
 
-        // The figures: upright under an island only, and clear of the picture.
-        let figures = SessionGeometry.figures(full: island.size, safe: island.safe, whole: false)
-        check(figures.map { $0.left.y + 11 <= up.screen.minY && $0.left.x < 130 && $0.right.x > 272 } == true, "figures: \(String(describing: figures))")
-        for p in [islandSide, notch, plain, pad] {
-            check(SessionGeometry.figures(full: p.size, safe: p.safe, whole: false) == nil, "\(p.name): no figures")
+        // The row swiped away: the pad and the console end at the grabber's strip, phone Linux keeps its size, and the bar has not moved.
+        for p in phones {
+            for kind in Kind.allCases {
+                let shown = SessionGeometry.make(input(p, kind)), hidden = SessionGeometry.make(input(p, kind, barHidden: true))
+                let n = "\(p.name), \(kind), the row away"
+                guard shown.place == .bar else {
+                    check(hidden == shown, "\(n): a rail does not hide")
+                    continue
+                }
+                check(hidden.bar == shown.bar && hidden.controls == shown.controls, "\(n): the bar moved to \(hidden.bar)")
+                let strip = CGRect(x: 0, y: hidden.bar.minY + DrawerMotion.travel, width: p.size.width, height: p.size.height)
+                check(strip.minY <= p.size.height - 14, "\(n): the grabber is at \(strip.minY)")
+                check(!overlaps(hidden.screen, strip), "\(n): the grabber covers the picture \(hidden.screen)")
+                if let area = hidden.pad { check(!overlaps(area, strip) && area.maxY == strip.minY, "\(n): the pad \(area)") }
+                if kind == .phoneLinux {
+                    check(hidden.screen == shown.screen, "\(n): Linux's size changed")
+                    continue
+                }
+                let gained = max(hidden.screen.height - shown.screen.height, (hidden.pad?.height ?? 0) - (shown.pad?.height ?? 0))
+                check(gained > 48 || p.name.hasPrefix("iPad"), "\(n): \(gained) points gained")
+            }
         }
-        check(SessionGeometry.figures(full: island.size, safe: island.safe, whole: true) == nil, "no figures over the whole screen")
 
         // The tab of full screen: on an edge, on the screen, clear of the camera, and saved.
         for p in phones {

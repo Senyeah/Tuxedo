@@ -43,12 +43,17 @@ enum DisplayModePolicy {
     }
 
     /// Upright under a Dynamic Island the picture starts at the island's bottom, this far above the safe area.
-    static let islandTrim: CGFloat = 20
+    static let islandTrim: CGFloat = 11
     /// On its side, between the safe area and the whole screen: the island and the corners take a little of the picture.
     static let sideTrim: CGFloat = 24
 
     /// The control bar's height, above the home bar. The room and the views must agree on it.
     static let barHeight: CGFloat = 52
+    /// The strip above the controls with the grabber. It takes its room from the home bar's, so the picture loses none.
+    static let grabberHeight: CGFloat = 14
+
+    /// What the bar takes from the window's bottom. Hidden, the grabber's strip stays.
+    static func barRoom(windowBottom: CGFloat, hidden: Bool) -> CGFloat { max(windowBottom, grabberHeight) + (hidden ? 0 : barHeight) }
     /// The room the rail takes on a phone with no side inset to stand in.
     static let railWidth: CGFloat = 52
 
@@ -64,9 +69,10 @@ enum DisplayModePolicy {
 
     /// The room the phone's own mode leaves around the picture. The bottom is the window's own inset (the home bar):
     /// SwiftUI's also holds the keyboard and changes while it moves, which changed the guest's size at each show and hide.
+    /// The control row swiped away gives no room either: a new size at each swipe makes Linux move its windows. Full screen does.
     static func phoneRoom(window: CGSize, safe: DisplayInsets, windowBottom: CGFloat, whole: Bool, controls: Bool) -> DisplayInsets {
         let landscape = window.width > window.height
-        if whole && !landscape { return DisplayInsets(bottom: controls ? windowBottom + barHeight : 0) }
+        if whole && !landscape { return DisplayInsets(bottom: controls ? barRoom(windowBottom: windowBottom, hidden: false) : 0) }
         var room = safe
         room.bottom = windowBottom
         if !landscape && safe.top >= 54 { room.top = safe.top - islandTrim } // an island: 59 pt or more; a notch: 44-50
@@ -80,7 +86,7 @@ enum DisplayModePolicy {
                 room.right = max(safe.right - sideTrim, 0)
                 room.bottom = 0 // the home bar goes over the picture
             }
-            if controls { room.bottom += barHeight }
+            if controls { room.bottom = barRoom(windowBottom: windowBottom, hidden: false) }
         }
         return room
     }

@@ -12,6 +12,7 @@
    footprint, so this is the one way to get it back from a running guest when iOS runs short.
    Pages are 4 KB in the protocol (num_pages, actual and the page numbers), 16 KB on the host: a host page is
    given back once all four of its quarters are in the balloon. */
+#define HV_VIRTIO_BALLOON_F_STATS_VQ (1ull << 1)       /* the guest's kernel says how much memory it has free */
 #define HV_VIRTIO_BALLOON_F_DEFLATE_ON_OOM (1ull << 2) /* the guest deflates before its kernel kills a process */
 
 typedef struct HvVirtioBalloon {
@@ -24,6 +25,11 @@ typedef struct HvVirtioBalloon {
     /* Counters (16 KB host pages unless said otherwise) */
     uint64_t inflated_pfns, deflated_pfns, given_back, taken_back, partial, out_of_ram, failed;
     int told_pattern;
+    /* The guest's memory report. The driver leaves one buffer with the device; giving it back asks for a new report. */
+    int stats_held;
+    uint16_t stats_head;
+    int stats_wanted;                /* set from any thread */
+    uint64_t mem_total, mem_available; /* bytes; 0: not said yet */
 } HvVirtioBalloon;
 
 /* ram_fd: the guest RAM's file, or -1 for anonymous memory. */
@@ -32,7 +38,10 @@ HvVirtioBalloon *hv_virtio_balloon_create(HvMachine *m, HvPcie *bus, uint8_t *ra
 void hv_virtio_balloon_set_target(HvVirtioBalloon *b, uint64_t bytes);
 /* Bytes the guest says it has handed over (its "actual"). */
 uint64_t hv_virtio_balloon_actual(const HvVirtioBalloon *b);
-/* Device lock held (the machine tick): tells the guest about a new target. */
+/* Any thread: the guest's last report in bytes, and asks for a new one (it comes with the machine's next ticks, and
+   wakes no idle CPU). Returns 0 when the guest has not said yet. */
+int hv_virtio_balloon_memory(HvVirtioBalloon *b, uint64_t *total, uint64_t *available);
+/* Device lock held (the machine tick): tells the guest about a new target, and passes on the wish for a report. */
 void hv_virtio_balloon_poll(HvVirtioBalloon *b);
 
 #endif

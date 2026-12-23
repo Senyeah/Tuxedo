@@ -378,6 +378,35 @@ static void test_virtio_balloon(void) {
     check("deflate element used", used_idx(deq), 1);
     check("deflated page taken back", b->taken_back, 1);
     check("page numbers outside RAM ignored", b->out_of_ram, 0);
+    /* the memory report: the driver's buffer stays with the device until someone asks */
+    check("memory report offered", b->vio.features & HV_VIRTIO_BALLOON_F_STATS_VQ, HV_VIRTIO_BALLOON_F_STATS_VQ);
+    uint64_t stq = ring + 0x8000, stats = VIRT_MEM + 0x1900000, total = 0, available = 0;
+    memset(ram(stq), 0, 0x4000);
+    wr16(bar + 0x16, 2);
+    wr16(bar + 0x18, 16);
+    wr64(bar + 0x20, stq);
+    wr64(bar + 0x28, stq + 0x1000);
+    wr64(bar + 0x30, stq + 0x2000);
+    wr16(bar + 0x1c, 1);
+    check("no report before the driver's first", hv_virtio_balloon_memory(b, &total, &available), 0);
+    static const struct { uint16_t tag; uint64_t val; } said[3] = {{4, 100 << 20}, {5, 2048ull << 20}, {6, 1500ull << 20}};
+    for (int i = 0; i < 3; i++) memcpy(ram(stats + 10u * i), &said[i].tag, 2), memcpy(ram(stats + 10u * i + 2), &said[i].val, 8);
+    b->stats_wanted = 0;
+    put_desc(stq, 0, stats, 30, 0, 0);
+    offer(stq, 0);
+    wr16(bar + 0x3000 + 8, 2);
+    check("the buffer is kept", used_idx(stq), 0);
+    hv_virtio_balloon_poll(b);
+    check("...with nobody asking", used_idx(stq), 0);
+    check("the guest's figures are read", hv_virtio_balloon_memory(b, &total, &available), 1);
+    check("total", total, 2048ull << 20);
+    check("available", available, 1500ull << 20);
+    rd8(bar + 0x1000);
+    hv_virtio_balloon_poll(b);
+    check("an ask gives the buffer back", used_idx(stq), 1);
+    check("...with an interrupt", rd8(bar + 0x1000) & 1, 1);
+    hv_virtio_balloon_poll(b);
+    check("...once", used_idx(stq), 1);
     /* anonymous RAM (the phone's): pages are marked reusable */
     HvVirtioBalloon *a = hv_virtio_balloon_create(&m, board.pcie, board.mem.host, VIRT_MEM, RAM_SIZE, -1);
     int aslot = (int)find_slot(0x1af4, 0x1045, 1);
@@ -482,6 +511,8 @@ static void test_reset_balloon(void) {
     uint64_t bar = VIRT_PCIE_MMIO + 0x300000, ring = VIRT_MEM + 0x1000000;
     check("reset: the old actual is set", hv_virtio_balloon_actual(b), 1 << 20);
     reprobe(slot, bar, ring);
+    uint64_t total, available;
+    check("reset: no memory report", hv_virtio_balloon_memory(b, &total, &available), 0);
     check("reset: actual starts at 0", hv_virtio_balloon_actual(b), 0);
     check("reset: num_pages starts at 0", rd32(bar + 0x2000), 0);
     check("reset: nothing counted as held", b->given_back, b->taken_back);

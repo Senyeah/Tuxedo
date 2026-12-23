@@ -12,6 +12,7 @@ enum EngineTuning {
     static let defaults: [String: String] = [
         "HV_WFI_SPIN": "0",    // microseconds an idle CPU watches for work before sleeping
         "HV_FLUSH": "2",       // disk flush: F_BARRIERFSYNC, ordered but without a full fsync
+        "HV_MEM_REPORT": "1",  // the guest says how much memory it has free, for the figure beside the camera
         "HV_STATS": "10",      // seconds between engine stats lines in the log; 0 = off
     ]
 
