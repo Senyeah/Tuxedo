@@ -93,7 +93,7 @@ enum SetUpLinuxDebug {
         switch name {
         case "fresh": m = machine(facts(paired: false, vpnInstalled: false, vpnConnected: false))
         case "pairing": m = machine(facts(paired: false), [.startPairing])
-        case "pairing-code": m = machine(facts(paired: false), [.startPairing]); pairing.code = "482196"
+        case "pairing-code": m = machine(facts(paired: false), [.startPairing]); pairing.code = "482196"; pairing.notifies = true
         case "pairing-limited": m = machine(facts(paired: false), [.startPairing]); pairing.backgroundLimited = true
         case "pairing-fail-network": m = failedPairing(.localNetworkRefused)
         case "pairing-fail-announce": m = failedPairing(.cannotAnnounce)
@@ -132,7 +132,8 @@ enum SetUpLinuxDebug {
         case "ns-nohelper": m = machine(facts(paired: false)); env.helper = .missing
         default: return nil
         }
-        return SetUpLinuxSnapshot(machine: m, env: env, pairing: pairing)
+        // The fixtures allow notifications, as the engine asks for them at Start Pairing.
+        return SetUpLinuxSnapshot(machine: m, env: env, pairing: pairing, deadline: name.hasPrefix("pairing") ? Date().addingTimeInterval(252) : nil)
     }
 }
 #endif

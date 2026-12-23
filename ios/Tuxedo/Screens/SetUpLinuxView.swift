@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
+import UserNotifications
 
 /// Set Up Linux (design 1-new-machine.v2 3.1): gives Tuxedo permission to run Linux, once. Presented by `WalkthroughSheet`
 /// while `JITCoordinator.showSetup` is true. The model decides what shows (`SetUpLinuxModel`); this draws it and runs the
@@ -16,6 +17,9 @@ struct SetUpLinuxView: View {
     @State private var path: [Route] = SetUpLinuxView.firstRoute
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var notifies = false
 
     private static var firstRoute: [Route] {
         #if DEBUG
@@ -26,20 +30,26 @@ struct SetUpLinuxView: View {
     }
 
     private var snapshot: SetUpLinuxSnapshot {
+        var s: SetUpLinuxSnapshot
         #if DEBUG
-        if let fixture = SetUpLinuxDebug.fixture { return fixture }
+        s = SetUpLinuxDebug.fixture ?? .live(readiness: readiness, pairing: pairing)
+        #else
+        s = .live(readiness: readiness, pairing: pairing)
         #endif
-        return SetUpLinuxSnapshot.live(readiness: readiness, pairing: pairing)
+        s.pairing.notifies = s.pairing.notifies || notifies
+        return s
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             let page = SetUpLinuxModel.page(machine: snapshot.machine, env: snapshot.env, pairing: snapshot.pairing)
             content(page)
-                .navigationTitle("Set Up Linux")
+                .navigationTitle("Allow Linux")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button(inAssistant ? "Cancel" : "Not Now") { close() } }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { close() } label: { Label(inAssistant ? "Cancel" : "Not Now", systemImage: "chevron.backward") }
+                    }
                 }
                 .navigationDestination(for: Route.self) { route in destination(route) }
         }
@@ -48,6 +58,11 @@ struct SetUpLinuxView: View {
             pairing.reset()
             readiness.setupOpened()
             TuxLog.log("ui", "Set Up Linux opened")
+        }
+        // Asked again when pairing moves or the person returns from Settings.
+        .task(id: "\(pairing.phase) \(scenePhase)") {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            notifies = settings.authorizationStatus == .authorized
         }
         // A sheet swiped away, or one shown from the assistant, must not leave a request to show it again.
         .onDisappear {
@@ -70,30 +85,103 @@ struct SetUpLinuxView: View {
 
     private func steps(_ page: SetUpLinuxPage) -> some View {
         ScrollViewReader { proxy in
-        List {
-            Section {
-                ForEach(page.intro, id: \.self) { Text($0).foregroundStyle(.secondary) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if let row = page.rows.first(where: \.isCurrent) { current(row, page) }
+                    let others = page.rows.filter { !$0.isCurrent }
+                    VStack(alignment: .leading, spacing: 16) {
+                        ForEach(others, id: \.step) { other($0, page) }
+                    }
+                    .padding(.horizontal, 4)
+                    if let secondary = page.secondary { link(secondary.title) { perform(secondary.action, current: page.current) } }
+                    // Large text: the buttons scroll with the page, so they never cover a line.
+                    if type.isAccessibilitySize { bottom(page) }
+                }
+                .padding(16)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
+                .id("top")
             }
-            .listRowBackground(Color.clear)
-            Section {
-                ForEach(page.rows, id: \.step) { row in
-                    SetUpLinuxRowView(row: row, index: row.step.rawValue + 1) { perform($0, current: page.current) }
-                        .id(row.step)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .onChange(of: page.current) { _, _ in withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo("top", anchor: .top) } }
+        }
+    }
+
+    /// The step to do now: its name, the code if there is one, what to do.
+    private func current(_ row: SetUpLinuxRow, _ page: SetUpLinuxPage) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(spacing: 4) {
+                Text(page.stepLine ?? row.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                if let code = row.code { codeText(code) }
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let left = row.state == .working && row.step == .allowPairing
+                        ? snapshot.deadline.map { Int($0.timeIntervalSince(context.date).rounded()) } : nil
+                    if let note = SetUpLinuxModel.codeNote(secondsLeft: left, hasCode: row.code != nil, notifies: notifies) {
+                        Text(note).font(.subheadline).monospacedDigit().foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                }
+                if row.state == .working, row.code == nil {
+                    if reduceMotion { Image(systemName: "ellipsis").foregroundStyle(.secondary).accessibilityLabel("Working") } else { ProgressView().padding(.top, 4) }
                 }
             }
-            // Large text: the buttons scroll with the page, so they never cover a line.
-            if type.isAccessibilitySize { Section { bottom(page) }.listRowBackground(Color.clear) }
+            .frame(maxWidth: .infinity)
+            if !row.detail.isEmpty || row.note != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(row.detail.enumerated()), id: \.offset) { _, line in Text(line) }
+                    if let note = row.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+            }
+            if !page.path.isEmpty { settingsPath(page.path) }
+            ForEach(Array(row.buttons.enumerated()), id: \.offset) { _, button in link(button.title) { perform(button.action, current: page.current) } }
         }
-        .readableWidth()
-        .listSectionSpacing(.compact)
-        .contentMargins(.top, 0, for: .scrollContent)
-        // Large text pushes the current step off the screen: bring it back when the step changes.
-        .task(id: page.current) {
-            guard type.isAccessibilitySize, let current = page.current else { return }
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            withAnimation { proxy.scrollTo(current, anchor: .top) }
+    }
+
+    private func codeText(_ code: String) -> some View {
+        let half = code.count / 2
+        return Text(code.count == 6 ? "\(code.prefix(half)) \(code.suffix(half))" : code)
+            .font(.largeTitle.weight(.bold)).monospacedDigit()
+            .dynamicTypeSize(.accessibility2...)
+            .lineLimit(1).minimumScaleFactor(0.4)
+            .textSelection(.enabled)
+            .accessibilityLabel("Pairing code, \(code.map(String.init).joined(separator: ", "))")
+    }
+
+    private func settingsPath(_ path: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Enter the code here").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 16)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(path.enumerated()), id: \.offset) { i, place in
+                    HStack(spacing: 10) {
+                        Text("\(i + 1)").font(.subheadline.weight(.bold)).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 16)
+                        Text(place).fontWeight(i == path.count - 1 ? .semibold : .regular).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .accessibilityElement(children: .combine)
+                    if i < path.count - 1 { Divider().padding(.leading, 16) }
+                }
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
+    }
+
+    private func other(_ row: SetUpLinuxRow, _ page: SetUpLinuxPage) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            StageRow(title: row.title, state: row.state == .done ? .done : .waiting, note: row.hint)
+                .accessibilityValue(row.stateWord)
+            ForEach(Array(row.buttons.enumerated()), id: \.offset) { _, button in
+                Button(button.title) { perform(button.action, current: page.current) }
+                    .frame(minHeight: 44).padding(.leading, 36)
+            }
         }
+    }
+
+    private func link(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(title).fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44) }
     }
 
     private func headline(_ page: SetUpLinuxPage) -> some View {
@@ -119,16 +207,16 @@ struct SetUpLinuxView: View {
     }
 
     private func bottom(_ page: SetUpLinuxPage) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             if let primary = page.primary {
-                Button { perform(primary.action, current: page.current) } label: {
-                    Text(title(primary)).frame(maxWidth: .infinity, minHeight: 28)
-                }
-                .tuxProminent().controlSize(.large)
+                WideButton(title(primary)) { perform(primary.action, current: page.current) }
             }
-            if let secondary = page.secondary, secondary != page.primary {
+            if page.mode != .steps, let secondary = page.secondary, secondary != page.primary {
                 Button(secondary.title) { perform(secondary.action, current: page.current) }
                     .frame(minHeight: 44)
+            }
+            if let footnote = page.footnote {
+                Text(footnote).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 20).padding(.vertical, 8)
@@ -188,12 +276,15 @@ struct SetUpLinuxSnapshot {
     var machine: ReadinessMachine
     var env: SetUpLinuxEnvironment
     var pairing: SetUpLinuxPairingView
+    /// When a pairing in progress times out.
+    var deadline: Date?
 
     @MainActor static func live(readiness: Readiness, pairing: OnDevicePairing) -> SetUpLinuxSnapshot {
         var code: String?
         if case .pin(let pin) = pairing.phase { code = pin }
         return SetUpLinuxSnapshot(machine: readiness.machine, env: .current,
-                                  pairing: SetUpLinuxPairingView(code: code, backgroundLimited: pairing.backgroundLimited))
+                                  pairing: SetUpLinuxPairingView(code: code, backgroundLimited: pairing.backgroundLimited),
+                                  deadline: pairing.deadlineAt)
     }
 }
 
@@ -216,94 +307,6 @@ extension SetUpLinuxEnvironment {
         if getenv("LC_HOME_PATH") != nil { return .liveContainer }
         return TuxBuiltInJIT.helperIdentifier == nil ? .missing : .available
         #endif
-    }
-}
-
-// MARK: Row
-
-/// One step: symbol and state, then its detail while it is the current step.
-struct SetUpLinuxRowView: View {
-    let row: SetUpLinuxRow
-    let index: Int
-    let act: (SetUpLinuxAction) -> Void
-    @Environment(\.dynamicTypeSize) private var type
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Step \(index), \(row.title), \(row.stateWord)")
-            if row.isCurrent { detail }
-            if !row.buttons.isEmpty && !row.isCurrent { buttons }
-        }
-        .padding(.vertical, 4)
-    }
-
-    @ViewBuilder private var header: some View {
-        if type.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) { symbol; Text(row.title).font(.headline).fixedSize(horizontal: false, vertical: true) }
-                Text(row.stateWord).font(.subheadline).foregroundStyle(.secondary)
-            }
-        } else {
-            HStack(spacing: 10) {
-                symbol
-                Text(row.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Text(row.stateWord).font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder private var symbol: some View {
-        Group {
-            switch row.state {
-            case .waiting: Image(systemName: "clock").foregroundStyle(.secondary)
-            case .working:
-                if reduceMotion { Image(systemName: "ellipsis").foregroundStyle(.secondary) } else { ProgressView() }
-            case .done: Image(systemName: "checkmark").foregroundStyle(.green)
-            case .needsAttention: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
-        }
-        .font(.body)
-        .frame(width: 28, height: 28)
-        .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private var detail: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(row.detail.enumerated()), id: \.offset) { _, line in
-                Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-            if let code = row.code { codeBlock(code) }
-            if let note = row.note {
-                Text(note).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        if !row.buttons.isEmpty { buttons }
-    }
-
-    private func codeBlock(_ code: String) -> some View {
-        Text(code)
-            .font(.system(.largeTitle, design: .monospaced).weight(.bold))
-            .kerning(type.isAccessibilitySize ? 0 : 6)
-            .minimumScaleFactor(0.5)
-            .lineLimit(1)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .accessibilityLabel("Pairing code, \(code.map(String.init).joined(separator: ", "))")
-    }
-
-    private var buttons: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(row.buttons.enumerated()), id: \.offset) { _, button in
-                Button(button.title) { act(button.action) }
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: 44, alignment: .leading)
-            }
-        }
     }
 }
 

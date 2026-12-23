@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Launch arguments that put the settings screens in a known state for screenshots. Everything real is DEBUG only;
 /// a Release build gets the no-op forms below.
+///   TUX_UI_FIRST=new|allowed    the first page of a new install, over the app
 ///   --tux-open settings|storage|advanced|licences|source|ipad-screens   open Settings there, as a sheet
 ///   --tux-layout split          an iPad: Settings as the detail column of a split view
 ///   --tux-state a,b             free-up, free-up-selected, free-up-skipped, reset-settings, reset-warnings
@@ -44,14 +45,18 @@ enum ScreensDebug {
     /// Seeds files, then opens the screen. Called from `TuxApp.init`, before `collectImports` adopts the seeded machine.
     static func start() {
         SetUpLinuxDebug.start()
+        if let state = ProcessInfo.processInfo.environment["TUX_UI_FIRST"] { present(FirstRunPage(forced: state == "allowed")) }
         if let seed = value("--tux-seed") { Seed.write(seed) }
         if let drive = value("--tux-drive") { Task { @MainActor in await Drive.run(drive) } }
-        guard value("--tux-open") != nil else { return }
+        if value("--tux-open") != nil { present(Presenter(split: value("--tux-layout") == "split")) }
+    }
+
+    private static func present<V: View>(_ view: V) {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
                   let root = window.rootViewController else { return }
-            let host = UIHostingController(rootView: Presenter(split: value("--tux-layout") == "split"))
+            let host = UIHostingController(rootView: view)
             host.view.backgroundColor = .clear
             host.modalPresentationStyle = .overFullScreen
             var top = root
