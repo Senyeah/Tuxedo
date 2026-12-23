@@ -282,7 +282,9 @@ static int tlbi_may_hit(HvCpu *cpu, uint32_t insn, uint64_t pc) {
     if (op1 != 0) return 1;
     if ((crm == 1 || crm == 3 || crm == 7) && (op2 & 1)) { /* one page */
         uint64_t va = (uint64_t)((int64_t)((xt & 0xfffffffffffull) << 20) >> 8);
-        return (va & 0x00ffffffffffc000ull) == page;
+        uint64_t start = va & ~((1ull << HV_TLB_PAGE_BITS) - 1), len = 1ull << HV_TLB_PAGE_BITS;
+        hv_blk_widen(cpu, &start, &len, op2 == 3 || op2 == 7 ? -1 : (int)(xt >> 48)); /* a block's entry: all of it went */
+        return page - (start & 0x00ffffffffffffffull) < len;
     }
     if ((crm == 2 || crm == 5 || crm == 6) && (op2 & 1)) { /* a range */
         uint32_t tg = (xt >> 46) & 3;

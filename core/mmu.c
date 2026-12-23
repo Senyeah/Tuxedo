@@ -151,6 +151,34 @@ static void spwin_clear(HvCpu *cpu, HvSpWin *w) { /* other CPUs do it too */
     __atomic_store_n(&cpu->spwin_credit, 1, __ATOMIC_RELAXED); /* filled again at the next access but one */
 }
 
+/* ---- block mappings (HvPerCpu.blk) ---- */
+
+static uint32_t blk_hash(uint64_t va, int log2, int asid) { /* a kernel block is every address space's */
+    uint64_t k = ((va & VA56) >> log2) ^ (uint64_t)log2 << 50;
+    if (!((va >> 55) & 1)) k ^= (uint64_t)(uint16_t)asid << 32;
+    return (uint32_t)(k * 0x9e3779b97f4a7c15ull >> 52);
+}
+
+static int blk_has(HvPerCpu *p, uint64_t va, int log2, int asid) {
+    if (asid < 0 && !((va >> 55) & 1)) return 1; /* some address space's, perhaps */
+    uint32_t h = blk_hash(va, log2, asid);
+    return __atomic_load_n(&p->blk[h >> 6], __ATOMIC_RELAXED) >> (h & 63) & 1;
+}
+
+int hv_blk_widen(HvCpu *cpu, uint64_t *va, uint64_t *len, int asid) {
+    HvPerCpu *p = cpu->pc_state;
+    int any = 0;
+    if (!p) return 0;
+    for (uint64_t left = __atomic_load_n(&p->blk_sizes, __ATOMIC_RELAXED); left; left &= left - 1) { /* the small ones first */
+        int log2 = __builtin_ctzll(left);
+        uint64_t size = 1ull << log2, last = *va + *len - 1, lo = *va, hi = last;
+        if (blk_has(p, lo, log2, asid)) lo &= ~(size - 1);
+        if (blk_has(p, last, log2, asid)) hi |= size - 1;
+        if (lo != *va || hi != last) *va = lo, *len = hi - lo + 1, any = 1;
+    }
+    return any;
+}
+
 /* The page a window maps: 0 if none. */
 static int spwin_page(const HvSpWin *w, uint64_t *va) {
     uint64_t r = __atomic_load_n(&w->read_tag, __ATOMIC_RELAXED), t = r != HV_TLB_INVALID ? r : __atomic_load_n(&w->write_tag, __ATOMIC_RELAXED);
@@ -181,6 +209,7 @@ void hv_tlb_flush(HvCpu *cpu) {
     HV_COUNT(cpu, tlb_flushes);
     if (cpu->m) cpu->m->stats.reset_why[0]++;
     spwin_drop_all(cpu);
+    if (cpu->pc_state) memset(cpu->pc_state->blk, 0, sizeof cpu->pc_state->blk), cpu->pc_state->blk_sizes = 0;
     if (cpu->pc_state) memset(cpu->pc_state->pic_age, 0, sizeof cpu->pc_state->pic_age); /* Linux gives out its ASIDs again after this */
     hv_ijc_reset(cpu, 0); /* mappings changed: branch targets cached by VA are no longer trusted */
     hv_ijc_reset(cpu, 1);
@@ -638,6 +667,17 @@ static void write_guard(HvCpu *cpu, HvRam *ram, uint64_t pg, uint32_t code, HvTl
     if (__atomic_load_n(&ram->code_pages[pg], __ATOMIC_RELAXED)) e->write_tag = HV_TLB_INVALID;
 }
 
+/* Before an entry from a block goes into the TLB. 1 if the block was not noted yet. */
+static int blk_note(HvCpu *cpu, uint64_t va, int log2) {
+    HvPerCpu *p = cpu->pc_state;
+    uint32_t h = blk_hash(va, log2, current_asid(cpu));
+    if (p->blk[h >> 6] >> (h & 63) & 1 && p->blk_sizes >> log2 & 1) return 0; /* only this CPU writes them */
+    __atomic_store_n(&p->blk[h >> 6], p->blk[h >> 6] | 1ull << (h & 63), __ATOMIC_RELAXED);
+    __atomic_store_n(&p->blk_sizes, p->blk_sizes | 1ull << log2, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return 1;
+}
+
 static void tlb_fill(HvCpu *cpu, uint64_t va, int el, const HvWalk *w) {
     if (w->block_size < (1ull << HV_TLB_PAGE_BITS)) return; /* smaller guest pages: slow path only */
     HvRam *ram = ram_of(cpu->m, w->pa);
@@ -646,6 +686,12 @@ static void tlb_fill(HvCpu *cpu, uint64_t va, int el, const HvWalk *w) {
     if (page_pa < ram->pa || page_pa + PAGE_MASK + 1 - ram->pa > ram->size) return;
     uint64_t pg = (page_pa - ram->pa) >> HV_TLB_PAGE_BITS;
     uint64_t page_va = va & ~PAGE_MASK;
+    if (w->block_size > PAGE_MASK + 1 && cpu->pc_state && blk_note(cpu, va, __builtin_ctzll(w->block_size))) {
+        /* Newly noted: a TLBI on another CPU either saw the note, or came after its page-table write, which this sees. */
+        HvWalk now;
+        hv_mmu_walk(cpu, va, HV_ACC_READ, el, &now);
+        if (now.pa != w->pa || now.block_size != w->block_size || now.r != w->r || now.w != w->w || now.x != w->x) return;
+    }
     int table = hv_tlb_table(cpu, el);
     uint32_t slot = (uint32_t)(va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1);
     HvTlbEntry *e = hv_tlb_ent(cpu, slot, table);
@@ -741,6 +787,13 @@ static int walks_elsewhere(HvCpu *target, uint32_t s1, uint32_t s2, uint64_t va,
     return 1;
 }
 
+/* The target's TLB may hold more of a block that the range touches than the range itself (see blk_note). */
+static int blk_more(HvCpu *target, uint64_t va, uint64_t npages, int asid) {
+    uint64_t len = npages << HV_TLB_PAGE_BITS;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return hv_blk_widen(target, &va, &len, asid);
+}
+
 /* A read or write tag of a page of [va, va + span). */
 static int data_tag_in(uint64_t tag, uint64_t va, uint64_t span) {
     return tag != HV_TLB_INVALID && ((((tag + HV_TLB_ADJ) & VA56) - (va & VA56 & ~PAGE_MASK)) & VA56) < span;
@@ -775,6 +828,7 @@ int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid, int *held) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     int ok = walks_elsewhere(target, s1, __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST), va, 1) && /* no fill of it in between */
              __atomic_load_n(&p->ijc_seq, __ATOMIC_SEQ_CST) == c1;
+    if (ok && blk_more(target, va, 1, asid)) return -1;
     if (!ok) {
         if (target->m->stats_interval) target->m->stats.race_kind[2]++;
     } else if (fetched) {
@@ -820,6 +874,7 @@ int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int a
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     int ok = walks_elsewhere(target, s1, __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST), va, npages) &&
              __atomic_load_n(&p->ijc_seq, __ATOMIC_SEQ_CST) == c1;
+    if (ok && blk_more(target, va, npages, asid)) return -1;
     if (!ok) {
         if (target->m->stats_interval) target->m->stats.race_kind[2]++;
     } else if (fetched) {

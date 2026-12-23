@@ -322,6 +322,25 @@ int hv_sysreg_msr(HvCpu *cpu, uint32_t insn, uint64_t pc) {
     return 0;
 }
 
+/* Everything from va to va + len in one address space (asid -1: in all), and the rest of any block that it touches. */
+static void tlbi_range(HvCpu *cpu, uint64_t va, uint64_t len, int asid) {
+    hv_blk_widen(cpu, &va, &len, asid);
+    if (len > (256ull << HV_TLB_PAGE_BITS)) { /* big: what of that half lies in it */
+        if ((va >> 55) & 1) {
+            hv_tlb_flush_kernel_range(cpu, va, len);
+            return;
+        }
+        hv_tlb_flush_user_range(cpu, va, len);
+        hv_tlb_stash_drop(cpu, asid);
+        cpu->m->stats.reset_why[7]++;
+        hv_ijc_drop_range(cpu, va, len, asid);
+        return;
+    }
+    uint64_t first = va & ~((1ull << HV_TLB_PAGE_BITS) - 1);
+    for (uint64_t p = first; p - first < va - first + len; p += 1ull << HV_TLB_PAGE_BITS) /* va + len may be 0 */
+        hv_tlb_flush_va_asid(cpu, p, asid);
+}
+
 /* One TLBI, applied to one CPU's TLB and indirect-branch cache. */
 void hv_tlbi_apply(HvCpu *cpu, uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2, uint64_t xt) {
     uint64_t pc = cpu->pc;
@@ -341,27 +360,19 @@ void hv_tlbi_apply(HvCpu *cpu, uint32_t op1, uint32_t crn, uint32_t crm, uint32_
         /* BaseADDR is VA[36+shift:shift], sign-extended so TTBR1 ranges come out as kernel VAs. */
         uint64_t va = shift ? (uint64_t)((int64_t)((xt & 0x1fffffffffull) << (64 - 37)) >> (64 - 37 - shift)) : 0;
         uint64_t len = shift ? pages << shift : 0;
-        if (!shift || len > (256ull << HV_TLB_PAGE_BITS)) {
-            /* Reserved granule: everything. A big range: what of that half lies in it. */
-            if (!shift) cpu->m->stats.flush_why[6]++, hv_tlb_flush(cpu);
-            else if ((va >> 55) & 1) hv_tlb_flush_kernel_range(cpu, va, len);
-            else {
-                hv_tlb_flush_user_range(cpu, va, len);
-                hv_tlb_stash_drop(cpu, all_asids ? -1 : (int)(xt >> 48));
-                cpu->m->stats.reset_why[7]++;
-                hv_ijc_drop_range(cpu, va, len, all_asids ? -1 : (int)(xt >> 48));
-            }
-        } else {
-            uint64_t first = va & ~((1ull << HV_TLB_PAGE_BITS) - 1);
-            for (uint64_t p = first; p - first < va - first + len; p += 1ull << HV_TLB_PAGE_BITS) /* va + len may be 0 */
-                hv_tlb_flush_va_asid(cpu, p, all_asids ? -1 : (int)(xt >> 48));
-        }
+        /* Reserved granule: everything. */
+        if (!shift) cpu->m->stats.flush_why[6]++, hv_tlb_flush(cpu);
+        else tlbi_range(cpu, va, len, all_asids ? -1 : (int)(xt >> 48));
         return;
     }
     if (by_va) {
         uint64_t va = (uint64_t)((int64_t)((xt & 0xfffffffffffull) << 20) >> 8);
         int all_asids = op2 == 3 || op2 == 7; /* VAAE1, VAALE1 */
-        hv_tlb_flush_va_page(cpu, va, all_asids ? -1 : (int)(xt >> 48));
+        int asid = all_asids ? -1 : (int)(xt >> 48);
+        /* The entry it names may be a block's: then all of the block goes, unless the level hint (TTL) says it is a page. */
+        uint64_t len = 1ull << HV_TLB_PAGE_BITS, start = va & ~(len - 1);
+        if (!((xt >> 46 & 3) && (xt >> 44 & 3) == 3) && hv_blk_widen(cpu, &start, &len, asid)) tlbi_range(cpu, start, len, asid);
+        else hv_tlb_flush_va_page(cpu, va, asid);
     } else if (by_asid) {
         hv_tlb_flush_user(cpu);
         hv_tlb_stash_drop(cpu, (int)(xt >> 48));

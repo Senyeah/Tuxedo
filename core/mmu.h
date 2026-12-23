@@ -54,6 +54,9 @@ static inline uint32_t hv_ijc_key(uint64_t va, uint64_t salt) {
 }
 /* Forget one address space's cached user targets. */
 void hv_ijc_drop_asid(HvCpu *cpu, uint16_t asid);
+/* If cpu's TLB may hold entries from a block mapping that [va, va + len) touches (asid -1: in any address space), widen the
+   range to all of the block and return 1. */
+int hv_blk_widen(HvCpu *cpu, uint64_t *va, uint64_t *len, int asid);
 /* TTBR0 changed: use the new address space's user entries. */
 void hv_ijc_switch(HvCpu *cpu);
 void hv_tlb_flush_va_asid(HvCpu *cpu, uint64_t va, int asid); /* asid -1: every address space */
