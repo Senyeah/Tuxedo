@@ -995,6 +995,18 @@ test-session-gate: $(B)/test_session_gate
 	$(B)/test_session_gate
 .PHONY: test-session-gate
 
+# The app's vault: its entries, the wallet items Linux gets from them, its lock, when a machine may have them, the generator.
+VAULT_SRC = ios/Tuxedo/Vault.swift ios/Tuxedo/VaultItems.swift
+$(B)/test_vault: $(VAULT_SRC) ios/Tuxedo/VaultLock.swift ios/Tuxedo/WalletItem.swift ios/Tuxedo/PasswordRecipe.swift ios/Tuxedo/SessionGate.swift ios/Tuxedo/MachineModel.swift tests/test_vault.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+# Entries to the files of `tuxvm --vault`, for vault-check.py.
+$(B)/vault_files: $(VAULT_SRC) tests/vault_files.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-vault: $(B)/test_vault
+	$(B)/test_vault
+.PHONY: test-vault
+
 # FM8: a Linux machine's folders from Files: names, slots, bookmarks, states, modes, exports. Pure policy.
 $(B)/test_folder_policy: ios/Tuxedo/MachineModel.swift ios/Tuxedo/FolderPolicy.swift tests/test_folder_policy.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@

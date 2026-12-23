@@ -66,6 +66,8 @@ struct SessionGate: Equatable {
 
     private var remembered: Bool { once && check == .faceID && Self.passedThisLaunch }
 
+    /// Open after a real check, not one that a test skipped: the vault's entries need this (VaultExposure).
+    var checked: Bool { phase == .open && check == .faceID }
     var secretsUnlocked: Bool { phase == .open && (check == .faceID || testUnlocked) }
     /// The guest's screen is hidden and the machine does not run.
     var covered: Bool { phase != .open }
