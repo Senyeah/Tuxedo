@@ -626,6 +626,8 @@ static inline int ram_fits(const HvRam *r, uint64_t pa, uint64_t len) { return l
 void hv_dma_written(HvMachine *m, uint64_t pa, uint64_t len) {
     HvRam *r = hv_ram_lookup(m, pa);
     if (!r || !len || !ram_fits(r, pa, len)) return;
+    /* After the write, and in this order: a CPU that translates the page meanwhile marks it, then reads it (lookup). */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     uint64_t first = (pa - r->pa) >> HV_TLB_PAGE_BITS, last = (pa + len - 1 - r->pa) >> HV_TLB_PAGE_BITS;
     for (uint64_t pg = first; pg <= last; pg++)
         if (__atomic_load_n(&r->code_pages[pg], __ATOMIC_ACQUIRE)) hv_invalidate_code(m, r->pa + (pg << HV_TLB_PAGE_BITS));
@@ -669,9 +671,6 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
     if (r && ram_fits(r, pa, len)) {
         if (r->readonly || !len) return 0; /* ROM: writes are ignored; len 0 would wrap `last` */
         uint64_t off = pa - r->pa;
-        uint64_t first = off >> HV_TLB_PAGE_BITS, last = (off + len - 1) >> HV_TLB_PAGE_BITS;
-        for (uint64_t pg = first; pg <= last; pg++)
-            if (r->code_pages[pg]) hv_invalidate_code(m, r->pa + (pg << HV_TLB_PAGE_BITS)); /* a write to code */
         if (m->watch_pa && m->watch_pa - pa < len) {
             uint64_t v = 0;
             memcpy(&v, (const uint8_t *)buf + (m->watch_pa - pa), len - (m->watch_pa - pa) < 8 ? len - (m->watch_pa - pa) : 8);
@@ -680,6 +679,7 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
                     (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
         }
         memcpy(r->host + off, buf, len);
+        hv_dma_written(m, pa, len);
         return 0;
     }
     HvMmio *d = hv_mmio_lookup(m, pa);

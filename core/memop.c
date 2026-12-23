@@ -412,12 +412,7 @@ static int rmw_target(HvCpu *cpu, uint64_t va, uint32_t bytes, int el, uint64_t 
         *mmio_pa = pa;
         return 0;
     }
-    *host = hv_phys_ptr(cpu->m, pa, bytes);
-    if (*host) {
-        /* Same rule as other writes: drop translations made from this page. */
-        uint64_t pg = (pa - ram->pa) >> HV_TLB_PAGE_BITS;
-        if (ram->code_pages[pg]) hv_invalidate_code(cpu->m, pa);
-    }
+    *host = hv_phys_ptr(cpu->m, pa, bytes); /* the caller calls hv_dma_written after its write */
     *mmio_pa = pa;
     return 0;
 }
@@ -472,7 +467,7 @@ static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_
         uint64_t desired = gpr(cpu, op->rt) & mask;
         if (host) {
             old = s & mask;
-            cas_host(host, size, &old, desired);
+            if (cas_host(host, size, &old, desired)) hv_dma_written(cpu->m, pa, bytes);
         } else {
             old = 0;
             if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
@@ -485,6 +480,7 @@ static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_
         old = load_host(host, size);
         while (!cas_host(host, size, &old, atomic_result(op->atomic_op, size, old, s))) {
         }
+        hv_dma_written(cpu->m, pa, bytes);
     } else {
         old = 0;
         if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
@@ -510,13 +506,14 @@ static int do_casp(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_t 
     uint64_t o0, o1;
     if (host && esize == 4) {
         uint64_t old = c0 | c1 << 32;
-        cas_host(host, 3, &old, n0 | n1 << 32);
+        if (cas_host(host, 3, &old, n0 | n1 << 32)) hv_dma_written(cpu->m, pa, bytes);
         o0 = old & mask;
         o1 = old >> 32;
     } else if (host) {
         __uint128_t old = (__uint128_t)c1 << 64 | c0;
-        __atomic_compare_exchange_n((__uint128_t *)host, &old, (__uint128_t)n1 << 64 | n0, 0, __ATOMIC_SEQ_CST,
-                                    __ATOMIC_SEQ_CST);
+        if (__atomic_compare_exchange_n((__uint128_t *)host, &old, (__uint128_t)n1 << 64 | n0, 0, __ATOMIC_SEQ_CST,
+                                        __ATOMIC_SEQ_CST))
+            hv_dma_written(cpu->m, pa, bytes);
         o0 = (uint64_t)old;
         o1 = (uint64_t)(old >> 64);
     } else {
@@ -572,6 +569,7 @@ static int do_exclusive(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint
             ok = __atomic_compare_exchange_n((__uint128_t *)host, &expect, (__uint128_t)n1 << 64 | n0, 0,
                                              __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
         }
+        if (ok && host) hv_dma_written(cpu->m, pa, bytes);
     }
     cpu->excl_addr = ~0ull;
     set_gpr(cpu, op->rs, ok ? 0 : 1);
