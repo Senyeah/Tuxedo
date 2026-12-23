@@ -3,6 +3,7 @@
 #define TUXVM_VIRTIO_INPUT_H
 
 #include <pthread.h>
+#include <stdatomic.h>
 
 #include "virtio.h"
 
@@ -55,6 +56,7 @@ typedef struct HvVirtioInput {
     uint32_t head, tail; /* under mu */
     int driver_up;       /* a driver took events since the last reset (under mu) */
     uint64_t delivered, dropped;
+    _Atomic int starved; /* events wait for the guest's next buffer */
     /* HV_VINPUT_TOUCH, under mu: the host's state, frames for the guest, and what the guest has. */
     HvTouchState touch_now, touch_sent;
     HvTouchState frames[HV_TOUCH_FRAMES];

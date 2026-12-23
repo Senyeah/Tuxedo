@@ -34,7 +34,11 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_virtio_input_poll(b->mouse);
     hv_virtio_input_poll(b->touch);
     hv_virtio_gpu_poll(b->gpu);
-    for (int i = 0; i < HV_SND_DEVICES; i++) hv_virtio_snd_poll(b->sound[i]);
+    for (int i = 0; i < HV_SND_DEVICES; i++) {
+        hv_virtio_snd_poll(b->sound[i]);
+        uint64_t due = hv_counter() + 240000; /* a stream is looked at every 10 ms */
+        if (b->sound[i] && b->sound[i]->running && (!deadline || due < deadline)) deadline = due;
+    }
     hv_virtio_balloon_poll(b->balloon);
     hv_virtio_hvcodec_poll(b->codec);
     return deadline;

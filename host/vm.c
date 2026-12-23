@@ -619,6 +619,7 @@ static void gpu_hold_locked(int on) {
 static void *kicker_thread(void *unused) {
     (void)unused;
     pthread_setname_np("tux-kicker");
+    uint32_t quiet = 0;
     while (!atomic_load(&kicker_stopped)) {
         usleep(1000);
         if (atomic_load(&vm_paused)) {
@@ -628,7 +629,7 @@ static void *kicker_thread(void *unused) {
             pthread_mutex_unlock(&pause_mu);
             continue;
         }
-        hv_machine_kick_all(&m);
+        hv_kicker_step(&m, &quiet);
     }
     return NULL;
 }
@@ -860,6 +861,7 @@ static void *cpu0_thread(void *unused) {
        CPU 0 can also leave for a fatal execution error. */
     hv_machine_halt(&m, HV_HALT_HOST);
     atomic_store(&kicker_stopped, 1);
+    hv_kicker_wake(&m);
     for (int i = 1; i < ncpus; i++)
         if (secondary_started[i]) pthread_join(secondary_threads[i], NULL);
     if (kicker_started) pthread_join(kicker, NULL);
@@ -902,6 +904,7 @@ failed:
     pthread_attr_destroy(&attr);
     hv_machine_halt(&m, HV_HALT_HOST);
     atomic_store(&kicker_stopped, 1);
+    hv_kicker_wake(&m);
     for (int i = 1; i < ncpus; i++)
         if (secondary_started[i]) pthread_join(secondary_threads[i], NULL);
     memset(secondary_started, 0, sizeof secondary_started);

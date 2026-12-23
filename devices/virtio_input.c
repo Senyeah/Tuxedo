@@ -117,7 +117,10 @@ static void config_write(HvVirtio *v, uint32_t off, uint64_t val, unsigned size)
 /* The status queue carries LED changes: hand the buffers straight back. */
 static void notify(HvVirtio *v, int q) {
     if (getenv("HV_INPUT_LOG")) fprintf(stderr, "virtio-input %s: notify queue %d\n", kind_names[((HvVirtioInput *)v->dev)->kind], q);
-    if (q != STATUSQ) return; /* new event buffers: delivered at the next poll */
+    if (q != STATUSQ) { /* new event buffers: events that found none go at CPU 0's next poll */
+        if (atomic_exchange(&((HvVirtioInput *)v->dev)->starved, 0)) hv_machine_wake(v->m);
+        return;
+    }
     static HvVirtqElem e;
     int any = 0;
     while (hv_virtq_pop(v, q, &e) > 0) {
@@ -298,7 +301,9 @@ void hv_virtio_input_poll(HvVirtioInput *d) {
             expand_frame_locked(d); /* a frame waits until the last one has gone */
             continue;
         }
+        atomic_store(&d->starved, 1); /* before the look, so a buffer posted meanwhile is noticed by its notify */
         if (hv_virtq_pop(v, EVENTQ, &e) <= 0) break; /* no buffer posted: keep it for later */
+        atomic_store(&d->starved, 0);
         uint32_t i = d->head++ % HV_VINPUT_RING;
         uint8_t ev[8];
         memcpy(ev, &d->ring[i].type, 2);

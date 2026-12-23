@@ -13,7 +13,10 @@
 
 static void notify(HvVirtio *v, int q) {
     HvVirtioNet *n = v->dev;
-    if (q != TXQ) return; /* new receive buffers: nothing waiting to deliver */
+    if (q != TXQ) { /* new receive buffers: a frame that found none goes at CPU 0's next poll */
+        if (n->rx_starved) n->rx_starved = 0, hv_machine_wake(v->m);
+        return;
+    }
     static HvVirtqElem e;
     static uint8_t frame[MAX_FRAME];
     int any = 0;
@@ -30,7 +33,10 @@ static void notify(HvVirtio *v, int q) {
 int hv_virtio_net_receive(HvVirtioNet *n, const uint8_t *frame, uint32_t len) {
     HvVirtio *v = &n->vio;
     static HvVirtqElem e;
-    if (!(v->status & 4) || !v->q[RXQ].enabled || hv_virtq_pop(v, RXQ, &e) <= 0) return 0;
+    if (!(v->status & 4) || !v->q[RXQ].enabled) return 0;
+    n->rx_starved = 1; /* before the look: the poll and the guest's notify are under the device lock, its new buffer is not */
+    if (hv_virtq_pop(v, RXQ, &e) <= 0) return 0;
+    n->rx_starved = 0;
     if (hv_virtq_writable(&e) < HDR_LEN + len) { /* too small for it: drop the frame, return the buffer */
         hv_virtq_push(v, RXQ, &e, 0);
         hv_virtio_interrupt(v);

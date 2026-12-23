@@ -40,7 +40,7 @@ static void zfree(void *p, size_t n, size_t sz) {
 }
 
 int hv_knob[HV_K_COUNT];
-static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY"};
+static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY", "HV_IDLE_CAP"};
 
 static void knobs_init(void) {
     for (int i = 0; i < HV_K_COUNT; i++)
@@ -116,6 +116,8 @@ static int init_rest(HvMachine *m) {
     pthread_mutex_init(&m->tr_mu, NULL);
     pthread_mutex_init(&m->stw_mu, NULL);
     pthread_cond_init(&m->stw_cv, NULL);
+    pthread_mutex_init(&m->kick_mu, NULL);
+    pthread_cond_init(&m->kick_cv, NULL);
     for (int i = 0; i < HV_MAX_CPUS; i++) {
         pthread_mutex_init(&m->percpu[i].wake_mu, NULL);
         pthread_cond_init(&m->percpu[i].wake_cv, NULL);
@@ -401,6 +403,36 @@ void hv_machine_kick_all(HvMachine *m) {
     __asm__ volatile("sev" ::: "memory");
 }
 
+void hv_kicker_wake(HvMachine *m) {
+    pthread_mutex_lock(&m->kick_mu);
+    pthread_cond_signal(&m->kick_cv);
+    pthread_mutex_unlock(&m->kick_mu);
+}
+
+static int any_running(HvMachine *m) { /* or halted: the kicker's own stop is next, and it must not sleep through it */
+    for (int i = 0; i < m->ncpus; i++)
+        if (m->cpus[i] && (__atomic_load_n(&m->percpu[i].active, __ATOMIC_SEQ_CST) || m->cpus[i]->halted)) return 1;
+    return 0;
+}
+
+#define KICK_QUIET 3 /* rounds with no CPU running: a pipe between two CPUs, each asleep for microseconds, never puts the kicker to sleep */
+void hv_kicker_step(HvMachine *m, uint32_t *quiet) {
+    if (hv_knob[HV_K_IDLECAP] < 0 || any_running(m)) {
+        *quiet = 0;
+        hv_machine_kick_all(m);
+        return;
+    }
+    if (++*quiet < KICK_QUIET) return;
+    pthread_mutex_lock(&m->kick_mu);
+    /* Before looking again: a CPU says it is active and then looks at this (unpark), so one of the two sees the other. */
+    __atomic_store_n(&m->kick_idle, 1, __ATOMIC_SEQ_CST);
+    struct timespec ts = {1, 0};
+    if (!any_running(m)) pthread_cond_timedwait_relative_np(&m->kick_cv, &m->kick_mu, &ts);
+    __atomic_store_n(&m->kick_idle, 0, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&m->kick_mu);
+    if (any_running(m)) *quiet = 0;
+}
+
 void hv_machine_halt(HvMachine *m, enum HvHaltReason reason) {
     for (int i = 0; i < m->ncpus; i++) if (m->cpus[i]) {
         /* CPU_ON resets a parked CPU under this lock. It must not erase a
@@ -421,7 +453,9 @@ void hv_machine_halt(HvMachine *m, enum HvHaltReason reason) {
 /* Device work is for CPU 0, which polls the devices. */
 void hv_machine_wake(HvMachine *m) {
     if (m->stats_interval) m->stats.kick_src[3]++;
-    if (m->cpu) hv_cpu_wake(m->cpu);
+    if (!m->cpu) return;
+    __atomic_store_n(&m->cpu->pc_state->idle_naps, 0, __ATOMIC_RELAXED);
+    hv_cpu_wake(m->cpu);
 }
 
 void hv_machine_free(HvMachine *m) {
@@ -465,6 +499,8 @@ void hv_machine_free(HvMachine *m) {
         pthread_mutex_destroy(&m->tr_mu);
         pthread_mutex_destroy(&m->stw_mu);
         pthread_cond_destroy(&m->stw_cv);
+        pthread_mutex_destroy(&m->kick_mu);
+        pthread_cond_destroy(&m->kick_cv);
     }
     memset(m, 0, sizeof *m);
 }

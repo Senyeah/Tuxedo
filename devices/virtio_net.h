@@ -12,6 +12,7 @@ typedef struct HvVirtioNet {
     void (*transmit)(void *opaque, const uint8_t *frame, uint32_t len);
     void *opaque;
     uint64_t tx_frames, rx_frames, rx_dropped;
+    int rx_starved;      /* a frame waits for the guest's next receive buffer */
 } HvVirtioNet;
 
 HvVirtioNet *hv_virtio_net_create(HvMachine *m, HvPcie *bus, const uint8_t mac[6]);

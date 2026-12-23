@@ -83,7 +83,11 @@ static void hv_gicv3_update_body(HvGic *g) {
         int raised = (irq && !p->irq_line) || (fiq && !p->fiq_line);
         p->irq_line = irq;
         p->fiq_line = fiq;
-        if (raised && g->m->cpus[c] && g->m->ncpus > 1) hv_cpu_wake(g->m->cpus[c]); /* it may be asleep in WFI, or running */
+        HvCpu *cpu = g->m->cpus[c];
+        if (!raised || !cpu) continue;
+        /* It may be asleep in WFI, or running. On its own thread it is awake: a wake-up kept for later would only end its next WFI. */
+        if (cpu != hv_self) hv_cpu_wake(cpu);
+        else __atomic_store_n(&cpu->exit_req, 1, __ATOMIC_SEQ_CST);
     }
 }
 

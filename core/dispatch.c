@@ -76,6 +76,7 @@ static void unpark(HvCpu *cpu) {
         while (m->stw_active) pthread_cond_wait(&m->stw_cv, &m->stw_mu);
         pthread_mutex_unlock(&m->stw_mu);
     }
+    if (__atomic_load_n(&m->kick_idle, __ATOMIC_SEQ_CST)) hv_kicker_wake(m);
     __atomic_store_n(&p->tlb_live, 1, __ATOMIC_SEQ_CST);
     hv_cpu_process_requests(cpu); /* what came in while it was parked */
 }
@@ -445,8 +446,23 @@ void hv_debug_el0_in_kernel(HvCpu *cpu, const char *what) {
     }
 }
 
+/* The longest WFI sleep, in counter ticks: a wake-up costs the phone far more than the few microseconds it runs. CPU 0
+   polls the devices, and a few settings (the display mode, the clock's alarm) wait for that poll, so it sleeps 100 ms at
+   most, and 10 ms for a while after a device woke it. The others poll nothing: 1 s.
+   HV_IDLE_CAP: another long sleep in ms for all, -1 for always 10 ms. */
+#define NAPS_BEFORE_LONG 20
+static uint64_t wfi_cap(HvCpu *cpu) {
+    int knob = hv_knob[HV_K_IDLECAP];
+    if (knob < 0) return 240000;
+    if (!cpu->index && __atomic_load_n(&cpu->pc_state->idle_naps, __ATOMIC_RELAXED) < NAPS_BEFORE_LONG) {
+        __atomic_add_fetch(&cpu->pc_state->idle_naps, 1, __ATOMIC_RELAXED);
+        return 240000;
+    }
+    return knob ? (uint64_t)knob * 24000 : cpu->index ? 24000000 : 2400000;
+}
+
 /* WFI: sleep until an interrupt is pending (masked or not) or the next timer
-   event, at most 10 ms. WFI may complete early, so the guest just runs again
+   event, at most wfi_cap. WFI may complete early, so the guest just runs again
    if nothing happened. */
 static int wait_for_interrupt(HvCpu *cpu) {
     HvMachine *m = cpu->m;
@@ -455,8 +471,9 @@ static int wait_for_interrupt(HvCpu *cpu) {
     if (p->irq_line || p->fiq_line) return 0;
     if (!m->tick) return -1; /* nothing could ever wake us */
     uint64_t now = mach_absolute_time();
-    uint64_t wait_ticks = deadline && deadline > now ? deadline - now : 240000; /* the counter runs at 24 MHz */
-    if (wait_ticks > 240000) wait_ticks = 240000;
+    uint64_t cap = wfi_cap(cpu);
+    uint64_t wait_ticks = deadline && deadline > now ? deadline - now : cap; /* the counter runs at 24 MHz */
+    if (wait_ticks > cap) wait_ticks = cap;
     uint64_t t0 = mach_absolute_time();
     /* Sleep until the next timer event or until a device thread has work for us. */
     hv_big_unlock(m); /* let the other CPUs run while this one sleeps */
