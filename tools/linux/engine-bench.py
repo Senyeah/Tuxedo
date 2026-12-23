@@ -98,7 +98,7 @@ def build(work):
 
 def one(argv, env, limit, log):
     """Runs one boot. Returns {test: [dict per round]} and the information lines."""
-    res, info, at = {}, [], None
+    res, info, at, last = {}, [], None, "boot"
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(log, "ab"), env={**os.environ, **env})
     timer = threading.Timer(limit, p.kill)
     timer.start()
@@ -109,11 +109,11 @@ def one(argv, env, limit, log):
             m = re.search(r"@(B|E|I|X|DONE)\b ?(.*)", line)
             if not m:
                 if "Kernel panic" in line or "Oops" in line or "BUG:" in line:
-                    info.append("KERNEL " + line)
+                    info.append(f"KERNEL in {last}: {line}")
                 continue
             now = usage(p.pid)
             if m[1] == "B":
-                at = now
+                at, last = now, m[2]
             elif m[1] == "E":
                 name, ns = m[2].split()
                 row = {k: now[k] - at[k] for k in now} if now and at else {}

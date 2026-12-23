@@ -113,6 +113,33 @@ static void t_strings(void) {
     sink = found;
 }
 
+/* Checks more than it times: the same work with the stack at every 16-byte step of a page, so its frames cross the page's
+   end everywhere they can. */
+static NOINLINE uint64_t stack_work(int n) {
+    char b[200];
+    uint32_t v[12];
+    uint64_t h = 5381;
+    for (int i = 0; i < 12; i++) v[i] = (uint32_t)(i * 2654435761u + (uint32_t)n);
+    qsort(v, 12, 4, cmp);
+    int len = snprintf(b, sizeof b, "%d %s %.6g %x %-12s| %llu %c", n, "stack", n * 1.25, v[3], "pad", (unsigned long long)v[7] * v[5], 'a' + n % 26);
+    for (int i = 0; i < len; i++) h = h * 33 ^ (uint8_t)b[i];
+    return h ^ (uint64_t)strtod(b, NULL);
+}
+static NOINLINE uint64_t stack_at(size_t off, int n) {
+    volatile char *pad = __builtin_alloca(off + 16);
+    pad[0] = 1;
+    uint64_t h = stack_work(n);
+    return h + pad[0] - 1;
+}
+static void t_stack(void) {
+    static uint64_t want[8];
+    for (int n = 0; n < 8; n++) want[n] = stack_work(n * 977);
+    for (int r = 0; r < 4; r++)
+        for (size_t off = 0; off < 40000; off += 16)
+            for (int n = 0; n < 8; n++)
+                if (stack_at(off, n * 977) != want[n]) { printf("@X stack: wrong at offset %zu\n", off); return; }
+}
+
 /* ---- memory ---- */
 
 static void chase(size_t bytes, long steps) {
@@ -391,7 +418,7 @@ static void t_sleep(void) { /* how late a 200 us sleep ends */
 }
 
 static const struct { const char *name; void (*fn)(void); int smp; } tests[] = {
-    {"calls", t_calls, 0}, {"loop", t_loop, 0}, {"interp", t_interp, 0}, {"qsort", t_qsort, 0}, {"strings", t_strings, 0},
+    {"calls", t_calls, 0}, {"loop", t_loop, 0}, {"interp", t_interp, 0}, {"qsort", t_qsort, 0}, {"strings", t_strings, 0}, {"stack", t_stack, 0},
     {"chase_l1", t_chase_l1, 0}, {"chase_l2", t_chase_l2, 0}, {"chase_big", t_chase_big, 0}, {"stream", t_stream, 0},
     {"memcpy", t_memcpy, 0}, {"smallcpy", t_smallcpy, 0}, {"atomic", t_atomic, 0}, {"unaligned", t_unaligned, 0},
     {"syscall", t_syscall, 0}, {"clock", t_clock, 0}, {"fault", t_fault, 0}, {"mprotect", t_mprotect, 0}, {"file", t_file, 0},
