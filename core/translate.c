@@ -1866,6 +1866,11 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
         put_exit(e, pc + 4);
         return 1;
     case HV_INSN_ERET:
+        if (!(e->flags & HV_BLOCK_EL1)) {
+            put_helper(e, pc, insn, HV_OP_UNDEF);
+            put_exit(e, pc + 4);
+            return 1;
+        }
         if (!e->no_ijc) {
             put_light(e, pc, insn, HV_OP_ERET);
             return 1;
