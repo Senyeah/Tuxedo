@@ -8,6 +8,10 @@ import SwiftUI
 ///   TUX_UI_BANNERS=setup,low,notices   banners and notices
 ///   TUX_UI_PROMPT=other|shut|force|low|cancel|remove|removenew|rename|duplicate|export|details
 ///   TUX_UI_ROUTE=page:N|settings|install|configure   open the Nth made-up machine's page, or a sheet
+///   TUX_UI_ROWS=stopped|stoppedclosed|stoppedengine   the card of a machine that stopped by itself, one for each cause
+///   TUX_UI_VPN=on|off                  the line about LocalDevVPN under the machines
+///   TUX_UI_PICTURE=NAME                the file NAME of Documents as the first made-up machine's last picture
+///   TUX_UI_START=vpn|allow|boot|waits|stall|pairing|helper|bootfail   the start screen of the first made-up machine
 enum MachinesDebug {
     private static var env: [String: String] { ProcessInfo.processInfo.environment }
 
@@ -32,7 +36,7 @@ enum MachinesDebug {
         case "setup": return (.settingUp, false)
         case "updating": return (.updatingAdditions, false)
         case "locked": return (.locked, false)
-        case "stopped": return (.stoppedUnexpectedly, false)
+        case "stopped", "stoppedclosed", "stoppedengine": return (.stoppedUnexpectedly, false)
         case "queued": return (.waitingToStart, false)
         case "wifi": return (.waitingWiFi, true)
         case "internet": return (.waitingInternet, true)
@@ -70,11 +74,62 @@ enum MachinesDebug {
             guard let (state, never) = rowState(key, other: other) else { return nil }
             var m = fixture(i, names[i % names.count], never: never)
             if case .off(let d) = state { m.lastUsed = d }
+            if state == .stoppedUnexpectedly { m.lastRun = lastRun(key) }
+            if i == 0 { m.firstStart = plan }
             if key.hasSuffix("issue") || key == "newer" {
                 m.issue = MachineIssue(key == "internetissue" ? .noInternet : key == "stoppedissue" ? .stoppedAtStart : key == "folderissue" ? .folderUnreadable : key == "lowissue" ? .lowStorage : .needsNewerTuxedo, detail: "boot: kernel panic\nboot: not syncing")
             }
             return MachineEntry(machine: m, fixed: state)
         }
+    }
+
+    private static var plan: FirstStartPlan {
+        var p = FirstStartPlan(userName: "tux", hostName: "work-debian", desktop: .plasma)
+        for i in p.steps.indices { p.steps[i].status = .done }
+        return p
+    }
+
+    private static func lastRun(_ key: String) -> LastRun {
+        let ended = Date().addingTimeInterval(-600)
+        let cause: LastRun.Cause = key == "stoppedclosed" ? .tuxedoClosed : key == "stoppedengine" ? .engine : .memory
+        return LastRun(cause: cause, started: ended.addingTimeInterval(-10_920), ended: ended, usedMB: 7782, freeMB: 410, heat: 2,
+                       detail: cause == .engine ? "the guest stopped: kernel panic" : nil)
+    }
+
+    /// Made-up figures for the card of a made-up machine.
+    static func live(_ state: ListRowState) -> CardLive? {
+        guard env["TUX_UI_ROWS"] != nil else { return nil }
+        let vitals = Vitals(cpuPercent: 105, cores: [0.46, 0.38, 0.12, 0.09], usedMB: 5018, freeMB: 3174,
+                            packetsInPerSecond: 0, packetsOutPerSecond: 0, heat: 1)
+        let asked = Date().addingTimeInterval(-31)
+        var live = CardLive(vitals: vitals, started: Date().addingTimeInterval(-8040))
+        if case .shuttingDown(let overdue) = state { live.shutdownSince = overdue ? asked : Date().addingTimeInterval(-6) }
+        return live
+    }
+
+    static func vpn() -> HomeLogic.VPNFacts? {
+        env["TUX_UI_VPN"].map { HomeLogic.VPNFacts(builtIn: true, paired: true, installed: true, connected: $0 == "on") }
+    }
+
+    @MainActor private static func startFixture(_ kind: String) {
+        guard let m = entries()?.first?.machine else { return }
+        let other = entries().flatMap { $0.count > 1 ? $0[1].machine : nil }
+        let now = StartModel.now
+        var p = StartProgress(waitsForOther: kind == "waits", vpn: true, opens: kind == "vpn" ? .localDevVPN : nil, now: now - 4)
+        switch kind {
+        case "allow": p.connect(.connectingVPN(stalled: false), now: now - 4); p.connect(.startingHelper, now: now - 2)
+        case "boot", "bootfail":
+            p.connect(.connectingVPN(stalled: false), now: now - 12)
+            p.connect(.startingHelper, now: now - 10)
+            p.live(now: now - 4)
+            p.session(.booting, drew: false, error: nil, now: now - 4)
+            if kind == "bootfail" { p.session(.failed, drew: false, error: "There is not room for this machine's memory: it needs a few GB of free storage.", now: now) }
+        case "stall": p.connect(.connectingVPN(stalled: true), now: now)
+        case "pairing": p.connect(.failed(.noPairing), now: now)
+        case "helper": p.connect(.connectingVPN(stalled: false), now: now - 8); p.connect(.startingHelper, now: now - 6); p.connect(.failed(.helperTimeout), now: now)
+        default: break
+        }
+        StartModel.shared.debugShow(m, other: kind == "waits" ? other : nil, p, usual: [.vpn: 2, .allow: 6, .boot: 9])
     }
 
     static func banner(_ name: String) -> Bool? {
@@ -182,12 +237,19 @@ enum MachinesDebug {
         let first = entries()?.first?.id
         let second = entries().flatMap { $0.count > 1 ? $0[1].id : nil }
         let route = env["TUX_UI_ROUTE"] ?? ""
+        if let name = env["TUX_UI_PICTURE"], let m = entries()?.first?.machine {
+            SessionGate.passedThisLaunch = true
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            try? FileManager.default.createDirectory(at: m.directory, withIntermediateDirectories: true)
+            try? FileManager.default.copyItem(at: documents.appendingPathComponent(name), to: MachinePreview.file(for: m))
+        }
+        if let kind = env["TUX_UI_START"] { startFixture(kind) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             if route.hasPrefix("page:"), let n = Int(route.dropFirst(5)), let id = entries()?[safe: n]?.id { select(id) }
             if route == "settings" { c.showSettings = true }
             if route == "install" { c.showInstall = true }
             if route.hasPrefix("installing:") { NewMachineDebug.shared.installing = String(route.dropFirst(11)) }
-            if route == "configure", let first { c.configure = first }
+            if route == "configure", let first { c.selection = first }
             guard let kind = env["TUX_UI_PROMPT"], let first else { return }
             switch kind {
             case "other": c.prompt = .otherRunning(running: first, next: second ?? first)

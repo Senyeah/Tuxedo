@@ -43,6 +43,7 @@ struct RootView: View {
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var jit = JITCoordinator.shared
     @ObservedObject private var controller = MachinesController.shared
+    @ObservedObject private var start = StartModel.shared
     private let session = SessionOwner.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var demo: AdditionsDemo? // testing only: Autopilot additions-demo
@@ -54,11 +55,14 @@ struct RootView: View {
             MachinesScreen()
             if let running {
                 SessionView(machine: running) { controller.running = nil }
+                    .id(running.id) // another machine is another screen
                     .environment(\.colorScheme, .dark) // still dark while it fades out over a light page
                     .transition(.opacity)
+                    .zIndex(1)
             }
+            StartScreenHost().zIndex(2)
         }
-        .background(WindowStyle(style: running != nil ? .dark : appearance.style))
+        .background(WindowStyle(style: running != nil || start.progress != nil ? .dark : appearance.style))
                 .onChange(of: scenePhase, initial: true) { _, phase in session.scenePhaseChanged(phase) } // the owner needs it while no screen shows the session
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: SessionOwner.debugLeave)) { _ in controller.running = nil } // the owner keeps the machine
@@ -85,12 +89,7 @@ struct RootView: View {
             jit.enableAtLaunchIfAsked()
         }
         .task { // testing only: TUX_AUTOPILOT
-            await Autopilot.run { machine in
-                // A session still on screen (its machine stopped) is closed first: the same value again would start nothing.
-                guard controller.running != nil else { controller.running = machine; return }
-                controller.running = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { controller.running = machine }
-            }
+            await Autopilot.run { machine in controller.start(machine) } // the same path as a tap
         }
     }
 }
