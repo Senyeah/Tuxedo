@@ -4,11 +4,10 @@ import SwiftUI
 /// Launch arguments that put the settings screens in a known state for screenshots. Everything real is DEBUG only;
 /// a Release build gets the no-op forms below.
 ///   TUX_UI_FIRST=new|allowed    the first page of a new install, over the app
-///   --tux-open settings|storage|advanced|licences|source|ipad-screens   open Settings there, as a sheet
+///   --tux-open settings|input|click|vibration|appearance|ipad-screens|storage|engine|about|licences|source   open Settings there
 ///   --tux-layout split          an iPad: Settings as the detail column of a split view
 ///   --tux-state a,b             free-up, free-up-selected, free-up-skipped, reset-settings, reset-warnings
 ///   --tux-seed all|machine|kept|unfinished|saved|exports|none   made-up files and one made-up machine, written before the first scan
-///   --tux-scroll ID             scroll Settings to a section (look, mouse, trackpad, keyboard, storage, about, reset)
 ///   --tux-drive settings|freeup  runs the real reset and free-up code and writes Documents/drive-NAME.txt
 ///   --tux-scan-delay SECONDS    holds the Storage scan, to see the scanning state
 ///   --tux-unreadable            the report says some files could not be counted
@@ -26,15 +25,18 @@ enum ScreensDebug {
     static var route: [SettingsScreen.Route] {
         switch value("--tux-open") {
         case "storage": return [.storage]
-        case "advanced": return [.advanced]
+        case "input": return [.input]
+        case "click": return [.input, .clickWith]
+        case "vibration": return [.input, .vibration]
+        case "appearance": return [.appearance]
+        case "engine", "advanced": return [.engine]
+        case "about": return [.about]
         case "licences": return [.licences]
         case "source": return [.source]
         case "ipad-screens": return [.ipadScreens]
         default: return []
         }
     }
-
-    static var scroll: String? { value("--tux-scroll") }
 
     static var unreadable: Bool { args.contains("--tux-unreadable") }
 
@@ -195,7 +197,6 @@ enum ScreensDebug {
     #else
     static func wants(_ state: String) -> Bool { false }
     static var route: [SettingsScreen.Route] { [] }
-    static var scroll: String? { nil }
     static var scanDelay: UInt64 { 0 }
     static var unreadable: Bool { false }
     static func start() {}

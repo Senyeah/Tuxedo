@@ -154,6 +154,9 @@ struct SettingsResetTests {
 
         // Reset sets: the design's lists, spelled out.
         check(Set(SettingsReset.warningKeys) == ["tux.controls.hintsShown", "tux.trackpad.ghostShown"], "Reset Warnings clears the two hint counters")
+        // Each place names a screen that exists.
+        let places = ["Settings > Appearance", "Settings > Input", "Settings > Engine", "Settings > Connect When Tuxedo Opens", "Settings > Reset Settings", "Running machine", "none"]
+        for k in SettingsReset.keys { check(places.contains { k.place.hasPrefix($0) }, "\(k.key) is shown at \(k.place)") }
         let design: Set<String> = ["appearance", "tux.matchScreenColors", "tux.display.brightness",
                                    "tux.trackpad.haptics", "tux.trackpad.motionFeel", "tux.trackpad.inputMode", "tux.trackpad.volumeMode", "tux.trackpad.swapButtons",
                                    "tux.mouse.speed", "tux.mouse.reverse", "tux.mouse.scrollSpeed", "tux.mouse.swapRightAndMiddle", "tux.mouse.swapScrollAxes", "tux.mouse.phoneLockOff",
@@ -162,7 +165,7 @@ struct SettingsResetTests {
         check(SettingsReset.keys.filter { $0.key.hasPrefix("tux.mouse.") }.allSatisfy { $0.reset == .settings }, "every tux.mouse key is in Reset Settings")
         check(Set(SettingsReset.warningKeys).isDisjoint(with: SettingsReset.settingKeys), "the two sets do not overlap")
 
-        // Never reset: permission state, Advanced, machine defaults, downloads, hidden keys.
+        // Never reset: permission state, Engine, machine defaults, downloads, hidden keys.
         let kept: Set<SettingsGroup> = [.speed, .allowingLinux, .permissionState, .machineDefaults, .downloads, .hidden]
         for k in SettingsReset.keys where kept.contains(k.group) { check(k.reset == .neither, "\(k.key) is never reset") }
         for k in ["tux.jit.checked", "tux.jitPairingSource", "tux.jitMethod", "tux.jit.autoEnable", "tux.keepDebuggerAttached", "tux.jit.trollStoreAuto",
@@ -186,7 +189,7 @@ struct SettingsResetTests {
         check(left() == listed.union(["other.app.key"]).subtracting(SettingsReset.warningKeys), "Reset Warnings leaves everything else")
         fill()
         SettingsReset.resetSettings(d)
-        check(left() == listed.union(["other.app.key"]).subtracting(design), "Reset Settings leaves hints, Advanced, permission state and the rest")
+        check(left() == listed.union(["other.app.key"]).subtracting(design), "Reset Settings leaves hints, Engine, permission state and the rest")
         for k in design { check(d.object(forKey: k) == nil, "\(k) is back to its default") }
         SettingsReset.resetSettings(d)
         SettingsReset.resetWarnings(d)

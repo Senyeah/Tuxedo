@@ -88,7 +88,7 @@ iPadOS lets a full-screen app lock the pointer, so that a mouse moves the guest'
 
 The reason is one function in UIKit, `_UIPointerLockStateIsAvailableForScene`, which returns false unless the device is an iPad or a Mac. Because of it an iPhone scene never gets a pointer lock state, and the request is never sent. The system side has no such test. Tuxedo replaces the getter for `UIScene.pointerLockState` with one that leaves the test out, and writes the preference into the scene's client settings itself.
 
-In the iOS 27.0 simulator an iPhone gets the lock, loses it in the background and gets it back. Nobody has confirmed it on a phone yet. It is private API and could break with any iOS update, so it has a switch (Settings, Mouse, "Capture an external mouse"). [docs/mouse-capture-ios.md](docs/mouse-capture-ios.md) has the disassembly.
+In the iOS 27.0 simulator an iPhone gets the lock, loses it in the background and gets it back. Nobody has confirmed it on a phone yet. It is private API and could break with any iOS update, so it has a switch (Settings, Input, "Capture the Mouse"). [docs/mouse-capture-ios.md](docs/mouse-capture-ios.md) has the disassembly.
 
 ### Input
 
@@ -106,7 +106,7 @@ Tuxedo adds a direct touchscreen mode behind the hand button, for desktops with 
   <img src="docs/screenshots/plasma-display-settings.jpg" alt="Plasma's Display and Monitor page showing 2392x1200 at 200%" width="860">
 </p>
 
-The guest's display takes the phone's own size, which is 2392 x 1200 at 200% on an iPhone 18 Pro held sideways. Plug in a monitor over USB-C or an HDMI dock and the guest moves to it, at up to 4K, while the phone turns into a trackpad with the session controls. Settings in the app shows what the monitor reports and the mode Linux ended up with.
+The guest's display takes the phone's own size, which is 2392 x 1200 at 200% on an iPhone 18 Pro held sideways. Plug in a monitor over USB-C or an HDMI dock and the guest moves to it, at up to 4K, while the phone turns into a trackpad with the session controls. Settings, Engine shows what the monitor reports and the mode Linux ended up with.
 
 ### Files
 

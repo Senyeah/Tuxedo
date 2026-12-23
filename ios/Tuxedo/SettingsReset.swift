@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// Every UserDefaults key of the Tuxedo app, grouped as the new Settings groups them; tests/test_settings_reset.swift keeps it whole.
+/// Every UserDefaults key of the Tuxedo app, grouped by what they are; tests/test_settings_reset.swift keeps it whole.
 /// Only UserDefaults is touched here: no machines, files, Keychain or pairing.
 enum SettingsGroup: String, CaseIterable {
     case look, runningMachine, mouse, trackpad, keyboard
     /// Counters for hints; Reset Warnings clears them.
     case hints
-    /// Advanced > Speed.
+    /// Engine > Speed and Code Cache.
     case speed
-    /// Advanced > Allowing Linux, and the hidden keys beside it.
+    /// How Linux is allowed, and the hidden keys beside it.
     case allowingLinux
     /// What the JIT setup check and the pairing source remember.
     case permissionState
@@ -24,7 +24,7 @@ struct SettingKey: Equatable {
     var key: String
     var group: SettingsGroup
     var reset: ResetSet
-    /// Where the new Settings shows it.
+    /// Where Settings shows it.
     var place: String
 
     init(_ key: String, _ group: SettingsGroup, _ reset: ResetSet, _ place: String) {
@@ -37,30 +37,30 @@ struct SettingKey: Equatable {
 
 enum SettingsReset {
     static let keys: [SettingKey] = [
-        .init("appearance", .look, .settings, "Settings > Look"),
-        .init("tux.matchScreenColors", .look, .settings, "Settings > Look, and the running machine"),
+        .init("appearance", .look, .settings, "Settings > Appearance"),
+        .init("tux.matchScreenColors", .look, .settings, "Settings > Appearance, and the running machine"),
         .init("tux.display.brightness", .runningMachine, .settings, "Running machine"),
-        .init("tux.controls.hintsShown", .hints, .warnings, "Reset Warnings"),
-        .init("tux.trackpad.ghostShown", .hints, .warnings, "Reset Warnings"),
-        .init("tux.trackpad.haptics", .trackpad, .settings, "Settings > Trackpad"),
-        .init("tux.trackpad.motionFeel", .trackpad, .settings, "Settings > Trackpad"),
-        .init("tux.trackpad.inputMode", .trackpad, .settings, "Settings > Trackpad"),
-        .init("tux.trackpad.volumeMode", .trackpad, .settings, "Settings > Trackpad"),
-        .init("tux.trackpad.swapButtons", .trackpad, .settings, "Settings > Trackpad"),
-        .init("tux.mouse.speed", .mouse, .settings, "Settings > Mouse and Trackpad (iPad)"),
-        .init("tux.mouse.reverse", .mouse, .settings, "Settings > Mouse and Trackpad (iPad)"),
-        .init("tux.mouse.scrollSpeed", .mouse, .settings, "Settings > Mouse and Trackpad (iPad), and the running machine"),
-        .init("tux.mouse.swapRightAndMiddle", .mouse, .settings, "Settings > Mouse and Trackpad (iPad)"),
-        .init("tux.mouse.swapScrollAxes", .mouse, .settings, "Settings > Mouse, Mouse and Trackpad"),
-        .init("tux.mouse.phoneLockOff", .mouse, .settings, "Settings > Mouse (iPhone)"),
-        .init("tux.linux.keyboardFollows", .keyboard, .settings, "Settings > Keyboard"),
-        .init("tux.linux.pasteKeys", .keyboard, .settings, "Settings > Keyboard, and the running machine"),
-        .init("tux.perf.fastFlush", .speed, .neither, "Advanced > Speed"),
-        .init("tux.perf.wfiSpin", .speed, .neither, "Advanced > Speed"),
-        .init("tux.perf.superblocks", .speed, .neither, "Advanced > Speed"),
-        .init("tux.perf.codeCacheMB", .speed, .neither, "Advanced > Speed"),
-        .init("tux.jitMethod", .allowingLinux, .neither, "Advanced > Allowing Linux"),
-        .init("tux.jit.autoEnable", .allowingLinux, .neither, "Advanced > Allowing Linux"),
+        .init("tux.controls.hintsShown", .hints, .warnings, "Settings > Reset Settings > Reset Warnings"),
+        .init("tux.trackpad.ghostShown", .hints, .warnings, "Settings > Reset Settings > Reset Warnings"),
+        .init("tux.trackpad.haptics", .trackpad, .settings, "Settings > Input"),
+        .init("tux.trackpad.motionFeel", .trackpad, .settings, "Settings > Input"),
+        .init("tux.trackpad.inputMode", .trackpad, .settings, "Settings > Input"),
+        .init("tux.trackpad.volumeMode", .trackpad, .settings, "Settings > Input"),
+        .init("tux.trackpad.swapButtons", .trackpad, .settings, "Settings > Input"),
+        .init("tux.mouse.speed", .mouse, .settings, "Settings > Input (iPad)"),
+        .init("tux.mouse.reverse", .mouse, .settings, "Settings > Input (iPad)"),
+        .init("tux.mouse.scrollSpeed", .mouse, .settings, "Settings > Input, and the running machine"),
+        .init("tux.mouse.swapRightAndMiddle", .mouse, .settings, "Settings > Input (iPad)"),
+        .init("tux.mouse.swapScrollAxes", .mouse, .settings, "Settings > Input"),
+        .init("tux.mouse.phoneLockOff", .mouse, .settings, "Settings > Input (iPhone)"),
+        .init("tux.linux.keyboardFollows", .keyboard, .settings, "Settings > Input"),
+        .init("tux.linux.pasteKeys", .keyboard, .settings, "Settings > Input, and the running machine"),
+        .init("tux.perf.fastFlush", .speed, .neither, "Settings > Engine"),
+        .init("tux.perf.wfiSpin", .speed, .neither, "Settings > Engine"),
+        .init("tux.perf.superblocks", .speed, .neither, "Settings > Engine"),
+        .init("tux.perf.codeCacheMB", .speed, .neither, "Settings > Engine"),
+        .init("tux.jitMethod", .allowingLinux, .neither, "Settings > Engine"),
+        .init("tux.jit.autoEnable", .allowingLinux, .neither, "Settings > Connect When Tuxedo Opens"),
         .init("tux.jit.trollStoreAuto", .allowingLinux, .neither, "none (hidden)"),
         .init("tux.keepDebuggerAttached", .allowingLinux, .neither, "none (hidden)"),
         .init("tux.jitPairingSource", .permissionState, .neither, "none (a record)"),
@@ -130,7 +130,7 @@ enum SettingsReset {
     /// The two counters for hints.
     static var warningKeys: [String] { keys.filter { $0.reset == .warnings }.map(\.key) }
 
-    /// Appearance, color, keyboard, mouse and trackpad. Never Advanced, Linux Permission, machines or downloads.
+    /// Appearance, color, keyboard, mouse and trackpad. Never Engine, Linux Permission, machines or downloads.
     static var settingKeys: [String] { keys.filter { $0.reset == .settings }.map(\.key) }
 
     static func resetWarnings(_ defaults: UserDefaults = .standard) {
