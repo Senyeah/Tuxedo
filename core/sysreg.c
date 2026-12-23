@@ -443,7 +443,7 @@ int hv_sysreg_sys(HvCpu *cpu, uint32_t insn, uint64_t pc) {
             if (by_range && ((xt >> 46) & 3) == 2) { /* 16 KB granule */
                 npages = (((xt >> 39) & 31) + 1) << (5 * ((xt >> 44) & 3) + 1);
                 va = (uint64_t)((int64_t)((xt & 0x1fffffffffull) << (64 - 37)) >> (64 - 37 - 14));
-                /* HV_RANGE_DROP=N: ranges up to N pages are done from here too, in one pass (hv_tlbi_drop_remote_range) */
+                /* HV_RANGE_DROP=N (2048): ranges up to N pages are done from here too, in one pass (hv_tlbi_drop_remote_range) */
                 if (npages > (hv_knob[HV_K_RANGEDROP] > 32 ? (uint64_t)hv_knob[HV_K_RANGEDROP] : 32)) npages = 0;
             } else if (by_va) {
                 npages = 1;
