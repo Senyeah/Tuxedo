@@ -3,7 +3,7 @@ import Foundation
 
 /// Who holds each mouse button. The guest hears a press only when the first owner presses
 /// and a release only when the last owner lets go, so a tap during a held key cannot drop the
-/// drag. Button 0 is left, 1 is right. Pure Swift: `send` goes to the guest.
+/// drag. Button 0 is left, 1 is right, 2 is middle. Pure Swift: `send` goes to the guest.
 final class PointerButtons {
     enum Owner: Hashable {
         case key            // an on-screen key
@@ -21,7 +21,7 @@ final class PointerButtons {
     /// A key went down while fingers were on the pad: the pad's gesture is used up.
     var onGestureUsed: (() -> Void)?
 
-    private var owners: [Set<Owner>] = [[], []]
+    private var owners: [Set<Owner>] = [[], [], []]
     private(set) var padFingers = 0
     /// A key went down during this pad gesture: no tap click and no hold until all fingers lift.
     private(set) var gestureUsed = false
@@ -30,8 +30,8 @@ final class PointerButtons {
 
     func isDown(_ b: Int) -> Bool { owners.indices.contains(b) && !owners[b].isEmpty }
     func holds(_ b: Int, _ o: Owner) -> Bool { owners.indices.contains(b) && owners[b].contains(o) }
-    var keyHeld: Bool { owners[0].contains(.key) || owners[1].contains(.key) }
-    var anyDown: Bool { isDown(0) || isDown(1) }
+    var keyHeld: Bool { owners.contains { $0.contains(.key) } }
+    var anyDown: Bool { owners.contains { !$0.isEmpty } }
 
     /// Returns true when the guest heard a press.
     @discardableResult
@@ -111,6 +111,7 @@ final class PointerButtons {
     @discardableResult
     func keyboardRaised() -> Bool {
         release(1, by: .key)
+        release(2, by: .key)
         guard owners[0].contains(.key) else { return false }
         owners[0].remove(.key)
         owners[0].insert(.latch)

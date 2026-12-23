@@ -71,14 +71,12 @@ final class SessionOwner: ObservableObject {
 
     // What the screen shows; it stays across a leave and a return.
     @Published var typing = false { didSet { if !typing { keyboardFollow.closed() } } }
-    @Published var zoomed = false
+    /// 1 is off. The machine page offers SessionGeometry.zoomLevels.
+    @Published var zoom = 1.0
     @Published var zoomCentre = CGPoint(x: 0.5, y: 0.5) // where the zoomed view is, 0...1 of the guest's screen
-    @Published var controlsHidden = false
     @Published var showDetails = false
-    @Published var detailsPath: [String] = []
-    @Published var confirmStop = false
     @Published var wizard: AdditionsWizardRequest? { didSet { syncAdditionsPhase() } }
-    @Published var pendingWizard: AdditionsWizardRequest? { didSet { syncAdditionsPhase() } } // waits for Details or for the screen
+    @Published var pendingWizard: AdditionsWizardRequest? { didSet { syncAdditionsPhase() } } // waits for the machine page or for the screen
     // Linux starts on the console: U-Boot draws on the GPU at once, so "until the GPU draws" would never show it.
     @Published var consoleChoice = ConsoleChoice.screen
 
@@ -413,7 +411,7 @@ final class SessionOwner: ObservableObject {
         keyboardTask = Task { @MainActor [weak self] in await self?.followGuestKeyboard() }
     }
 
-    /// The stopped card's Start.
+    /// A start of the same machine again.
     func restart() {
         guard let m = machine, core.send(.start(m.id)) == .accepted else { return }
         beginRun()
@@ -445,8 +443,8 @@ final class SessionOwner: ObservableObject {
         guard current?.followsPhoneScreen == true, full.width > 0 else { return }
         // The keyboard raises SwiftUI's bottom inset; the window's own inset does not hold it.
         let bottom = Self.windowBottom ?? insets.bottom
-        let room = DisplayModePolicy.phoneRoom(safe: insets, windowBottom: bottom, landscape: full.width > full.height,
-                                               whole: wholeScreen(landscape: full.width > full.height))
+        let room = DisplayModePolicy.phoneRoom(window: full, safe: insets, windowBottom: bottom,
+                                               whole: wholeScreen(landscape: full.width > full.height), controls: current?.fullScreen != true)
         let mode = DisplayModePolicy.phoneMode(window: full, insets: room, nativeScale: Device.nativeScale)
         guard mode != windowMode else { return }
         TuxLog.log("display", "window \(Int(full.width))x\(Int(full.height)) pt, safe insets t\(insets.top) l\(insets.left) b\(insets.bottom) (used \(bottom)) r\(insets.right), typing \(typing), "
@@ -580,7 +578,7 @@ final class SessionOwner: ObservableObject {
 
     // MARK: Additions sheets
 
-    /// Opens the wizard now, or when Details has closed.
+    /// Opens the wizard now, or when the machine page has closed.
     func openWizard(_ request: AdditionsWizardRequest) {
         if screenClose == nil { // no screen: it waits for the return
             pendingWizard = request
@@ -608,9 +606,11 @@ final class SessionOwner: ObservableObject {
     private func run(_ machine: VirtualMachine) async {
         error = nil
         readout = EngineReadout()
-        zoomed = false
+        zoom = 1
+        #if DEBUG
+        if let text = ProcessInfo.processInfo.environment["TUX_SESSION_ZOOM"], let level = Double(text) { zoom = level }
+        #endif
         tux_vm_screen_touch_cancel()
-        controlsHidden = false
         zoomCentre = CGPoint(x: 0.5, y: 0.5)
         shutdownOverdue = false
         consoleChoice = current?.showsConsole == true ? .console : .screen
@@ -806,7 +806,6 @@ final class SessionOwner: ObservableObject {
         wizard = nil
         firstStart.end()
         additions.stop()
-        confirmStop = false
         StickyKeys.shared.releaseAll()
         HardwareKeys.releaseAll()
         HardwareMouse.shared.stop()
@@ -857,7 +856,6 @@ final class SessionOwner: ObservableObject {
         showDetails = false
         wizard = nil
         pendingWizard = nil
-        confirmStop = false
         choiceKey = nil
         machine = nil
         (vitals, lastSample, userCodeAt, guestDrew) = (nil, nil, nil, false)

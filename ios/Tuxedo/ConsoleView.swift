@@ -9,9 +9,10 @@ import SwiftTerm
 @MainActor
 final class ConsoleModel: NSObject, ObservableObject, TerminalViewDelegate {
     private(set) lazy var terminal: TerminalView = makeTerminal()
-    private(set) var cols = 80
-    private(set) var rows = 24
-    var accessory: UIView?
+    /// The key row and the page of other keys, as the machine's keyboard has them.
+    private(set) lazy var keys = KeyboardParts(sink: ConsoleKeys(model: self)) { [weak self] in self?.reloadKeys?() }
+    /// Set by the view that shows the terminal.
+    var reloadKeys: (() -> Void)?
     /// The newest output as text, for Autopilot's console-wait.
     private(set) var tail = ""
     static weak var active: ConsoleModel?
@@ -19,15 +20,13 @@ final class ConsoleModel: NSObject, ObservableObject, TerminalViewDelegate {
     private var scratch = [UInt8](repeating: 0, count: 8192)
 
     private func makeTerminal() -> TerminalView {
-        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480),
-                                font: .monospacedSystemFont(ofSize: Device.isPad ? 13 : 11, weight: .regular))
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), font: Self.font())
         view.terminalDelegate = self
         view.nativeBackgroundColor = .black
         view.nativeForegroundColor = UIColor(white: 0.86, alpha: 1)
         view.contentInsetAdjustmentBehavior = .never
         view.accessibilityLabel = "Console"
         view.accessibilityHint = "Shows the machine's text output. Type to send keys to it."
-        accessory = view.inputAccessoryView
         return view
     }
 
@@ -70,19 +69,31 @@ final class ConsoleModel: NSObject, ObservableObject, TerminalViewDelegate {
         }
     }
 
-    /// The serial line has no window size; this tells the guest ours. Only on request: it types into whatever runs.
-    func fit() {
-        write(Array("stty rows \(rows) cols \(cols)\n".utf8))
+    /// The serial line has no window size: the guest takes 80 columns, so the text's size is what makes them fit.
+    private static func font() -> UIFont {
+        let screen = UIScreen.main.bounds.size
+        let size = ConsoleFont.size(width: min(screen.width, screen.height) - 12, scale: UIScreen.main.scale, largest: Device.isPad ? 13 : 11) {
+            "W".size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: $0, weight: .regular)]).width
+        }
+        return .monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
-    private func write(_ bytes: [UInt8]) {
+    fileprivate func write(_ bytes: [UInt8]) {
         bytes.withUnsafeBufferPointer { tux_vm_console_write($0.baseAddress, $0.count) }
     }
 
     // MARK: TerminalViewDelegate
 
-    func send(source: TerminalView, data: ArraySlice<UInt8>) { write(Array(data)) }
-    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { cols = newCols; rows = newRows }
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        let held = ConsoleBytes.Modifiers(StickyKeys.shared.latch.held)
+        // A longer send is a paste or the terminal's own answer: the modifiers are for one typed key.
+        guard data.count == 1, let byte = data.first, held.ctrl || held.alt else { return write(Array(data)) }
+        write(ConsoleBytes.typed(byte, held))
+        StickyKeys.shared.used()
+    }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        TuxLog.log("console", "terminal \(newCols)x\(newRows)")
+    }
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
@@ -93,6 +104,38 @@ final class ConsoleModel: NSObject, ObservableObject, TerminalViewDelegate {
     }
     func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+/// The key row's keys as bytes on the serial line.
+private final class ConsoleKeys: KeySink {
+    private weak var model: ConsoleModel?
+    init(model: ConsoleModel) { self.model = model }
+    var isConsole: Bool { true }
+
+    func key(_ code: UInt16, down: Bool) {
+        guard down else { return }
+        MainActor.assumeIsolated {
+            guard let model else { return }
+            model.write(ConsoleBytes.key(code, ConsoleBytes.Modifiers(StickyKeys.shared.latch.held),
+                                         applicationCursor: model.terminal.terminalInputStateSnapshot()?.applicationCursor == true))
+        }
+    }
+
+    func text(_ c: Character) {
+        let held = ConsoleBytes.Modifiers(StickyKeys.shared.latch.held)
+        let bytes = Array(String(c).utf8)
+        MainActor.assumeIsolated { model?.write(bytes.count == 1 ? ConsoleBytes.typed(bytes[0], held) : bytes) }
+    }
+
+    func control(_ c: Character) {
+        guard let byte = c.asciiValue else { return }
+        StickyKeys.shared.releaseAll()
+        MainActor.assumeIsolated { model?.write(ConsoleBytes.typed(byte, ConsoleBytes.Modifiers(ctrl: true))) }
+    }
+
+    func paste(_ text: String) {
+        MainActor.assumeIsolated { Sharing.paste(text, console: true) }
+    }
 }
 
 /// The terminal on screen. It holds the keyboard while it shows; with no soft keyboard asked for, a hardware
@@ -106,6 +149,7 @@ struct ConsoleView: UIViewRepresentable {
     func updateUIView(_ host: Host, context: Context) {
         host.onTap = { typing = true }
         host.onHide = { typing = false }
+        model.keys.hide = { typing = false }
         host.apply(typing: typing)
     }
 
@@ -115,6 +159,7 @@ struct ConsoleView: UIViewRepresentable {
         private let model: ConsoleModel
         private let blank = UIView(frame: .zero)
         private var softKeyboard: Bool?
+        private var page = false
         private var hiding: NSObjectProtocol?
         var onTap: () -> Void = {}
         var onHide: () -> Void = {}
@@ -127,6 +172,7 @@ struct ConsoleView: UIViewRepresentable {
             let term = model.terminal
             term.removeFromSuperview()
             addSubview(term)
+            model.reloadKeys = { [weak self] in self?.apply(typing: self?.softKeyboard ?? false) }
             let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
             tap.cancelsTouchesInView = false
             addGestureRecognizer(tap)
@@ -162,11 +208,13 @@ struct ConsoleView: UIViewRepresentable {
         }
 
         func apply(typing: Bool) {
-            if softKeyboard != typing {
+            if !typing && model.keys.state.page { model.keys.state.page = false }
+            if softKeyboard != typing || page != model.keys.state.page {
                 softKeyboard = typing
+                page = model.keys.state.page
                 let term = model.terminal
-                term.inputView = typing ? nil : blank
-                term.inputAccessoryView = typing ? model.accessory : nil
+                term.inputView = typing ? (page ? model.keys.page : nil) : blank
+                term.inputAccessoryView = typing ? model.keys.row : nil
                 if term.isFirstResponder { term.reloadInputViews() }
             }
             focus()

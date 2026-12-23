@@ -26,14 +26,14 @@ struct PadLayoutTests {
             let l = PadLayout.make(input)
             let n = "\(name)\(labels ? " with labels" : "")"
             check(safeRect(input).contains(l.pad), "\(n): the pad is in the safe area")
-            for (k, key) in [("left", l.left), ("right", l.right)] {
+            for (k, key) in [("left", l.left), ("middle", l.middle), ("right", l.right)] {
                 check(key.w >= 44 && key.h >= 44, "\(n): the \(k) key is \(key.w) × \(key.h), under 44 pt")
                 check(l.pad.contains(key), "\(n): the \(k) key is inside the pad's outline")
             }
-            check(!l.left.overlaps(l.right), "\(n): the keys overlap")
-            check(l.left.maxX <= l.right.minX, "\(n): left is on the left")
+            check(!l.left.overlaps(l.middle) && !l.middle.overlaps(l.right), "\(n): the keys overlap")
+            check(l.left.maxX <= l.middle.minX && l.middle.maxX <= l.right.minX, "\(n): left, middle, right in order")
             let surface = PadRect(x: l.pad.x, y: l.pad.y, w: l.pad.w, h: l.grooveY - l.pad.y)
-            check(!surface.overlaps(l.left) && !surface.overlaps(l.right), "\(n): the pad surface and the keys overlap")
+            check(!surface.overlaps(l.left) && !surface.overlaps(l.middle) && !surface.overlaps(l.right), "\(n): the pad surface and the keys overlap")
             check(abs((l.pad.minX - input.safeLeft) - (input.width - input.safeRight - l.pad.maxX)) < 1e-9, "\(n): the side margins differ")
             check(l.pillY > l.pad.minY && l.pillY < l.grooveY, "\(n): the pill is on the pad, above the keys")
         }
@@ -46,10 +46,10 @@ struct PadLayoutTests {
             check(!l.side, "upright is not on its side")
             check(l.pad == PadRect(x: 8, y: 70, w: 386, h: 874 - 34 - 4 - 70), "upright pad: \(l.pad)")
             check(l.radius == 54, "the outer corner is 62 − 8")
-            check(l.left.w == 181 && l.left.h == 64, "upright key is 181 × 64: \(l.left)")
-            check(l.left.minX == l.pad.minX + 8 && l.left.maxY == l.pad.maxY - 8 && l.right.maxX == l.pad.maxX - 8,
+            check(abs(l.left.w - 141.6) < 1e-9 && abs(l.middle.w - 70.8) < 1e-9 && l.left.h == 64, "upright keys are 141.6, 70.8 and 141.6 × 64: \(l.left), \(l.middle)")
+            check(l.left.minX == l.pad.minX + 8 && l.left.maxY == l.pad.maxY - 8 && abs(l.right.maxX - (l.pad.maxX - 8)) < 1e-9,
                   "the keys are 8 pt in from the pad's sides and bottom: \(l.left), \(l.right)")
-            check(l.right.minX - l.left.maxX == 8, "the gap between the keys is the inset")
+            check(abs(l.middle.minX - l.left.maxX - 8) < 1e-9 && abs(l.right.minX - l.middle.maxX - 8) < 1e-9, "the gap between the keys is the inset")
             check(l.keyOuterRadius == 46, "a key's outer corner is the pad's, less the inset")
             check(l.pad.maxY == 874 - 38, "the key row ends 38 pt from the glass")
             check(l.pillY == 62 + 33, "the pill's centre is at the safe top + 33")

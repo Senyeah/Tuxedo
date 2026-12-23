@@ -58,10 +58,10 @@ final class PadHostView: UIView, PadSurfaceHost, PadFeedback {
     /// Stands in for the screen's corner, for a pad that is not at the screen's edges.
     var corner: Double? { didSet { if corner != oldValue { setNeedsLayout() } } }
 
-    private var keyTarget = [false, false]
-    private var keyLevel = [0.0, 0.0]
-    private var flashUntil = [0.0, 0.0]
-    private var bloomAt: [SIMD2<Double>] = [.zero, .zero]
+    private var keyTarget = [false, false, false]
+    private var keyLevel = [0.0, 0.0, 0.0]
+    private var flashUntil = [0.0, 0.0, 0.0]
+    private var bloomAt: [SIMD2<Double>] = [.zero, .zero, .zero]
     private var padFingers = Set<Int>()
     private var pillDim = 0.0
     private var lastStep: CFTimeInterval = 0
@@ -202,7 +202,7 @@ final class PadHostView: UIView, PadSurfaceHost, PadFeedback {
         let k = tuning.keys
         let touchNow = clock() // the clock that the touches arrive by, not the frame's target time
         motion.step(now: touchNow)
-        for b in 0..<2 {
+        for b in 0..<3 {
             let target = keyTarget[b] || touchNow < flashUntil[b] ? 1.0 : 0.0
             let time = target > 0 ? k.attack : k.release
             let step = dt / max(time, 1e-3)
@@ -219,15 +219,14 @@ final class PadHostView: UIView, PadSurfaceHost, PadFeedback {
         }
         // Attack eases out; the release eases out too, so the key settles.
         func ease(_ x: Double, up: Bool) -> Double { up ? 1 - pow(1 - x, 2) : pow(x, 2) }
-        let rising = [keyTarget[0] || touchNow < flashUntil[0], keyTarget[1] || touchNow < flashUntil[1]]
-        let shown = (ease(keyLevel[0], up: rising[0]), ease(keyLevel[1], up: rising[1]))
-        s.keyPress = shown
-        s.keyBloom = (bloomAt[0], bloomAt[1])
-        keys.setPress(0, shown.0)
-        keys.setPress(1, shown.1)
+        let rising = (0..<3).map { keyTarget[$0] || touchNow < flashUntil[$0] }
+        let shown = (0..<3).map { ease(keyLevel[$0], up: rising[$0]) }
+        s.keyPress = (shown[0], shown[1], shown[2])
+        s.keyBloom = (bloomAt[0], bloomAt[1], bloomAt[2])
+        for b in 0..<3 { keys.setPress(b, shown[b]) }
         s.field.dragging = buttons.isDown(0) && !buttons.holds(0, .tap)
         s.field.reduceMotion = reduceMotion
-        return scripted || moving || animating || rising[0] || rising[1] || motion.active
+        return scripted || moving || animating || rising.contains(true) || motion.active
     }
 
     /// A key's press or release, from its view or from a script.
@@ -235,7 +234,7 @@ final class PadHostView: UIView, PadSurfaceHost, PadFeedback {
         haptics.prepare()
         if down { buttons.keyDown(b) } else { buttons.keyUp(b) }
         if down { bloomAt[b] = keys.touchPoint(b) * tuning.keys.bloomFollow }
-        haptics.fire(b == 0 ? (down ? .leftKeyDown : .leftKeyUp) : (down ? .rightKeyDown : .rightKeyUp), now: clock())
+        haptics.fire(b == 1 ? (down ? .rightKeyDown : .rightKeyUp) : (down ? .leftKeyDown : .leftKeyUp), now: clock())
         keyTarget[b] = down
         surface.setNeedsFrame()
     }
@@ -243,7 +242,7 @@ final class PadHostView: UIView, PadSurfaceHost, PadFeedback {
     private func keyboardChanged(_ up: Bool) {
         if up, keyboard.fullCover > tuning.keyboard.hideAbove {
             if buttons.keyboardRaised() { haptics.fire(.holdEnd, now: clock()) }
-            keyTarget = [false, false]
+            keyTarget = [false, false, false]
         }
         surface.setNeedsFrame()
     }

@@ -151,31 +151,50 @@ struct DisplayModePolicyTests {
         precondition(target(nil, nil, mem, true) == fhd && target(nil, nil, mem, false) == nil)
         precondition(target(nil, nil, nil, true) == nil)
 
-        // phoneRoom: the keyboard never changes the guest's size; upright the picture starts at the island's bottom.
-        let phone = CGSize(width: 402, height: 874)
-        func phoneSize(_ safe: DisplayInsets, windowBottom: CGFloat, landscape: Bool = false, whole: Bool = false) -> String {
-            let window = landscape ? CGSize(width: 874, height: 402) : phone
-            let m = DisplayModePolicy.phoneMode(window: window, insets: DisplayModePolicy.phoneRoom(safe: safe, windowBottom: windowBottom,
-                                                                                                    landscape: landscape, whole: whole),
-                                                nativeScale: 3)
+        // phoneRoom: the keyboard never changes the guest's size; upright the picture starts at the island's bottom,
+        // and it ends above the control bar.
+        let phone = CGSize(width: 402, height: 874), turned = CGSize(width: 874, height: 402)
+        func room(_ window: CGSize, _ safe: DisplayInsets, _ windowBottom: CGFloat, whole: Bool = false, controls: Bool = true) -> DisplayInsets {
+            DisplayModePolicy.phoneRoom(window: window, safe: safe, windowBottom: windowBottom, whole: whole, controls: controls)
+        }
+        func phoneSize(_ safe: DisplayInsets, windowBottom: CGFloat, landscape: Bool = false, whole: Bool = false, controls: Bool = true) -> String {
+            let window = landscape ? turned : phone
+            let m = DisplayModePolicy.phoneMode(window: window, insets: room(window, safe, windowBottom, whole: whole, controls: controls), nativeScale: 3)
             return "\(m.w)x\(m.h)"
         }
+        let bar = DisplayModePolicy.barHeight
+        precondition(bar >= 44)
         let upright = DisplayInsets(top: 62, left: 0, bottom: 34, right: 0)
         let keyboardHiding = DisplayInsets(top: 62, left: 0, bottom: 56, right: 0)
         let keyboardUp = DisplayInsets(top: 62, left: 0, bottom: 336, right: 0)
-        precondition(phoneSize(upright, windowBottom: 34) == "1200x2392") // 874 - 42 - 34 pt
-        precondition(phoneSize(keyboardHiding, windowBottom: 34) == "1200x2392")
-        precondition(phoneSize(keyboardUp, windowBottom: 34) == "1200x2392")
-        precondition(DisplayModePolicy.phoneRoom(safe: upright, windowBottom: 34, landscape: false, whole: false).top == 42)
+        precondition(phoneSize(upright, windowBottom: 34) == "1200x2232") // 874 - 42 - 34 - 52 pt
+        precondition(phoneSize(keyboardHiding, windowBottom: 34) == "1200x2232")
+        precondition(phoneSize(keyboardUp, windowBottom: 34) == "1200x2232")
+        precondition(room(phone, upright, 34).top == 42 && room(phone, upright, 34).bottom == 34 + bar)
+        precondition(phoneSize(upright, windowBottom: 34, controls: false) == "1200x2392") // full screen: the bar's room is Linux's
         let notch = DisplayInsets(top: 47, left: 0, bottom: 34, right: 0)
-        precondition(DisplayModePolicy.phoneRoom(safe: notch, windowBottom: 34, landscape: false, whole: false).top == 47)
-        precondition(phoneSize(upright, windowBottom: 34, whole: true) == "1200x2616")
+        precondition(room(phone, notch, 34).top == 47)
+        precondition(room(phone, upright, 34, whole: true) == DisplayInsets(bottom: 34 + bar))
+        precondition(phoneSize(upright, windowBottom: 34, whole: true, controls: false) == "1200x2616")
         let onSide = DisplayInsets(top: 0, left: 62, bottom: 20, right: 62)
-        // On its side: 38 pt at each side and none at the bottom, between the safe area (2248x1144) and the whole screen
-        precondition(phoneSize(onSide, windowBottom: 20, landscape: true) == "2392x1200")
-        precondition(phoneSize(onSide, windowBottom: 20, landscape: true, whole: true) == "2392x1200")
+        // On its side with the rail: the full inset at each side and the full height.
+        precondition(room(turned, onSide, 20) == DisplayInsets(top: 0, left: 62, bottom: 0, right: 62))
+        precondition(phoneSize(onSide, windowBottom: 20, landscape: true) == "2248x1200")
+        precondition(phoneSize(onSide, windowBottom: 20, landscape: true, whole: true) == "2248x1200")
+        // In full screen: 38 pt at each side, as before the rail.
+        precondition(phoneSize(onSide, windowBottom: 20, landscape: true, controls: false) == "2392x1200")
         let notchSide = DisplayInsets(top: 0, left: 47, bottom: 21, right: 47)
-        precondition(DisplayModePolicy.phoneRoom(safe: notchSide, windowBottom: 21, landscape: true, whole: false).left == 47)
+        precondition(room(turned, notchSide, 21) == DisplayInsets(top: 0, left: 47, bottom: 21, right: 47))
+        // No side inset: the picture gives the rail its room.
+        precondition(room(CGSize(width: 667, height: 375), .zero, 0).right == DisplayModePolicy.railWidth)
+        precondition(room(CGSize(width: 667, height: 375), .zero, 0, controls: false) == .zero)
+
+        precondition(DisplayModePolicy.controlsPlace(window: phone, safe: upright, controls: true) == .bar)
+        precondition(DisplayModePolicy.controlsPlace(window: turned, safe: onSide, controls: true) == .rail(.island))
+        precondition(DisplayModePolicy.controlsPlace(window: turned, safe: notchSide, controls: true) == .rail(.notch))
+        precondition(DisplayModePolicy.controlsPlace(window: CGSize(width: 667, height: 375), safe: .zero, controls: true) == .rail(.plain))
+        precondition(DisplayModePolicy.controlsPlace(window: CGSize(width: 1180, height: 820), safe: .zero, controls: true) == .bar)
+        precondition(DisplayModePolicy.controlsPlace(window: turned, safe: onSide, controls: false) == .none)
 
         print("test_display_mode_policy: ok")
     }

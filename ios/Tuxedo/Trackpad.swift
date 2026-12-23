@@ -217,7 +217,7 @@ struct Trackpad: UIViewRepresentable {
                 feedback?.padReveal()
             }
             if buttons.padLifted() { feedback?.padLatchReleased() }
-            StickyKeys.shared.releaseAll()
+            StickyKeys.shared.used()
         }
 
         private func clicked(_ button: Int, at p: CGPoint) {
@@ -270,7 +270,7 @@ extension PointerButtons {
     /// The guest's mouse buttons: the pad, its keys, the volume buttons and a mouse share the owners.
     static let guest = PointerButtons { b, down in
         tux_vm_mouse_button(Int32(b), down ? 1 : 0)
-        if !down { StickyKeys.shared.releaseAll() } // a tapped ⌘, ⌥ or ⌃ is for one click
+        if !down { StickyKeys.shared.used() } // a tapped ⌘, ⌥ or ⌃ is for one click
     }
 }
 
@@ -294,11 +294,9 @@ enum TrackpadFeel {
     }
 }
 
-/// The session's pad: one surface for each PadView, and where the pad puts the tool pill.
-final class PadSession: ObservableObject {
+/// The session's pad: one surface for each PadView.
+final class PadSession {
     private(set) lazy var surface = Trackpad.Surface()
-    @Published private(set) var pill = CGPoint(x: -100, y: -100)
-    @Published private(set) var pillOpacity = 1.0
     private(set) weak var host: PadHostView?
     /// Counts the first sessions, which show the first-use stroke.
     private let ghostKey: String?
@@ -313,11 +311,6 @@ final class PadSession: ObservableObject {
         ghostIfDue()
         surface.attach(host)
         surface.keyboardUp = { [weak host] in host?.keyboardUp ?? false }
-        host.onLayout = { [weak self] l in
-            let p = CGPoint(x: l.pillX, y: l.pillY)
-            if let self, p != self.pill { self.pill = p }
-        }
-        host.onPillOpacity = { [weak self] o in self?.pillOpacity = o }
         host.haptics.prepare()
     }
 
@@ -331,20 +324,5 @@ final class PadSession: ObservableObject {
             UserDefaults.standard.set(UserDefaults.standard.integer(forKey: ghostKey) + 1, forKey: ghostKey)
             host.playGhost()
         }
-    }
-}
-
-/// The session's tools on the pad, where the pad's layout puts them.
-struct PadToolPill<Content: View>: View {
-    @ObservedObject var pad: PadSession
-    let tuning: PadTuning
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        PadPill(tuning: tuning) { content }
-            .fixedSize()
-            .position(pad.pill)
-            .opacity(pad.pillOpacity)
-            .allowsHitTesting(pad.pillOpacity > 0.05)
     }
 }

@@ -721,6 +721,21 @@ test-display-mode-policy: $(B)/test_display_mode_policy
 	$(B)/test_display_mode_policy
 .PHONY: test-display-mode-policy
 
+# The session's places: picture, pad, bar, rail, zoom and the tab of full screen.
+$(B)/test_session_layout: ios/Tuxedo/DisplayModePolicy.swift ios/Tuxedo/Session/SessionGeometry.swift tests/test_session_layout.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-session-layout: $(B)/test_session_layout
+	$<
+.PHONY: test-session-layout
+
+$(B)/test_key_model: ios/Tuxedo/Session/KeyModel.swift tests/test_key_model.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-key-model: $(B)/test_key_model
+	$<
+.PHONY: test-key-model
+
 # TS5: a touch on the Linux picture as guest units, and the slot table. Pure, no UIKit.
 $(B)/test_touch_mapping: ios/Shared/TouchMapping.swift tests/test_touch_mapping.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
