@@ -70,6 +70,8 @@ In the guest, `tux-secrets` takes the place of both kwalletd and gnome-keyring. 
 
 Tuxedo asks for Face ID, or the passcode, before a machine's screen appears. It asks once each time the app is launched, and the wallet stays open for the session. While it is open, any program running as your user in the guest can read it. `tux-secrets --import` copies an existing `.kwl` wallet across.
 
+The app also has a vault for the passwords that all your machines need. The key button on the home screen opens it. Its entries show in each machine's KDE wallet once Face ID has passed, and Linux cannot change them. A switch on the machine's Protection page turns this off. See [docs/vault.md](docs/vault.md).
+
 ### SSH
 
 The images ship without an SSH server. The wizard's SSH step installs `openssh-server` from the media, sets the port and whether passwords are accepted, adds your public key and shows you the host key fingerprints. Root login stays off.
