@@ -1850,24 +1850,10 @@ static void emit_ool(Emit *e) {
             uint32_t tlb = put_tlb_slot(e, o->t, o->addr, o->table), tag = tlb + (o->rflags & 1 ? 8 : 0);
             put(e, LDR_X(o->u, o->t, tag));
             put(e, SUB_X(o->u, o->addr, o->u));
+            put_add_imm(e, o->u, o->u, (int64_t)o->bytes - 1 - HV_TLB_ADJ); /* exactly: a page's last 15 bytes too */
             put(e, UBFM_X(o->u, o->u, HV_TLB_PAGE_BITS, 63));
-            uint32_t to_ok = e->n;
-            put(e, CBZ_X(o->u));
-            if (o->bytes <= HV_TLB_ADJ) { /* a page's last 15 bytes: check exactly */
-                put(e, LDR_X(o->u, o->t, tag));
-                put(e, SUB_X(o->u, o->addr, o->u));
-                put_add_imm(e, o->u, o->u, (int64_t)o->bytes - 1 - HV_TLB_ADJ);
-                put(e, UBFM_X(o->u, o->u, HV_TLB_PAGE_BITS, 63));
-                to_miss[nmiss++] = e->n;
-                put(e, CBNZ_X(o->u));
-                put(e, LDR_X(o->u, o->t, tlb + 24));
-                put(e, B_OP);
-                plink(e, e->n - 1, 1, o->at + 1, 0);
-            } else {
-                to_miss[nmiss++] = e->n;
-                put(e, B_OP);
-            }
-            patch_branch(&e->w[to_ok], (int64_t)e->n - to_ok);
+            to_miss[nmiss++] = e->n;
+            put(e, CBNZ_X(o->u));
             put(e, 0xb9400000u | (HV_CPU_SPWIN_CREDIT / 4) << 10 | 28 << 5 | o->u); /* ldr wU, [x28, #spwin_credit] */
             put(e, 0x51000400u | (uint32_t)o->u << 5 | o->u);                      /* sub wU, wU, #1 */
             put(e, 0xb9000000u | (HV_CPU_SPWIN_CREDIT / 4) << 10 | 28 << 5 | o->u);
