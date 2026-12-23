@@ -2,6 +2,7 @@
 /* Random page-table changes, each followed by the least TLBI that Linux may send for it (by VA, by range, by ASID, all;
    from this CPU or another), process switches and accesses on SP and on other registers, on two CPUs. Every load, store,
    fault and instruction fetch is compared with a plain model that keeps no TLB. TLBFUZZ=steps[:seed] runs more. */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,12 +62,21 @@ static uint64_t desc(uint64_t pa, int perm, int user) {
     return !perm ? 0 : pa | 1u << 10 | 3u << 8 | AP((user ? 1 : 0) | (perm == 1 ? 2 : 0)) | (user ? 1ull << 11 | 1ull << 53 : 1ull << 54);
 }
 
+static void *asleep(void *arg) { /* a CPU with something queued goes to sleep */
+    for (;;)
+        for (int i = 0; i < 2; i++)
+            if (__atomic_load_n(&m.percpu[i].req_seq, __ATOMIC_SEQ_CST) != __atomic_load_n(&m.percpu[i].ack_seq, __ATOMIC_SEQ_CST))
+                __atomic_store_n(&m.percpu[i].tlb_live, 0, __ATOMIC_SEQ_CST);
+    return arg;
+}
+
 static void sysreg(HvCpu *c, uint32_t insn, uint64_t v) {
     hv_cpu_process_requests(c); /* it would have, before its next block */
     uint64_t keep = c->x[1];
     uint32_t el = c->el;
     c->x[1] = v, c->el = 1;
-    for (int i = 0; i < 2; i++) m.percpu[i].tlb_live = 0; /* neither runs: the sender need not wait */
+    /* Neither runs. As if asleep, or as if running: then what is queued for it is not waited for only because of asleep(). */
+    for (int i = 0; i < 2; i++) __atomic_store_n(&m.percpu[i].tlb_live, upto(2), __ATOMIC_SEQ_CST);
     if (((insn >> 12) & 0xf) == 8) hv_sysreg_sys(c, insn, 0);
     else hv_sysreg_msr(c, insn, 0);
     c->x[1] = keep, c->el = el;
@@ -326,6 +336,8 @@ int main(void) {
         switch_to(i, i);
     }
 
+    pthread_t helper;
+    pthread_create(&helper, NULL, asleep, NULL);
     for (step = 0; step < steps && failures < 6; step++) {
         int i = (int)upto(2);
         switch (upto(16)) {

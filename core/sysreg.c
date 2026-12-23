@@ -469,6 +469,7 @@ int hv_sysreg_sys(HvCpu *cpu, uint32_t insn, uint64_t pc) {
                    A drop that raced a page walk or cache fill of c's (they are
                    short) is tried again a few times first. */
                 int held = 0, done = npages > 0, why = !npages ? (by_range ? 1 : 2) : 0;
+                if (npages > 32 && !__atomic_load_n(&c->pc_state->tlb_live, __ATOMIC_SEQ_CST)) done = 0; /* asleep: it does it when it wakes, and nobody waits */
                 if (done && npages > 1 && hv_knob[HV_K_RANGEDROP] > 0) {
                     int r = 0;
                     for (int t = 0; t < 4 && (r = hv_tlbi_drop_remote_range(c, va, npages, asid, &held)) == 0; t++)

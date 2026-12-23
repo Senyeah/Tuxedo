@@ -869,8 +869,14 @@ int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int a
         }
     }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    for (uint64_t i = 0; i < npages; i++)
-        if (!ijc_drop_va(target, va + (i << HV_TLB_PAGE_BITS), asid, 1)) return -1;
+    for (uint64_t i = 0; i < npages; i++) {
+        uint64_t page = va + (i << HV_TLB_PAGE_BITS);
+        if (i && asid >= 0 && !((va >> 55) & 1)) { /* the first page saw to the returns; the rest only if it cached a target there */
+            uint32_t cid = target->asid_cid[asid], chunk = (uint32_t)(page >> 25) & 255;
+            if (!cid || !(p->cid_chunks[cid][chunk >> 6] >> (chunk & 63) & 1) || !ucode_has(p, cid, page)) continue;
+        }
+        if (!ijc_drop_va(target, page, asid, 1)) return -1;
+    }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     int ok = walks_elsewhere(target, s1, __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST), va, npages) &&
              __atomic_load_n(&p->ijc_seq, __ATOMIC_SEQ_CST) == c1;

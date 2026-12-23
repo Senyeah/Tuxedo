@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 // Stage 1 walker: granules, block sizes, TTBR0/TTBR1, TBI, permissions and
 // fault codes, checked directly against hv_mmu_walk.
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -303,6 +304,14 @@ static void stack_windows(HvMachine *m) {
     e->write_tag = HV_TLB_INVALID;
     r->code_pages[pg] = 0;
 #undef BOTH
+}
+
+/* A CPU that never runs here, but counts as running until something is asked of it: then it goes to sleep. */
+static void *asleep(void *arg) {
+    HvPerCpu *p = arg;
+    while (__atomic_load_n(&p->req_seq, __ATOMIC_SEQ_CST) == __atomic_load_n(&p->ack_seq, __ATOMIC_SEQ_CST)) sched_yield();
+    __atomic_store_n(&p->tlb_live, 0, __ATOMIC_SEQ_CST);
+    return NULL;
 }
 
 /* The defaults, with no HV_ variable set, in each way a machine starts: the phone's app gives its own code memory. */
@@ -742,9 +751,14 @@ int main(void) {
             st->ent[0] = (HvTlbEntry){.read_tag = base + (40ull << 14) - HV_TLB_ADJ, .write_tag = HV_TLB_INVALID, .exec_tag = HV_TLB_INVALID};
             st->ent[1] = (HvTlbEntry){.read_tag = base + (200ull << 14) - HV_TLB_ADJ, .write_tag = HV_TLB_INVALID, .exec_tag = HV_TLB_INVALID};
             p2->nreq = 0, p2->req_flags = 0;
+            p2->tlb_live = knob; /* one that is asleep gets a big range queued whatever the setting */
             cpu.el = 1;
             cpu.x[1] = 5ull << 48 | 2ull << 46 | 0ull << 44 | 31ull << 39 | ((base >> 14) & 0x1fffffffffull); /* (31+1) << 1 = 64 pages */
+            pthread_t sleeper;
+            hv_cpu_process_requests(&cpu2);
+            if (knob) pthread_create(&sleeper, NULL, asleep, p2);
             hv_sysreg_sys(&cpu, 0xd5088221u, 0); /* tlbi rvae1is, x1 */
+            if (knob) pthread_join(sleeper, NULL); /* the CPU held a page, so it was waited for */
             int queued = p2->nreq != 0 || p2->req_flags != 0;
             checks++;
             if (queued == knob) {
@@ -768,6 +782,7 @@ int main(void) {
             }
             st->ttbr0 = 0, st->n = 0;
         }
+        p2->tlb_live = 0;
         hv_knob[HV_K_RANGEDROP] = 0;
         /* A target in the middle of a page walk (of a page in the range): raced, so it is queued instead. */
         hv_tlb_flush(&cpu2);
