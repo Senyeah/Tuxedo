@@ -43,7 +43,7 @@ static void zfree(void *p, size_t n, size_t sz) {
 }
 
 int hv_knob[HV_K_COUNT];
-static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY", "HV_IDLE_CAP", "HV_SPWIN", "HV_PIC"};
+static const char *const hv_knob_names[HV_K_COUNT] = {"HV_NO_RAS", "HV_SUPERBLOCKS", "HV_GROUPS", "HV_WFI_SPIN", "HV_FLUSH", "HV_K1", "HV_K2", "HV_K3", "HV_TLBT", "HV_JIT_CAP", "HV_RECHECK", "HV_SYNC_WAIT", "HV_RANGE_DROP", "HV_MOVIMM", "HV_PREDSTAT", "HV_WALK_LOG", "HV_HOIST_CHECK", "HV_IJC_PAGES", "HV_DNS_PROXY", "HV_IDLE_CAP", "HV_SPWIN", "HV_PIC", "HV_UNDEF"};
 
 static void knobs_init(void) {
     for (int i = 0; i < HV_K_COUNT; i++)
@@ -158,6 +158,8 @@ static int init_rest(HvMachine *m) {
     hv_knob[HV_K_SPWIN] = getenv("HV_SPWIN") ? atoi(getenv("HV_SPWIN")) : 1;
     /* A young process's user code is translated once a physical page, not once an address (HV_BLOCK_PIC); 0: never. */
     hv_knob[HV_K_PIC] = getenv("HV_PIC") ? atoi(getenv("HV_PIC")) : 16;
+    /* A word the host's CPU refuses is undefined for the guest (probe.c); 0: it is copied, and ends the host's process. */
+    hv_knob[HV_K_UNDEF] = getenv("HV_UNDEF") ? atoi(getenv("HV_UNDEF")) : 1;
     /* So the tests can run the translator these ways too (the iOS and --phone paths read them in knobs_init). */
     if (getenv("HV_SUPERBLOCKS")) hv_knob[HV_K_SUPERBLOCKS] = atoi(getenv("HV_SUPERBLOCKS"));
     /* The exact check for an access in a page's last 15 bytes, in the access's out-of-line path (code size only):

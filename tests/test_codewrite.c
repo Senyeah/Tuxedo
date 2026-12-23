@@ -17,15 +17,17 @@
 #define DATA 0x300000ull  /* 0: the count */
 #define CPUS 4
 
-__asm__(".text\n.p2align 4\n.globl _cw_writer, _cw_reader, _cw_end\n"
+__asm__(".text\n.p2align 4\n.globl _cw_writer, _cw_reader, _cw_plain, _cw_end\n"
         "_cw_writer:\n" /* x20: the function, x21: data, x22: its words, w23: n, x24: failures */
         "1:  add w23, w23, #1\n ubfx w1, w23, #0, #15\n mov w0, #0x52800000\n orr w0, w0, w1, lsl #5\n str w0, [x20]\n"
         "    dsb ish\n ic ivau, x20\n dsb ish\n isb\n stlr w1, [x21]\n blr x20\n ubfx w1, w23, #0, #15\n cmp w0, w1\n cinc x24, x24, ne\n"
         "    and w2, w23, #0xff\n2: subs w2, w2, #1\n b.gt 2b\n b 1b\n"
         "_cw_reader:\n" /* the function's n may be ahead of the count, never behind (15 bits) */
         "1:  ldar w19, [x21]\n dsb ish\n isb\n blr x20\n sub w0, w0, w19\n add x25, x25, #1\n tbz w0, #14, 1b\n add x24, x24, #1\n b 1b\n"
+        "_cw_plain:\n" /* the same with a plain load and a branch: the ISB alone orders the call after it */
+        "1:  ldr w19, [x21]\n cbz w19, 2f\n2: isb\n blr x20\n sub w0, w0, w19\n add x25, x25, #1\n tbz w0, #14, 1b\n add x24, x24, #1\n b 1b\n"
         "_cw_end:\n");
-extern const char cw_writer[], cw_reader[], cw_end[];
+extern const char cw_writer[], cw_reader[], cw_plain[], cw_end[];
 
 static HvMachine m;
 static HvCpu cpus[CPUS];
@@ -40,7 +42,7 @@ static void *kicker(void *unused) {
 }
 
 /* write: the instruction that stores w0 to [x20]. */
-static uint64_t race(const char *how, uint32_t write) {
+static uint64_t race(const char *how, uint32_t write, const char *reader) {
     uint8_t *ram[3];
     for (int i = 0; i < 3; i++) ram[i] = aligned_alloc(16384, 16384), memset(ram[i], 0, 16384);
     if (hv_machine_init(&m, 64 << 20)) return 1;
@@ -52,7 +54,7 @@ static uint64_t race(const char *how, uint32_t write) {
     for (int i = 0; i < CPUS; i++) {
         hv_cpu_reset_index(&cpus[i], &m, (uint32_t)i);
         hv_sp_switch(&cpus[i], 0, 0);
-        cpus[i].pc = CODE + (uint64_t)(i ? cw_reader - cw_writer : 0);
+        cpus[i].pc = CODE + (uint64_t)(i ? reader - cw_writer : 0);
         cpus[i].x[20] = JIT, cpus[i].x[21] = DATA;
     }
     atomic_store(&stop, 0);
@@ -74,7 +76,8 @@ static uint64_t race(const char *how, uint32_t write) {
 
 int main(void) {
     alarm(60);
-    uint64_t bad = race("STR", 0xb9000280);
-    bad += race("SWP", 0xb820829f);
+    uint64_t bad = race("STR", 0xb9000280, cw_reader);
+    bad += race("SWP", 0xb820829f, cw_reader);
+    bad += race("STR, and read by LDR and ISB,", 0xb9000280, cw_plain);
     return bad != 0;
 }
