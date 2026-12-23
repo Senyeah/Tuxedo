@@ -12,7 +12,10 @@ clients. Prints "OK ..." and exits 0, or prints "FAIL ..." and exits 1.
   locked ATTR             the device is locked: the item shows as locked and its secret does not come
   unlock-prompt ATTR      Unlock gives a prompt that completes once the device unlocks (the caller unlocks it)
   kw-write FOLDER KEY VALUE / kw-read FOLDER KEY VALUE / kw-map FOLDER KEY / kw-list FOLDER KEY
-  kw-remove FOLDER KEY / kw-locked      the KWallet API (org.kde.kwalletd6)
+  kw-remove FOLDER KEY [back] / kw-locked      the KWallet API (org.kde.kwalletd6). back: the vault's entry can show again at once
+  kw-none FOLDER KEY / kw-keep FOLDER KEY   no such entry / a remove is refused, and the entry stays
+  kw-login FOLDER KEY LOGIN PASSWORD    a map as KIO's kpasswdserver reads it
+  kw-hears FOLDER KEY                   prints LISTEN, then waits for the signals of a new entry (the caller adds it)
   kw-cross FOLDER KEY VALUE             a KWallet password shows through the Secret Service, as KF 6.14 keeps it
 """
 import os
@@ -182,7 +185,35 @@ def main():
     if step == "kw-remove":
         (rc,) = call(conn, KWD, "removeEntry", "isss", (h, args[0], args[1], APP))
         (has,) = call(conn, KWD, "hasEntry", "isss", (h, args[0], args[1], APP))
-        ok("kw remove") if rc == 0 and not has else fail("kw remove", rc)
+        ok("kw remove") if rc == 0 and (not has or "back" in args) else fail("kw remove", rc)
+    if step == "kw-none":
+        (has,) = call(conn, KWD, "hasEntry", "isss", (h, args[0], args[1], APP))
+        (v,) = call(conn, KWD, "readPassword", "isss", (h, args[0], args[1], APP))
+        (gone,) = call(conn, KWD, "keyDoesNotExist", "sss", ("kdewallet", args[0], args[1]))
+        ok("kw none") if not has and v == "" and gone else fail("kw none")
+    if step == "kw-keep":
+        try:
+            (rc,) = call(conn, KWD, "removeEntry", "isss", (h, args[0], args[1], APP))
+        except RuntimeError:  # libkf6wallet gives its caller -1 for an error reply
+            rc = -1
+        (has,) = call(conn, KWD, "hasEntry", "isss", (h, args[0], args[1], APP))
+        ok("kw remove refused") if rc != 0 and has else fail("kw keep", rc, has)
+    if step == "kw-login":
+        (gone,) = call(conn, KWD, "keyDoesNotExist", "sss", ("kdewallet", args[0], args[1]))
+        (raw,) = call(conn, KWD, "readMap", "isss", (h, args[0], args[1], APP))
+        ok("kw login map") if not gone and bytes(raw) == qmap({"login": args[2], "password": args[3]}) else fail("kw login map", len(raw))
+    if step == "kw-hears":
+        rules = [MatchRule(type="signal", interface="org.kde.KWallet", path="/modules/kwalletd6"),
+                 MatchRule(type="signal", interface="org.freedesktop.Secret.Collection")]
+        for rule in rules:
+            call(conn, DBusAddress("/org/freedesktop/DBus", bus_name="org.freedesktop.DBus", interface="org.freedesktop.DBus"), "AddMatch", "s", (rule.serialise(),))
+        with conn.filter(rules[0], bufsize=50) as kw, conn.filter(rules[1], bufsize=50) as ss:
+            print("LISTEN", flush=True)
+            conn.recv_until_filtered(ss, timeout=60)
+            while conn.recv_until_filtered(kw, timeout=60).body != ("kdewallet", args[0]):
+                pass
+        (has,) = call(conn, KWD, "hasEntry", "isss", (h, args[0], args[1], APP))
+        ok("kw hears of a new entry") if has else fail("kw hears: the entry is not there")
     if step == "kw-wildcard":  # kwalletd's readEntryList key is a wildcard pattern, "*" by default
         for k in ("w-one", "w-two", "x/y"):
             call(conn, KWD, "writePassword", "issss", (h, "Wild", k, "v-" + k, APP))

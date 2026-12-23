@@ -452,6 +452,10 @@ test-linux-secrets: $(B)/tuxvm
 test-linux-secrets-container:
 	uv run tools/linux/secrets-check.py --container
 .PHONY: test-linux-secrets test-linux-secrets-container
+# The app's vault in a real guest: older additions, then tux-guest from the tree with kwallet6 (needs a network). VAULT_ARGS=--clients: git too.
+test-linux-vault: $(B)/tuxvm $(B)/vault_files
+	uv run tools/linux/vault-check.py $(VAULT_ARGS)
+.PHONY: test-linux-vault
 
 test-vm-lifecycle: $(B)/test_vm_lifecycle
 	$(B)/test_vm_lifecycle

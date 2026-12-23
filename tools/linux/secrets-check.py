@@ -23,6 +23,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -353,7 +354,6 @@ def firewall():
 def package():
     """tux-guest's scripts: the diversions, and the wallet's unit enabled on install and on a reinstall after a
     remove, but an admin's disable kept over an upgrade."""
-    import shutil
     shutil.copytree("/t/tux-guest", "/tmp/pkg", dirs_exist_ok=True, symlinks=True)
     subprocess.run("find /tmp/pkg -type d -exec chmod 0755 {} + && find /tmp/pkg -type f -exec chmod 0644 {} + && "
                    "chmod 0755 /tmp/pkg/usr/lib/tux/* /tmp/pkg/DEBIAN/preinst /tmp/pkg/DEBIAN/postinst /tmp/pkg/DEBIAN/prerm /tmp/pkg/DEBIAN/postrm && "
@@ -431,7 +431,8 @@ class Host:
         raise Fail("secrets: tuxvm did not answer")
 
 
-def boot(args, image, store, machine, steps):
+def boot(args, image, store, machine, steps, extra=(), env=None, files=()):
+    """steps(host, need, probe, err) in one boot. extra: more tuxvm arguments. files go in the shared folder."""
     import pexpect
     sys.path.insert(0, HERE)
     import smoke
@@ -443,6 +444,8 @@ def boot(args, image, store, machine, steps):
     partuuid = open(args.image[:-4] + ".partuuid").read().strip()
     append = f"console=ttyAMA0 earlycon=pl011,0x9000000 root=PARTUUID={partuuid} rw"
     share = tempfile.mkdtemp(prefix="sec-", dir="/tmp")
+    for f in files:
+        shutil.copy(f, share)
     tmp = tempfile.mkdtemp(prefix="secrun-", dir=args.work_dir)
     err, inp = os.path.join(tmp, "stderr"), os.path.join(tmp, "input")
     open(inp, "w").close()
@@ -450,8 +453,8 @@ def boot(args, image, store, machine, steps):
     host = Host(inp, err)
     argv = ["/bin/sh", "-c", 'exec "$@" 2>"$0"', err, args.tuxvm, "--kernel", kernel, "--initrd", initrd,
             "--append", append, "--disk", image, "--ram", "2048", "--cpus", str(args.cpus), "--display", "1280x720",
-            "--share", share, "--secrets", store, "--machine-id", machine]
-    p = pexpect.spawn(argv[0], argv[1:], encoding="utf-8", codec_errors="replace", dimensions=(50, 200), env=dict(os.environ, HV_INPUT_FILE=inp))
+            "--share", share, "--secrets", store, "--machine-id", machine, *extra]
+    p = pexpect.spawn(argv[0], argv[1:], encoding="utf-8", codec_errors="replace", dimensions=(50, 200), env=dict(os.environ, HV_INPUT_FILE=inp, **(env or {})))
     try:
         login(p, None, 300)
         bus = "env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
@@ -468,6 +471,8 @@ def boot(args, image, store, machine, steps):
             out = need(f"{feed}{bus} python3 /tmp/probe.py {' '.join(a)}", f"probe {' '.join(a)}", limit)
             print("ok:", out.splitlines()[-1], flush=True)
 
+        # A console that signs in as root (tux-guest 1.11.0, no account yet) starts no session for the guest user
+        need("sudo loginctl enable-linger $USER; sudo systemctl start user@$(id -u).service; export XDG_RUNTIME_DIR=/run/user/$(id -u)")
         end = time.monotonic() + 120
         while sh(p, "systemctl --user is-active tux-secrets", 20)[0].strip() != "active":
             if time.monotonic() > end:
