@@ -956,7 +956,7 @@ const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *av
    the page). Called by hv_helper_thunk with the guest's SIMD registers live,
    so nothing here may use them (see read_desc). flags: bit 0 write, bits 2..1
    the TLB table (0 EL0 or unprivileged, 1 EL1, 2 EL1 with PAN), bits 8..3 bytes - 1,
-   bit 10 (HV_REFILL_SP) an access on SP that its window missed: move the window here. */
+   bit 9 clear: it must be aligned, bit 10 (HV_REFILL_SP) an access on SP that its window missed: move the window here. */
 static HvRam *ram_of_host(HvMachine *m, const uint8_t *host);
 
 /* Move table's window to the page e maps (want: its tag). Between walk_begin and walk_end. */
@@ -986,6 +986,7 @@ int hv_tlb_refill(HvCpu *cpu, uint64_t va, uint32_t flags) {
     int el = table ? 1 : 0;
     uint64_t off = va & PAGE_MASK;
     if (off + bytes > PAGE_MASK + 1) return 1; /* crosses into the next page: the helper */
+    if (!(flags & 1u << 9) && (va & (bytes - 1))) return 1; /* the check fails however full the TLB is: the helper raises the abort */
     /* In the page, but where the fast check cannot pass (it allows HV_TLB_ADJ bytes of every access, so a small one in a
        page's last HV_TLB_ADJ bytes misses): a refill would come straight back here. */
     if (!(flags & HV_REFILL_SP) && bytes <= HV_TLB_ADJ + 1 && off + HV_TLB_ADJ > PAGE_MASK) return 1; /* the stack's checks are exact */
