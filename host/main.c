@@ -399,6 +399,7 @@ static void folder_line(const char *line) {
 
 /* Tuxedo Additions (additions.h): --additions DIR inserts the media at boot (and again after a guest restart, which
    is a new machine), and the input file's additions lines drive it. Each guest event prints on stderr. */
+static HvSecretStore vault_store; /* --vault */
 static const char *additions_boot_dir;
 
 static void additions_event(unsigned long k, const char *json, size_t len, void *user) {
@@ -693,9 +694,12 @@ static void *input_thread(void *unused) {
             usleep(60000);
             hid_locked((uint8_t)x, 0);
         }
-        else if (!strncmp(line, "secrets", 7)) { /* "secrets lock|unlock": the app's Face ID check (testing) */
+        else if (!strncmp(line, "secrets", 7)) { /* "secrets lock|unlock|changed|vault on|vault off", as the app does (testing) */
             if (!strcmp(line + 7, " lock")) hv_secrets_set_locked(1);
             else if (!strcmp(line + 7, " unlock")) hv_secrets_set_locked(0);
+            else if (!strcmp(line + 7, " changed")) hv_secrets_changed(); /* the vault was edited */
+            else if (!strcmp(line + 7, " vault on")) hv_secrets_set_vault(&vault_store); /* the machine's switch */
+            else if (!strcmp(line + 7, " vault off")) hv_secrets_set_vault(NULL);
             fprintf(stderr, "tuxvm: secrets %s\n", hv_secrets_locked() ? "locked" : "unlocked");
         }
         else if (sscanf(line, "key %d", &x) == 1) key_press(x, 0);
@@ -1075,7 +1079,7 @@ int main(int argc, char **argv) {
     uint64_t ram_mb = 0;
     const char *firmware = NULL, *kernel = NULL, *initrd = NULL, *append = NULL, *dump_dtb = NULL;
     const char *share_folder = NULL;
-    const char *secrets_dir = NULL, *machine_id = "tuxvm";
+    const char *secrets_dir = NULL, *vault_dir = NULL, *machine_id = "tuxvm";
     int log = 1, trace = 0, no_chain = 0, gpu_accel = 0, gpu_video = 0, vcodec = 0, fs_device = 0; /* vcodec 2: and the device */
     const char *screenshot = NULL;
     uint64_t watch = 0, watch_pa = 0;
@@ -1140,6 +1144,7 @@ int main(int argc, char **argv) {
             share_folder = argv[++i];
         }
         else if (!strcmp(argv[i], "--secrets")) secrets_dir = argv[++i]; /* DIR: the wallet's items, with --share */
+        else if (!strcmp(argv[i], "--vault")) vault_dir = argv[++i]; /* DIR: items every machine sees, with --secrets */
         else if (!strcmp(argv[i], "--folder")) { /* NAME=DIR[:ro|cow|rw], as a folder from the Files app (rw if no mode) */
             if (folder_arg(argv[++i]) != 0) usage();
         }
@@ -1238,6 +1243,13 @@ int main(int argc, char **argv) {
             return 1;
         }
         hv_secrets_set_store(&store);
+        if (vault_dir) {
+            if (hv_secrets_file_vault(vault_dir, &vault_store) != 0) {
+                fprintf(stderr, "tuxvm: secrets: bad vault folder\n");
+                return 1;
+            }
+            hv_secrets_set_vault(&vault_store);
+        }
         hv_secrets_set_locked(getenv("HV_SECRETS_LOCKED") != NULL); /* no Face ID here: unlocked unless asked */
     }
     if (hv_vm_create(&vc, err, sizeof err) != 0) {

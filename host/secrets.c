@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* /.tux/secrets: the store behind a Linux guest's wallet (tux-secrets). See secrets.h and tools/linux/README.md.
 
-   GET    /state[?since=N]  "locked" or "unlocked"; with since, waits up to 25 s for a change after N.
-   GET    /items            one line per item: "ID BASE64(META)". Metadata only, so it works while locked.
+   GET    /state[?since=N]  "locked" or "unlocked"; with since, waits up to 25 s for a change after N. The number also
+                            rises when the items change on the host.
+   GET    /items            one line per item: "ID BASE64(META)". Metadata only, so it works while locked. The
+                            machine's own first, then the vault's, which show only while unlocked.
    GET    /items/ID         the secret. 423 while locked.
-   PUT    /items/ID         "BASE64(META)\n" then the secret. 423 while locked.
-   DELETE /items/ID         423 while locked.
+   PUT    /items/ID         "BASE64(META)\n" then the secret. 423 while locked. Always the machine's own item.
+   DELETE /items/ID         423 while locked, 403 for an item that only the vault has.
 
    Nothing here logs a secret or metadata. */
 #include "secrets.h"
@@ -26,8 +28,8 @@
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static pthread_mutex_t store_mu = PTHREAD_MUTEX_INITIALIZER; /* one store call at a time */
-static HvSecretStore store;
-static int have_store;
+static HvSecretStore store, vault;
+static int have_store, have_vault;
 static char scope[HV_SECRET_ID_MAX + 1];
 static int locked = 1;
 static unsigned long seq = 1;
@@ -47,6 +49,22 @@ void hv_secrets_set_store(const HvSecretStore *s) {
     have_store = s != NULL;
     if (s) store = *s;
     pthread_mutex_unlock(&store_mu);
+}
+
+void hv_secrets_changed(void) {
+    pthread_mutex_lock(&mu);
+    seq++;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&mu);
+}
+
+void hv_secrets_set_vault(const HvSecretStore *v) {
+    pthread_mutex_lock(&store_mu);
+    int differs = have_vault != (v != NULL);
+    have_vault = v != NULL;
+    if (v) vault = *v;
+    pthread_mutex_unlock(&store_mu);
+    if (differs) hv_secrets_changed();
 }
 
 int hv_secrets_set_scope(const char *machine_id) {
@@ -124,6 +142,7 @@ const char *hv_secrets_reason(int status) {
     case 201: return "Created";
     case 204: return "No Content";
     case 400: return "Bad Request";
+    case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 413: return "Payload Too Large";
@@ -147,7 +166,16 @@ typedef struct Listing {
     size_t len, cap;
     int count, found;
     const char *want; /* an id to look for */
+    size_t own; /* the vault's items follow: skip an id in the first own bytes */
 } Listing;
+
+/* The id starts one of the lines. */
+static int listed(const Listing *l, const char *id) {
+    size_t n = strlen(id);
+    for (const char *p = l->s, *end = l->s + l->own; p && p < end; p = memchr(p, '\n', (size_t)(end - p)), p = p ? p + 1 : p)
+        if ((size_t)(end - p) > n && !memcmp(p, id, n) && p[n] == ' ') return 1;
+    return 0;
+}
 
 static void listing_add(void *arg, const char *id, const void *meta, size_t meta_len) {
     Listing *l = arg;
@@ -157,6 +185,7 @@ static void listing_add(void *arg, const char *id, const void *meta, size_t meta
         if (!strcmp(id, l->want)) l->found = 1;
         return;
     }
+    if (listed(l, id)) return;
     size_t need = l->len + strlen(id) + 1 + (meta_len + 2) / 3 * 4 + 2;
     if (need > l->cap) {
         size_t cap = need * 2;
@@ -168,6 +197,12 @@ static void listing_add(void *arg, const char *id, const void *meta, size_t meta
     b64_encode(meta, meta_len, l->s + l->len);
     l->len += strlen(l->s + l->len);
     l->s[l->len++] = '\n';
+}
+
+/* The vault has this id. With store_mu held. */
+static int in_vault(const char *machine, const char *id) {
+    Listing l = {.want = id};
+    return have_vault && vault.list(vault.ctx, machine, listing_add, &l) == HV_SECRET_OK && l.found;
 }
 
 static void state_get(const char *query, HvSecretsReply *out) {
@@ -222,6 +257,10 @@ void hv_secrets_handle(const char *method, const char *path, const char *query, 
         Listing l = {0};
         pthread_mutex_lock(&store_mu);
         int rc = s.list(s.ctx, machine, listing_add, &l);
+        if (have_vault && !is_locked && (rc == HV_SECRET_OK || rc == HV_SECRET_NOT_FOUND)) {
+            l.own = l.len;
+            vault.list(vault.ctx, machine, listing_add, &l); /* a failure must not hide the machine's own */
+        }
         pthread_mutex_unlock(&store_mu);
         out->status = store_status(rc);
         if (rc == HV_SECRET_NOT_FOUND) out->status = 200; /* nothing stored yet */
@@ -256,6 +295,7 @@ void hv_secrets_handle(const char *method, const char *path, const char *query, 
         size_t n = 0;
         pthread_mutex_lock(&store_mu);
         int rc = s.read(s.ctx, machine, id, &secret, &n);
+        if (rc == HV_SECRET_NOT_FOUND && have_vault) rc = vault.read(vault.ctx, machine, id, &secret, &n);
         pthread_mutex_unlock(&store_mu);
         out->status = store_status(rc);
         if (rc == HV_SECRET_OK) {
@@ -270,8 +310,10 @@ void hv_secrets_handle(const char *method, const char *path, const char *query, 
     if (del) {
         pthread_mutex_lock(&store_mu);
         int rc = s.remove(s.ctx, machine, id);
+        int shared = (rc == HV_SECRET_OK || rc == HV_SECRET_NOT_FOUND) && in_vault(machine, id);
         pthread_mutex_unlock(&store_mu);
-        out->status = rc == HV_SECRET_OK ? 204 : store_status(rc);
+        out->status = rc == HV_SECRET_OK ? 204 : rc == HV_SECRET_NOT_FOUND && shared ? 403 : store_status(rc);
+        if (rc == HV_SECRET_OK && shared) hv_secrets_changed(); /* the vault's item shows again */
         return;
     }
     const char *nl = body ? memchr(body, '\n', len) : NULL;
@@ -306,11 +348,13 @@ void hv_secrets_handle(const char *method, const char *path, const char *query, 
 
 typedef struct FileStore {
     char dir[PATH_MAX];
+    int flat; /* no folder for each machine */
 } FileStore;
 
 static int file_path(FileStore *f, const char *sc, const char *id, char *out, size_t cap) {
     if (!hv_secrets_valid_id(sc) || (id && !hv_secrets_valid_id(id))) return -1;
-    int n = id ? snprintf(out, cap, "%s/%s/%s", f->dir, sc, id) : snprintf(out, cap, "%s/%s", f->dir, sc);
+    const char *sub = f->flat ? "." : sc;
+    int n = id ? snprintf(out, cap, "%s/%s/%s", f->dir, sub, id) : snprintf(out, cap, "%s/%s", f->dir, sub);
     return n < 0 || (size_t)n >= cap ? -1 : 0;
 }
 
@@ -416,5 +460,13 @@ int hv_secrets_file_store(const char *dir, HvSecretStore *out) {
         return -1;
     }
     *out = (HvSecretStore){f, file_list, file_read, file_write, file_remove};
+    return 0;
+}
+
+int hv_secrets_file_vault(const char *dir, HvSecretStore *out) {
+    if (hv_secrets_file_store(dir, out) != 0) return -1;
+    ((FileStore *)out->ctx)->flat = 1;
+    out->write = NULL;
+    out->remove = NULL;
     return 0;
 }

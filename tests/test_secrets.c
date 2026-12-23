@@ -83,6 +83,138 @@ static void *lock_later(void *arg) {
     return NULL;
 }
 
+/* How often an id starts a line of the last list. */
+static int lines_of(const char *id) {
+    int n = 0;
+    for (const char *p = resp_body; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : p)
+        n += !strncmp(p, id, strlen(id)) && p[strlen(id)] == ' ';
+    return n;
+}
+
+static int list(void) { return req("GET", "/.tux/secrets/items", NULL); }
+
+static int del(const char *id) {
+    char target[256];
+    snprintf(target, sizeof target, "/.tux/secrets/items/%s", id);
+    return req("DELETE", target, NULL);
+}
+
+static int says(const char *text) { return resp_len == strlen(text) && !memcmp(resp_body, text, resp_len); }
+
+static unsigned long state_seq(void) {
+    struct sockaddr_un sa = {.sun_family = AF_UNIX};
+    strcpy(sa.sun_path, sock_path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    connect(fd, (struct sockaddr *)&sa, sizeof sa);
+    const char *q = "GET /.tux/secrets/state HTTP/1.1\r\nConnection: close\r\n\r\n";
+    write(fd, q, strlen(q));
+    char r[1024] = {0};
+    size_t have = 0;
+    ssize_t got;
+    while (have < sizeof r - 1 && (got = read(fd, r + have, sizeof r - 1 - have)) > 0) have += (size_t)got;
+    close(fd);
+    const char *h = strstr(r, "X-Tux-Seq: ");
+    return h ? strtoul(h + strlen("X-Tux-Seq: "), NULL, 10) : 0;
+}
+
+static void write_shared(const HvSecretStore *all, const char *id, const char *meta, const char *secret) {
+    check("a vault file", all->write(all->ctx, "vault", id, meta, strlen(meta), secret, strlen(secret)), HV_SECRET_OK);
+}
+
+/* The app's vault beside two machines' own items. */
+static void vault_checks(const char *dir) {
+    char own_dir[128], vault_dir[160];
+    snprintf(own_dir, sizeof own_dir, "%s/own", dir);
+    snprintf(vault_dir, sizeof vault_dir, "%s/all/vault", dir);
+    HvSecretStore own, all, vault;
+    char all_dir[128];
+    snprintf(all_dir, sizeof all_dir, "%s/all", dir);
+    hv_secrets_file_store(own_dir, &own);
+    hv_secrets_file_store(all_dir, &all);
+    write_shared(&all, "i.login.v1", "{}", "SHARED-ONE");
+    write_shared(&all, "i.login.v2", "{}", "SHARED-TWO");
+    check("the vault's folder", hv_secrets_file_vault(vault_dir, &vault), 0);
+    check("a vault cannot be written", vault.write == NULL && vault.remove == NULL, 1);
+    hv_secrets_set_store(&own);
+    hv_secrets_set_scope("vault-a");
+    hv_secrets_set_locked(0);
+    check("own item of a", put("i.login.a1", "e30=", "OWN-A", 5), 201);
+
+    check("no vault: list", list(), 200);
+    check("no vault: only its own", lines_of("i.login.a1") == 1 && lines_of("i.login.v1") == 0, 1);
+    check("no vault: no read", get("i.login.v1"), 404);
+
+    unsigned long before = state_seq();
+    hv_secrets_set_vault(&vault);
+    check("the switch raises the number", state_seq() > before, 1);
+    before = state_seq();
+    hv_secrets_set_vault(&vault);
+    check("the same again does not", state_seq() == before, 1);
+    check("vault: list", list(), 200);
+    check("vault: both", lines_of("i.login.a1") == 1 && lines_of("i.login.v1") == 1 && lines_of("i.login.v2") == 1, 1);
+    check("vault: its own first", !strncmp(resp_body, "i.login.a1 ", 11), 1);
+    check("vault: no secret in the list", strstr(resp_body, "SHARED") == NULL, 1);
+    check("vault: read", get("i.login.v1"), 200);
+    check("vault: its value", says("SHARED-ONE"), 1);
+
+    /* Locked: the vault does not show at all, and the machine's own items list as before. */
+    hv_secrets_set_locked(1);
+    check("locked: list", list(), 200);
+    check("locked: own items only", lines_of("i.login.a1") == 1 && lines_of("i.login.v1") == 0 && lines_of("i.login.v2") == 0, 1);
+    check("locked: no read of the vault", get("i.login.v1"), 423);
+    check("locked: no secret in the answer", strstr(resp_body, "SHARED") == NULL, 1);
+    check("locked: no write", put("i.login.v1", "e30=", "x", 1), 423);
+    check("locked: no delete", del("i.login.v1"), 423);
+    hv_secrets_set_locked(0);
+
+    /* The guest cannot change or delete an entry: a write makes the machine's own copy. */
+    check("delete of an entry", del("i.login.v1"), 403);
+    check("delete of an entry: it stays", get("i.login.v1") == 200 && says("SHARED-ONE"), 1);
+    check("write over an entry", put("i.login.v1", "e30=", "CHANGED-BY-A", 12), 201);
+    check("write over an entry: a reads its own", get("i.login.v1") == 200 && says("CHANGED-BY-A"), 1);
+    list();
+    check("write over an entry: one line", lines_of("i.login.v1"), 1);
+    void *raw = NULL;
+    size_t n = 0;
+    check("write over an entry: the vault keeps its value", vault.read(vault.ctx, "vault-a", "i.login.v1", &raw, &n) == HV_SECRET_OK && n == 10 && !memcmp(raw, "SHARED-ONE", 10), 1);
+    free(raw);
+
+    /* Another machine: the shared entries with the vault's values, and nothing of the first machine. */
+    hv_secrets_set_scope("vault-b");
+    check("machine b: list", list(), 200);
+    check("machine b: the vault, not a's item", lines_of("i.login.v1") == 1 && lines_of("i.login.v2") == 1 && lines_of("i.login.a1") == 0, 1);
+    check("machine b: the vault's value", get("i.login.v1") == 200 && says("SHARED-ONE"), 1);
+    check("machine b: not a's", get("i.login.a1"), 404);
+
+    hv_secrets_set_scope("vault-a");
+    before = state_seq();
+    check("delete the copy", del("i.login.v1"), 204);
+    check("delete the copy: the vault's value is back", get("i.login.v1") == 200 && says("SHARED-ONE"), 1);
+    check("delete the copy: the guest hears of it", state_seq() > before, 1);
+    before = state_seq();
+    check("delete an own item", del("i.login.a1"), 204);
+    check("delete an own item: no news", state_seq() == before, 1);
+    check("delete an unknown item", del("i.login.none"), 404);
+
+    before = state_seq();
+    hv_secrets_changed();
+    check("an edit in the app raises the number", state_seq(), (long)before + 1);
+
+    /* The vault's items do not count for the machine's limit, and a broken vault does not hide its own items. */
+    check("own item again", put("i.login.a2", "e30=", "OWN-2", 5), 201);
+    HvSecretStore broken = {NULL, own.list, own.read, NULL, NULL};
+    broken.ctx = all.ctx; /* its folder for this machine does not exist */
+    hv_secrets_set_vault(&broken);
+    check("a broken vault: list", list(), 200);
+    check("a broken vault: own items", lines_of("i.login.a2"), 1);
+    hv_secrets_set_vault(NULL);
+    check("the switch is off: no entry", list() == 200 && lines_of("i.login.v2") == 0, 1);
+    check("the switch is off: no read", get("i.login.v2"), 404);
+    hv_secrets_set_store(NULL);
+    hv_secrets_set_scope(NULL);
+    hv_secrets_set_locked(1);
+}
+
 int main(void) {
     char dir[] = "/tmp/tux-secrets-XXXXXX";
     if (!mkdtemp(dir)) return 1;
@@ -118,6 +250,8 @@ int main(void) {
         hv_secrets_set_scope(NULL);
         hv_secrets_set_locked(1);
     }
+
+    vault_checks(dir);
 
     check("no store: no endpoint", req("GET", "/.tux/secrets/state", NULL), 404);
     HvSecretStore store;
@@ -248,23 +382,7 @@ int main(void) {
     struct timeval a, b;
     gettimeofday(&a, NULL);
     char target[64];
-    unsigned long since = 0;
-    {
-        /* The current seq is in the header; read it with a fresh request. */
-        struct sockaddr_un sa = {.sun_family = AF_UNIX};
-        strcpy(sa.sun_path, sock_path);
-        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        connect(fd, (struct sockaddr *)&sa, sizeof sa);
-        const char *q = "GET /.tux/secrets/state HTTP/1.1\r\nConnection: close\r\n\r\n";
-        write(fd, q, strlen(q));
-        char r[1024] = {0};
-        size_t have = 0;
-        ssize_t got;
-        while (have < sizeof r - 1 && (got = read(fd, r + have, sizeof r - 1 - have)) > 0) have += (size_t)got;
-        close(fd);
-        const char *h = strstr(r, "X-Tux-Seq: ");
-        since = h ? strtoul(h + strlen("X-Tux-Seq: "), NULL, 10) : 0;
-    }
+    unsigned long since = state_seq();
     snprintf(target, sizeof target, "/.tux/secrets/state?since=%lu", since);
     check("long poll: status", req("GET", target, NULL), 200);
     gettimeofday(&b, NULL);

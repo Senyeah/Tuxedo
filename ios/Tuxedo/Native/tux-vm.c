@@ -487,6 +487,8 @@ void tux_vm_secrets(const HvSecretStore *store, const char *machine_id) {
     hv_secrets_set_scope(machine_id);
 }
 void tux_vm_secrets_set_locked(int locked) { hv_secrets_set_locked(locked); }
+void tux_vm_secrets_vault(const HvSecretStore *vault) { hv_secrets_set_vault(vault); }
+void tux_vm_secrets_changed(void) { hv_secrets_changed(); }
 
 int tux_vm_take_brightness_request(double *level) {
     if (!lock_running()) return 0;

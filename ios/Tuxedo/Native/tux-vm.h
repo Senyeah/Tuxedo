@@ -142,6 +142,9 @@ int tux_vm_take_volume_request(double *level, int *muted);
    none. Locked until the session's Face ID check passes. Any time. */
 void tux_vm_secrets(const HvSecretStore *store, const char *machine_id);
 void tux_vm_secrets_set_locked(int locked);
+/* The app's vault beside the machine's own items, or NULL; and the items changed, so a running guest looks again. */
+void tux_vm_secrets_vault(const HvSecretStore *vault);
+void tux_vm_secrets_changed(void);
 
 /* The size the guest is told its screen is. Before tux_vm_boot_linux. */
 void tux_vm_set_display(uint32_t width, uint32_t height);

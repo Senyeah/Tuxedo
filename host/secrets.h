@@ -29,6 +29,12 @@ typedef struct HvSecretStore {
 
 /* The store is copied; NULL removes it. */
 void hv_secrets_set_store(const HvSecretStore *store);
+/* Items the app shares with every machine (list and read only; the scope they get is the machine's id), beside the
+   machine's own while unlocked. The guest cannot change them: a write over one makes the machine's own item with the
+   same id, which hides it. NULL for none. */
+void hv_secrets_set_vault(const HvSecretStore *vault);
+/* The items changed on the host: a guest that waits on /state reads the list again. */
+void hv_secrets_changed(void);
 /* The running machine's id ([A-Za-z0-9._-], 1 to 64), or NULL for none: then the endpoint is not there.
    Returns -1 for a bad id (and clears the scope). */
 int hv_secrets_set_scope(const char *machine_id);
@@ -40,6 +46,8 @@ int hv_secrets_valid_id(const char *id);
 
 /* A folder of files, one per item (dir/scope/id, mode 0600): tuxvm and the tests. */
 int hv_secrets_file_store(const char *dir, HvSecretStore *out);
+/* The same files with no folder for each machine (dir/id), to list and read: a vault. */
+int hv_secrets_file_vault(const char *dir, HvSecretStore *out);
 
 /* The HTTP side, for share.c. path is what follows "/.tux/secrets" ("", "/state", "/items", "/items/ID"). */
 typedef struct HvSecretsReply {
