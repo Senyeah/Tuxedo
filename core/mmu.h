@@ -52,6 +52,8 @@ static inline uint32_t hv_ijc_index(uint64_t tag) {
 static inline uint32_t hv_ijc_key(uint64_t va, uint64_t salt) {
     return (uint32_t)(((va >> 14) * 0x9e3779b97f4a7c15ull ^ (salt >> 48) * 0xc2b2ae3d27d4eb4full) >> 44);
 }
+/* From any thread: cpu's next return misses its table, and a miss checks exit_req. */
+void hv_ret_drop_remote(HvCpu *cpu);
 /* Forget one address space's cached user targets. */
 void hv_ijc_drop_asid(HvCpu *cpu, uint16_t asid);
 /* TTBR0 changed: use the new address space's user entries. */

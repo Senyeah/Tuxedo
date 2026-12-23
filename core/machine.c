@@ -413,7 +413,8 @@ void hv_cpu_wake(HvCpu *cpu) {
 void hv_machine_kick_all(HvMachine *m) {
     if (m->stats_interval) m->stats.kick_src[2]++;
     for (int i = 0; i < m->ncpus; i++)
-        if (m->cpus[i]) __atomic_store_n(&m->cpus[i]->exit_req, 1, __ATOMIC_SEQ_CST);
+        if (m->cpus[i] && __atomic_exchange_n(&m->cpus[i]->exit_req, 1, __ATOMIC_SEQ_CST) && __atomic_load_n(&m->percpu[i].active, __ATOMIC_RELAXED))
+            hv_ret_drop_remote(m->cpus[i]); /* the last kick was not seen yet: a loop of predicted returns never looks */
     __asm__ volatile("sev" ::: "memory");
 }
 

@@ -288,6 +288,11 @@ static int ret_new_remote(HvCpu *cpu, int kernel) {
     return 1;
 }
 
+void hv_ret_drop_remote(HvCpu *cpu) {
+    ret_new_remote(cpu, 0);
+    ret_new_remote(cpu, 1);
+}
+
 void hv_ijc_switch(HvCpu *cpu) {
     int asid = current_asid(cpu);
     ret_new(cpu, 0); /* a switch forgets the old process's returns: its frames miss once at worst */
