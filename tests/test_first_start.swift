@@ -925,6 +925,7 @@ struct FirstStartTests {
         t.ack(); t.step(0, .running); t.step(0, .failed, "x", code: "apt"); t.step(1, .skipped); t.step(2, .skipped); t.done(ok: false)
         check("tools failed twice: the plan has no failed step", t.saved.steps.allSatisfy { $0.status != .failed } && t.saved.isOpen)
         check("tools failed twice: the saved issue carries the reason", t.issue == .some(.setupNeedsAttention) && t.detail == "A program could not be installed.")
+        check("tools failed twice: the live page says it is not finished", t.runner.sheet?.headline == "Setup is not finished")
         let sheet = SetupSheet.saved(plan: t.saved, machineName: "M", passwordMissing: false, reason: t.detail)
         check("tools failed twice: the list shows a sheet with the reason", sheet != nil && sheet?.reason == "A program could not be installed." && sheet?.primary == .tryAgain)
         check("tools failed twice: the rows have final states", sheet?.rows.map(\.state) == [.done, .done, .pending, .pending])
@@ -1230,6 +1231,8 @@ struct FirstStartTests {
         let h = SetupSheet.saved(plan: half, machineName: "M", passwordMissing: false)!
         check("stopped", h.headline == "Setup stopped" && h.summary == "Linux and your account work." && h.skip.button == "Skip These Steps")
         let pw = SetupSheet.saved(plan: plan(), machineName: "M", passwordMissing: true)!
+        let tools = SetupSheet.saved(plan: plan(), machineName: "M", passwordMissing: false, reason: "A program could not be installed.")!
+        check("a saved problem is not \"not started\"", tools.headline == "Setup is not finished")
         check("no password: the warning stays", pw.headline == "Setup is not finished" && pw.accountOpenNote != nil && pw.skip.message == FirstStartText.skipMessage)
     }
 

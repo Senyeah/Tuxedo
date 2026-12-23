@@ -48,6 +48,7 @@ struct MachineInstallBody: View {
         .task(id: id) { await measure() }
         .modifier(CancelInstallAlert(name: machine.name, info: installer.cancelInfo(id), isPresented: $confirmCancel) { deleteFile in
             installer.cancel(id, deleteFile: deleteFile)
+            if c.selection == id { c.selection = nil } // its page has nothing left to show
             left()
         })
     }

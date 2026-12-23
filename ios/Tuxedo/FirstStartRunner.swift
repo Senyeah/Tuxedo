@@ -884,11 +884,13 @@ struct SetupSheet: Equatable {
         } else if accountDone, open == [FirstStartPlan.sshStep], failed {
             headline = FirstStartText.sshNotSet
             summary = FirstStartText.onlySSHMissing
-        } else if attention == .stepFailed, self.reason == nil, plan.steps.allSatisfy({ $0.status == .pending && $0.attempts == 0 }) {
+        } else if attention == .stepFailed, reason == nil, !rows.contains(where: { $0.reason != nil }),
+                  plan.steps.allSatisfy({ $0.status == .pending && $0.attempts == 0 }) {
             headline = FirstStartText.notStarted
             summary = FirstStartText.startsAtFirstStart
         } else {
-            headline = failed || attention.map { $0 != .stepFailed } == true ? FirstStartText.notFinished : FirstStartText.stopped
+            let problem = failed || reason != nil || rows.contains { $0.reason != nil } || attention.map { $0 != .stepFailed } == true
+            headline = problem ? FirstStartText.notFinished : FirstStartText.stopped
             switch attention {
             case .noAnswer?: summary = FirstStartText.startedNoAnswer
             case .toolsNotReady?, .jobNotSent?: summary = FirstStartText.linuxStarted
