@@ -194,6 +194,85 @@ Mac. Every switch is now read there too.
 - **Fix:** the loop counts from the start of the range, because its end is 0. No Linux mapping there is known.
 - **Risk:** low.
 
+### 15. Code of one process led into another process's page
+
+- **Where:** `chain` in `core/dispatch.c`.
+- **Evidence:** a block left through an exit that was not linked yet, and another CPU moved the page (a copy on write) before
+  the next block was found. The exit was then linked into the new page, and each process with the old page followed it.
+  Address-free blocks (finding 1) made it possible between processes that map the page at different addresses.
+- **Fix:** an exit is linked only to a block in its own physical page.
+- **Risk:** low. `tests/test_smc.c` moves the page at exactly that moment.
+
+### 16. A CPU kept old code after another CPU changed it
+
+- **Where:** `hv_phys_write` in `core/machine.c`, `lookup` in `core/dispatch.c`, `hv_tlb_protect_code_page` in `core/mmu.c`.
+- **Evidence:** the translations went before the bytes were written, so another CPU could translate the old bytes in between
+  and keep them: 8 of 38,014 patches in a guest. Two CPUs could also make a page code at once, and one of them translated
+  before the writers had lost the page. And a store that had passed its check when the page became code landed unseen: a CPU's
+  thread stopped at that point left the old code in use 300 times of 300. Linux and guest JITs leave out `IC IVAU` (DIC), so
+  nothing came later to put it right.
+- **Fix:** the translations go once, after each write. A page is code only when every TLB has lost its write permission, and
+  when each CPU that had it has left its block.
+- **Result (measured):** 0 old calls in 1.8 billion, with 1.2 million writes. Node.js, a JVM and LuaJIT take the same time.
+  The other way, to hide DIC and drop translations at each `IC IVAU`, made `exec` 7% slower and was not needed.
+- **What a guest can still see:** a CPU that does not synchronize (ISB or an exception) may run the old instruction until its
+  next checked branch, as the architecture allows.
+- **Risk:** low. `tests/test_codewrite.c`, `tests/test_code_late.c`. **Off:** `HV_CODE_NOWAIT=1` (unsafe).
+
+### 17. A CPU stayed in a page after another CPU's TLBI of it
+
+- **Where:** `hv_tlbi_drop_remote_va` in `core/mmu.c`.
+- **Evidence:** a CPU was asked to leave only if its fetch entry was still in the TLB, and a data page 256 MB away takes that
+  entry's slot. A loop then ran the old page until the next kick.
+- **Fix:** the filter of cached branch targets says whether the CPU ran code there. The sender waits for it, as in finding 12.
+- **Risk:** low.
+
+### 18. An instruction that the host refuses ended the machine
+
+- **Where:** `translate_one` in `core/translate.c`, `core/probe.c`.
+- **Evidence:** the translator copies data processing, SIMD and floating point as they are. One unallocated word in an
+  unprivileged program raised SIGILL in the host's process. So did `LDP` of one register twice, and an exception that the
+  guest had enabled in FPCR.
+- **Fix:** a word that is not on a short list of common encodings runs once, alone, with every register at an address where
+  nothing is mapped. If the host's CPU refuses it, it is undefined for the guest, and it never gets into a block. So the
+  address and the registers of the guest's exception are exact. FPCR's trap enables read as 0, as on a CPU without them.
+- **Result (measured):** 200,000 random words in a guest gave the same answers as on the Mac. A boot asks fewer than 2000
+  times.
+- **Not covered:** while a debugger is attached to the app, the word is copied as before, because the debugger would get the
+  signal.
+- **Risk:** low. `tests/test_hostfault.c`. **Off:** `HV_UNDEF=0` (unsafe).
+
+### 19. ERET worked in user programs
+
+- **Where:** `translate_one` in `core/translate.c`.
+- **Evidence:** `ERET` at EL0 went to `ELR_EL1` with the rights in `SPSR_EL1`, which can be the kernel's.
+- **Fix:** it is undefined.
+- **Risk:** low.
+
+### 20. Code rewritten at one address got slower each time
+
+- **Where:** `lookup` in `core/dispatch.c`.
+- **Evidence:** each dead translation stayed in the bucket of its address, and each lookup walked them all. 20,000 rewrites
+  took 8 s.
+- **Fix:** they leave the bucket when a new one enters it.
+- **Result (measured):** the `jit` test takes 35% less time.
+- **Risk:** low.
+
+### 21. A loop made of returns could not be stopped
+
+- **Where:** `hv_machine_kick_all` in `core/machine.c`.
+- **Evidence:** `bl .+4; ret` in a program held its CPU for ever, because a predicted return does not look for requests.
+- **Fix:** a kick that finds the last one unseen empties the CPU's return tables, and a return that misses them looks.
+- **Risk:** low.
+
+### 22. Late timers and requests
+
+- **Where:** `wait_for_interrupt` and `run_loop` in `core/dispatch.c`.
+- **Evidence:** the host ends a long sleep late, by up to 5 ms, or 75 ms on an efficiency core. A request to a CPU whose thread
+  lost its core between two reads waited up to 1 ms.
+- **Fix:** a sleep towards a timer ends early and then sleeps the rest. The requests are read again after a kick is taken.
+- **Risk:** low. `tests/test_idle.c`, `tests/test_wake.c`.
+
 ## Before and after
 
 All the changes together, measured with `engine-bench.py --ref`: 4 CPUs, the least of 6 rounds in 2 boots, in ms. The tests
@@ -239,29 +318,47 @@ Computation in registers and in memory copies runs as before. The gains are in t
 
 ## Proposals
 
-1. **Instructions that the host refuses.** The translator copies data processing, SIMD and floating point as they are. If the
-   host's CPU has no such instruction, it raises SIGILL and the machine ends. One unallocated word in a guest program does it,
-   and so does a jump into data. In a scan of random words, about 70% of those in the copied groups were refused. A fix must
-   check each word when it is translated, or turn the host's signal into the guest's abort. `ERET` at EL0 must also be
-   undefined; today it goes to where the last exception return went.
-2. **Waiting CPUs that sleep (`HV_SYNC_WAIT=1`).** It makes no difference on ten fast cores. With six guest CPUs on two it
+1. **Waiting CPUs that sleep (`HV_SYNC_WAIT=1`).** It makes no difference on ten fast cores. With six guest CPUs on two it
    may. It needs a comparison on the phone.
-3. **Guest memory through the host's page tables.** The guest and the host both use 16 KB pages, so user memory could be
+2. **Guest memory through the host's page tables.** The guest and the host both use 16 KB pages, so user memory could be
    mapped at a fixed distance and need no check at all. It is the only way to reach native memory speed (`memcpy` takes 2.1
    times as long as native). It needs a fault handler, thousands of mappings and more address space than iOS may give, and
    only a phone can test it.
-4. **Hardware access and dirty flags.** Without them Linux takes a fault to mark a page used or written after it cleared the
+3. **Hardware access and dirty flags.** Without them Linux takes a fault to mark a page used or written after it cleared the
    flag. The page walker could set them. The gain is small unless the guest swaps, and an error loses data.
-5. **CSSC, HBC and WFxT for the guest.** The A20 Pro has them and an M4 Pro lacks the first two, so a Mac here cannot test
+4. **CSSC, HBC and WFxT for the guest.** The A20 Pro has them and an M4 Pro lacks the first two, so a Mac here cannot test
    them. Debian does not build for them.
-6. **Recursion through a loop.** If two overlapping blocks contain the same call, the return table holds only the later
+5. **Recursion through a loop.** If two overlapping blocks contain the same call, the return table holds only the later
    one's return point, and an outer return mispredicts. A recursive test takes twice as long as it should. Real programs did
    not show it.
-7. **Fewer locks in the interrupt controller.** Each interrupt takes the GIC's lock four or five times and looks at every
+6. **Fewer locks in the interrupt controller.** Each interrupt takes the GIC's lock four or five times and looks at every
    CPU each time. At 250 interrupts a second that is under 0.5% of the CPU's time (measured).
-8. **A store under way when its page becomes code.** A CPU's store that was checked before another CPU translated the page for
-   the first time lands after it, and nothing drops the translation. `tests/test_code_late.c` shows that the old instruction
-   stays in use. `lookup` must wait for each CPU that could write the page.
+7. **Single step in the guest.** `MDSCR_EL1.SS` is stored and does nothing, so `gdb` in the guest cannot step or go on from a
+   breakpoint. Upstream has the same gap.
+8. **Guests with 4 KB pages.** Links between blocks take 16 KB at an address as one piece of memory. A 4 KB kernel does not
+   start (see the README). If one ever does, its user code needs `HV_PIC=0` and links within 4 KB.
+
+## Switches
+
+Each is an environment variable that is read when the machine starts. The first group is on unless it is set, and may be
+turned off to compare.
+
+| Switch | Effect | Safe |
+| --- | --- | --- |
+| `HV_PIC=0` | Finding 1 off | Yes |
+| `HV_NO_FAST_RESUME=1` | Finding 2 off | Yes |
+| `HV_SPWIN=0` | Finding 3 off | Yes |
+| `HV_NO_TLBI_RANGE=1` | Finding 4 off | Yes |
+| `HV_RANGE_DROP=0` | Ranges over 32 pages are queued for the other CPUs | Yes, slow when CPUs outnumber cores |
+| `HV_IDLE_CAP=-1` | Finding 5 off | Yes |
+| `HV_HOIST_CHECK=0` | Finding 7 off | Yes |
+| `HV_NO_NEW_ID=1` | Finding 9's new features hidden | Yes |
+| `HV_NO_RAS=1`, `HV_SUPERBLOCKS=1`, `HV_MOVIMM=1`, `HV_TLBT=0`, `HV_JIT_CAP=N` | Other ways to translate, to compare | Yes |
+| `HV_GROUPS=1`, `HV_SYNC_WAIT=1` | Measured and left off | Not tested enough to ship |
+| `HV_TLBI_NOWAIT=1` | Finding 12 off | **No: a write can land in another process's memory** |
+| `HV_CODE_NOWAIT=1` | Finding 16's wait off | **No: old code can stay in use** |
+| `HV_UNDEF=0` | Finding 18 off | **No: a guest program can end the machine** |
+| `HV_K2=1` | One part for each block | **No: wrong code in long blocks** |
 
 ## Upstream
 
