@@ -244,6 +244,60 @@ static void patched_by_another(void) {
     hv_machine_free(&m);
 }
 
+/* ---- a page that another CPU moves while this one loops in it ---- */
+
+static uint32_t loop_flag_at;
+static void *mover(void *root) {
+    uint32_t *flag = words(5) + loop_flag_at;
+    usleep(2000);
+    map((uint64_t)(uintptr_t)root, 0x10000000ull, PAGE(1), RO);
+    int r = 0;
+    while ((r = hv_tlbi_drop_remote_va(&cpu, 0x10000000ull, 1)) == 0) {}
+    if (r < 0) hv_cpu_post_tlbi(&cpu, 0, 8, 3, 1, 1ull << 48 | 0x10000000ull >> 12);
+    __atomic_store_n(flag, 1, __ATOMIC_SEQ_CST);
+    return NULL;
+}
+/* far: the loop also reads a page whose TLB slot is the code's (256 MB on), so the code's own entry is gone. */
+static void moved_in_loop(int pic, int far) {
+    int bad = 0;
+    static const uint32_t loop[] = {
+        0xb9400141, /* 0: ldr w1, [x10] */
+        0xf9400165, /* ldr x5, [x11] */
+        0x34ffffc1, /* cbz w1, 0 */
+        0xd5033fdf, /* isb */
+        0xd2800020, /* movz x0, #page + 1 */
+        0xd65f03c0,
+    };
+    begin();
+    hv_knob[HV_K_PIC] = pic;
+    for (int pg = 0; pg < 2; pg++) memcpy(words(pg), loop, sizeof loop), words(pg)[4] = 0xd2800000u | (uint32_t)(pg + 1) << 5;
+    uint64_t root = table();
+    map(root, STOP_VA, PAGE(8), RO), map(root, 0x20000000ull, PAGE(6), RW), map(root, 0x28008000ull, PAGE(5), RW);
+    for (int i = 0; i < 20; i++) {
+        map(root, 0x10000000ull, PAGE(0), RO);
+        if (cpu.sctlr_el1 & 1) hv_tlb_flush(&cpu);
+        enter(root, 1, 0x10000000ull);
+        loop_flag_at = (uint32_t)i;
+        if (!far) map(root, 0x20000000ull + P, PAGE(6), RW);
+        words(5)[100] = 1;
+        for (int k = 0; k < 2; k++) { /* so that every exit in the page is chained */
+            cpu.x[10] = 0x28008000ull + 400, cpu.x[11] = 0x20000000ull + (far ? 0 : P);
+            hv_run(&cpu);
+            enter(root, 1, 0x10000000ull);
+        }
+        cpu.x[10] = 0x28008000ull + 4u * (uint32_t)i;
+        pthread_t t;
+        pthread_create(&t, NULL, mover, (void *)(uintptr_t)root);
+        hv_run(&cpu);
+        pthread_join(t, NULL);
+        bad += cpu.x[0] != 2;
+    }
+    char what[120];
+    snprintf(what, sizeof what, "a CPU stayed in a page after another CPU's TLBI of it: %d of 20%s, HV_PIC=%d", bad, far ? ", its fetch entry evicted" : "", pic);
+    check(!bad, what);
+    hv_machine_free(&m);
+}
+
 /* ---- a word of data in a page with code: an aligned store is seen whole ---- */
 
 static const uint32_t word_writer[] = {
@@ -336,6 +390,10 @@ static void *words_apart(void *k) {
     whole_words();
     return NULL;
 }
+static void *moves_in_loop(void *k) {
+    moved_in_loop((intptr_t)k & 2 ? 16 : 0, (intptr_t)k & 1);
+    return NULL;
+}
 static void *returns(void *k) {
     return_loop((int)(intptr_t)k);
     return NULL;
@@ -356,6 +414,7 @@ int main(void) {
     for (int i = 0; i < 4; i++) apart(moves, i);
     for (int i = 0; i < (int)(sizeof stores / sizeof stores[0]) << 4; i++)
         if ((i >> 1 & 3) != 3) apart(store_case, i);
+    for (int i = 0; i < 4; i++) apart(moves_in_loop, i);
     apart(patched, 0);
     apart(words_apart, 0);
     apart(returns, 0);
