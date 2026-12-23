@@ -91,6 +91,8 @@ struct MachineFileTests {
         let m = MachineList.read(Data(realRecord.utf8))!.machines[0]
         var machine = m
         machine.onClose = .shutDown
+        machine.textScale = 2.5
+        machine.fullScreen = true
         machine.requireFaceID = .eachLaunch
         machine.screenWidth = 1920
         machine.screenHeight = 1080
@@ -99,7 +101,7 @@ struct MachineFileTests {
         let info = MachineFolder.exportInfo(machine)
         check("format 2", info["format"] as? Int == 2)
         for kept in ["name", "ramMB", "guestUser", "osName", "cpus", "screenWidth", "screenHeight", "screenFollowsExternal", "lastExternalScreen",
-                     "wholeScreen", "accel", "video", "encode", "touchInput", "onClose", "requireFaceID", "forwards", "folders"] {
+                     "wholeScreen", "accel", "video", "encode", "touchInput", "onClose", "requireFaceID", "textScale", "fullScreen", "forwards", "folders"] {
             check("exports \(kept)", info[kept] != nil)
         }
         for left in ["id", "added", "lastUsed", "diskBytes", "additionsReport", "additionsPromptDismissed", "issue", "install", "bookmark"] {
@@ -111,7 +113,7 @@ struct MachineFileTests {
         let returned = file.machine(diskBytes: 123, fallbackName: "x", fallbackRAMMB: 1)
         check("it comes back with its settings", returned.name == "Work Debian" && returned.ramMB == 6144 && returned.cpus == 4 && returned.touchInput == true
               && returned.accel == true && returned.video == true && returned.encode == false && returned.osName == "Debian 13" && returned.guestUser == "tux"
-              && returned.onClose == .shutDown && returned.requireFaceID == .eachLaunch && returned.wholeScreen == true
+              && returned.textScale == 2.5 && returned.fullScreen == true && returned.onClose == .shutDown && returned.requireFaceID == .eachLaunch && returned.wholeScreen == true
               && returned.screenWidth == 1920 && returned.lastExternalScreen == m.lastExternalScreen && returned.diskBytes == 123)
         check("new id, no dates, no report", returned.id != m.id && returned.lastUsed == nil && returned.additionsReport == nil && returned.issue == nil)
         check("forwards come back with new ids", returned.forwards?.count == 1 && returned.forwards?[0].phonePort == 2222 && returned.forwards?[0].guestPort == 22
@@ -177,13 +179,13 @@ struct MachineFileTests {
         let read = MachineList.read(Data(json.utf8))!
         check("unknown enum values keep the record", read.machines.count == 1 && read.unreadable.isEmpty)
         let m = read.machines[0]
-        check("they read as the safe values (ask, and the stricter Face ID)", m.onClose == .askMe && m.requireFaceID == .everyReturn && m.issue?.reason == .other)
+        check("they read as the safe values (keep running, and the stricter Face ID)", m.onClose == .keepRunning && m.requireFaceID == .everyReturn && m.issue?.reason == .other)
         check("each launch asks once, every return does not", RequireFaceID.eachLaunch.once && !RequireFaceID.everyReturn.once)
 
         // an issue: a fix for each reason, and what can be dismissed
         let fixes: [MachineIssue.Reason: MachineIssue.Fix?] = [.noInternet: .tryAgain, .stoppedAtStart: .details, .folderUnreadable: .fixFolders,
             .lowStorage: .freeUpSpace, .needsNewerTuxedo: nil, .restartForSetup: .restartNow, .restartForAdditions: .restartNow,
-            .setupStopped: .start, .setupNeedsAttention: .show, .setupNeedsPassword: .changeAccountDetails, .other: nil]
+            .setupStopped: .start, .setupNeedsAttention: .show, .setupNeedsPassword: .changeAccountDetails, .stoppedByItself: .start, .other: nil]
         for reason in MachineIssue.Reason.allCases {
             check("fix for \(reason)", MachineIssue(reason).fix == fixes[reason]!)
         }

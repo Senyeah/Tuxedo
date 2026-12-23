@@ -11,8 +11,11 @@ final class SessionOwner: ObservableObject {
 
     /// What in the saved machine decides a Linux guest's size.
     struct ScreenChoiceKey: Equatable {
-        var width: Int?, height: Int?, external: Bool?, whole: Bool?
-        init(_ m: VirtualMachine) { (width, height, external, whole) = (m.screenWidth, m.screenHeight, m.screenFollowsExternal, m.wholeScreen) }
+        var width: Int?, height: Int?, external: Bool?, whole: Bool?, full: Bool?, scale: Double
+        init(_ m: VirtualMachine) {
+            (width, height, external, whole, full) = (m.screenWidth, m.screenHeight, m.screenFollowsExternal, m.wholeScreen, m.fullScreen)
+            scale = TextScale.clamped(m.textScale)
+        }
     }
 
     enum ConsoleChoice { case screen, console }
@@ -47,6 +50,12 @@ final class SessionOwner: ObservableObject {
     private(set) var framesOut: UInt64 { get { readout.framesOut } set { readout.framesOut = newValue } }
     private(set) var framesIn: UInt64 { get { readout.framesIn } set { readout.framesIn = newValue } }
     @Published private(set) var log: [String] = []
+    /// Load, memory and network of the last second. nil until the second look.
+    @Published private(set) var vitals: Vitals?
+    /// Linux has drawn since this start: the start screen can go.
+    @Published private(set) var guestDrew = false
+    private var lastSample: VitalsSample?
+    private var userCodeAt: (time: TimeInterval, frames: UInt64)?
     @Published private(set) var started = Date()
     @Published private(set) var thermalState = ProcessInfo.processInfo.thermalState
     @Published private(set) var helperRunning = false
@@ -93,8 +102,6 @@ final class SessionOwner: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var authTask: Task<Void, Never>?
     private var choiceKey: ScreenChoiceKey?
-    /// Debug: the next leave keeps the machine.
-    private var keepOnLeave = false
     /// Closes the screen that shows the session (the root's `running`); nil while the screen is away.
     private var screenClose: (() -> Void)?
 
@@ -113,11 +120,48 @@ final class SessionOwner: ObservableObject {
         let d = zip(host, lastHost).map { $0 &- $1 }
         let flushes = perf[6] >= lastFlushes ? perf[6] - lastFlushes : perf[6] // a new machine counts from 0
         lastHost = host
+        let memory = Self.memory()
+        let sample = VitalsSample(at: ProcessInfo.processInfo.systemUptime, cpuMS: host[0], guestMS: Array(host[6..<(6 + min(Int(host[5]), host.count - 6))]),
+                                  framesIn: framesIn, framesOut: framesOut, usedMB: memory.used, freeMB: memory.free)
+        vitals = lastSample.flatMap { Vitals.between($0, sample, heat: heat.rawValue) }
+        lastSample = sample
         lastFlushes = perf[6]
         let cpus = (0..<min(Int(host[5]), Int(TUX_VM_HOST_N) - 6)).map { String(d[6 + $0]) }.joined(separator: " ")
         TuxLog.log("host", "cpu \(d[0]) ms, on performance cores \(d[0] > 0 ? d[1] * 100 / d[0] : 0)%, guest cpus \(cpus) ms, "
                      + "stalls \(d[2]) (\(d[3]) ms), thermal \(Self.thermalLabel(heat)), low power \(lowPower ? "on" : "off"), "
                      + "full flushes \(flushes), memory warnings \(memoryWarnings)")
+    }
+
+    /// The app's footprint, which iOS judges it by, and what it can still take.
+    static func memory() -> (used: Int, free: Int) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let rc = withUnsafeMutablePointer(to: &info) { p in
+            p.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return (rc == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : 0, Int(max(tux_available_memory(), 0) >> 20))
+    }
+
+    private func liveRecord(_ id: UUID) -> LiveRecord {
+        let m = Self.memory()
+        return LiveRecord(machine: id, started: started, seen: Date(), usedMB: m.used, freeMB: m.free, heat: thermalState.rawValue)
+    }
+
+    /// The last launch ended with a machine running: the machine says so once.
+    func readLastLaunch() {
+        guard let r = LiveRecord.read() else { return }
+        LiveRecord.write(nil)
+        Machines.shared.setLastRun(r.lastRun, of: r.machine)
+        Machines.shared.setIssue(.stoppedByItself, of: r.machine)
+        TuxLog.log("session", "the last launch ended with a machine running: \(r.lastRun.cause.rawValue), used \(r.usedMB) MB, free \(r.freeMB) MB")
+    }
+
+    /// The first picture after user code runs. A console guest draws none: three seconds stand in.
+    private func noteDrawing() {
+        guard userCode, !guestDrew else { return }
+        let now = ProcessInfo.processInfo.systemUptime, frames = tux_vm_gpu_frames()
+        guard let since = userCodeAt else { userCodeAt = (now, frames); return }
+        if frames != since.frames || now - since.time > 3 || consoleShown { guestDrew = true }
     }
 
     private init() {
@@ -241,7 +285,7 @@ final class SessionOwner: ObservableObject {
         if externalMode != nil {
             return DisplayModePolicy.guestScale(shortSide: min(mode.w, mode.h), isPhone: false, requested: display.isRemote ? display.externalScale : nil)
         }
-        return current?.followsPhoneScreen == true ? 2 : 1
+        return current?.followsPhoneScreen == true ? TextScale.clamped(current?.textScale) : 1
     }
 
     static func thermalLabel(_ state: ProcessInfo.ThermalState) -> String {
@@ -299,8 +343,6 @@ final class SessionOwner: ObservableObject {
         screenClose = nil
         releaseScreenInput()
         guard core.machine == id else { return }
-        let keep = keepOnLeave
-        keepOnLeave = false
         switch SessionMachine.leave(from: core.phase) {
         case .nothing:
             break
@@ -308,14 +350,9 @@ final class SessionOwner: ObservableObject {
             core.send(.leaveScreen)
             endSession()
         case .keepRunning:
-            if keep || core.phase == .shuttingDown || core.phase == .forceStopped {
-                core.send(.leaveScreen)
-                TuxLog.log("session", "screen left, phase \(core.phase)")
-            } else { // as the old view: tear down the session, leave the engine as it is
-                TuxLog.log("session", "screen left a live machine (\(core.phase)): session ended, engine untouched")
-                core.send(.abandon)
-                endSession()
-            }
+            core.send(.leaveScreen)
+            typing = false
+            TuxLog.log("session", "screen left, phase \(core.phase)")
         }
     }
 
@@ -351,6 +388,7 @@ final class SessionOwner: ObservableObject {
     private func startSession(_ m: VirtualMachine) {
         guard Machines.shared.startRefusal(m.id) == nil, core.send(.start(m.id)) == .accepted else { return } // a job holds the disk
         machine = m
+        Machines.shared.clearIssue(of: m.id, reason: .stoppedByItself)
         gate = Self.makeGate()
         gate.apply(current?.requireFaceID) // the machine's own field (nil: once for each launch, as before)
         inactive = scenePhase != .active
@@ -368,6 +406,7 @@ final class SessionOwner: ObservableObject {
         guard let m = machine else { return }
         error = nil // before the first frame: a stale stopped card must not show
         readout = EngineReadout()
+        (vitals, lastSample, userCodeAt, guestDrew) = (nil, nil, nil, false)
         runTask?.cancel()
         keyboardTask?.cancel()
         runTask = Task { @MainActor [weak self] in await self?.run(m) }
@@ -431,7 +470,7 @@ final class SessionOwner: ObservableObject {
     private func screenChoiceChanged() {
         guard core.machine != nil else { return }
         if let lastWindow { windowChanged(lastWindow) } // the phone mode may be stale after a fixed size
-        applyLinuxScreen()
+        applyLinuxScreen(rescale: true)
     }
 
     /// The target for the saved choice and the screens there now, sent through the follower.
@@ -444,7 +483,7 @@ final class SessionOwner: ObservableObject {
         TuxLog.log("display", "linux screen choice -> guest \(mode.map { "\($0.w)x\($0.h)" } ?? "phone mode")\(display.isRemote ? " (iPad, scale \(display.externalScale.map { "\($0)" } ?? "auto"))" : "")")
         guard var f = follower else { return } // before boot, run() reads it
         let delay = display.isRemote ? ModeFollower.remoteDelay : ModeFollower.externalDelay
-        let pending = f.externalDisplay(mode, now: ProcessInfo.processInfo.systemUptime, delay: delay, rescale: rescale && display.isRemote)
+        let pending = f.externalDisplay(mode, now: ProcessInfo.processInfo.systemUptime, delay: delay, rescale: rescale && (display.isRemote || mode == nil))
         follower = f
         schedule(pending)
     }
@@ -692,7 +731,7 @@ final class SessionOwner: ObservableObject {
             if state == 2 {
                 engineStopped()
                 let outcome = tux_vm_exit_outcome()
-                let asked = core.phase == .shuttingDown
+                let asked = core.phase == .shuttingDown || core.phase == .forceStopped
                 let stop: StopOutcome
                 switch outcome {
                 case Int32(TUX_VM_OUTCOME_SHUTDOWN.rawValue): stop = .shutdown
@@ -700,18 +739,25 @@ final class SessionOwner: ObservableObject {
                 case Int32(TUX_VM_OUTCOME_HOST_STOP.rawValue): stop = .hostStop
                 default: stop = .error
                 }
-                core.send(.engineExited(stop, canStart: tux_vm_can_start() != 0))
+                let canStart = tux_vm_can_start() != 0, reason = String(cString: tux_vm_exit_reason())
+                if !(stop == .restart && canStart) {
+                    record(machine.id, asked: asked || stop == .shutdown, reason: reason)
+                    core.send(.leaveScreen) // no card: the list says how it ended
+                }
+                core.send(.engineExited(stop, canStart: canStart))
+                TuxLog.log("session", "the engine stopped (\(stop)): \(reason)")
                 if core.phase == .off {
+                    let close = screenClose
                     endSession()
-                    if asked && stop == .shutdown { screenClose?() } // the person asked for it: no stopped card
+                    close?()
                     break
                 }
-                TuxLog.log("session", "showing stopped machine: \(String(cString: tux_vm_exit_reason()))")
                 if core.phase == .starting { beginRun() } // restart
                 break
             }
             tick += 1
             logHost(heat)
+            if tick % 10 == 1 { LiveRecord.write(liveRecord(machine.id)) }
             if tick % 10 == 0 {
                 let gpuFrames = tux_vm_gpu_frames()
                 TuxLog.log("perf", "blocks/s \(String(format: "%.0f", blocksPerSecond)), GPU frames/10s \(gpuFrames &- lastGPUFrames), "
@@ -740,8 +786,17 @@ final class SessionOwner: ObservableObject {
                     core.send(.guestRan)
                     debugScheduleLeave()
                 }
+                noteDrawing()
             }
         }
+    }
+
+    private func record(_ id: UUID, asked: Bool, reason: String) {
+        var run = liveRecord(id).lastRun
+        run.cause = asked ? .asked : .engine
+        run.detail = asked ? nil : reason
+        Machines.shared.setLastRun(run, of: id)
+        if !asked { Machines.shared.setIssue(.stoppedByItself, detail: reason, of: id) }
     }
 
     /// The engine is at state 2: everything the running guest had goes, the card or the list takes over.
@@ -805,6 +860,8 @@ final class SessionOwner: ObservableObject {
         confirmStop = false
         choiceKey = nil
         machine = nil
+        (vitals, lastSample, userCodeAt, guestDrew) = (nil, nil, nil, false)
+        LiveRecord.write(nil)
         TuxLog.log("session", "session ended")
     }
 
@@ -924,10 +981,9 @@ final class SessionOwner: ObservableObject {
     static let debugReturn = Notification.Name("tux.session.debug-return")
     private var debugScheduled = false
 
-    /// Leaves the screen with the machine kept, and comes back after `away` seconds.
+    /// Leaves the screen and comes back after `away` seconds.
     func debugLeaveAndReturn(away: TimeInterval) {
         guard core.machine != nil else { return }
-        keepOnLeave = true
         NotificationCenter.default.post(name: Self.debugLeave, object: nil)
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(away * 1e9))

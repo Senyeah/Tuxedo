@@ -511,6 +511,7 @@ final class Machines: ObservableObject {
         machine.additionsPromptDismissed = old.additionsPromptDismissed
         machine.install = old.install
         machine.issue = old.issue
+        machine.lastRun = old.lastRun
         machine.firstStart = old.firstStart
         if MachineName.problem(machine.name) != nil { machine.name = old.name }
         modify(machine.id) { $0 = machine }
@@ -565,6 +566,11 @@ final class Machines: ObservableObject {
     func setIssue(_ reason: MachineIssue.Reason, detail: String? = nil, of id: UUID) {
         guard let m = existing(id), m.issue?.reason != reason || m.issue?.dismissed == true || m.issue?.detail != detail else { return }
         modify(id) { $0.issue = MachineIssue(reason, detail: detail) }
+        persist()
+    }
+
+    func setLastRun(_ run: LastRun, of id: UUID) {
+        modify(id) { $0.lastRun = run }
         persist()
     }
 

@@ -96,7 +96,7 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var additionsPromptDismissed: Bool?
     /// Linux: install state (InstallQueue); missing means whole.
     var install: InstallState?
-    /// What happens when the person leaves the running machine. Missing: ask.
+    /// What happens when the person leaves the running machine. Missing: it keeps running.
     var onClose: OnClose?
     /// How often Face ID is asked. Missing: once for each launch of the app.
     var requireFaceID: RequireFaceID?
@@ -106,6 +106,12 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var firstStart: FirstStartPlan?
     /// Linux gets a swap disk at /dev/vda0, from free storage (Tuxedo Additions turns it on). Missing: off.
     var swapDisk: Bool?
+    /// The scale Linux draws at on the phone's own screen (TextScale). Missing: 2.
+    var textScale: Double?
+    /// The control bar is away and Linux has its room. Missing: off.
+    var fullScreen: Bool?
+    /// How the last session ended, with its last figures. Missing: never ran, or ran before this was kept.
+    var lastRun: LastRun?
 
     var directory: URL { MachinePaths.directory(for: id) }
     var disk: URL { directory.appendingPathComponent("disk.img") }
@@ -117,6 +123,47 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     /// disk.img's size as the guest sees it (the file is sparse, so this is not what it takes on flash).
     var logicalDiskBytes: Int64 {
         (try? FileManager.default.attributesOfItem(atPath: disk.path)[.size] as? Int64) ?? diskBytes
+    }
+}
+
+/// The end of a session. Only an end nobody asked for shows it.
+struct LastRun: Codable, Equatable, Hashable {
+    enum Cause: String, Codable {
+        case asked, engine, tuxedoClosed, memory
+
+        init(from decoder: Decoder) throws {
+            let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+            self = Self(rawValue: raw) ?? .engine
+        }
+    }
+
+    var cause: Cause
+    var started: Date
+    var ended: Date
+    var usedMB: Int
+    /// What Tuxedo could still take. 0: unknown.
+    var freeMB: Int
+    /// ProcessInfo.ThermalState.
+    var heat: Int
+    /// The engine's own words.
+    var detail: String?
+
+    var seconds: TimeInterval { max(ended.timeIntervalSince(started), 0) }
+    var limitMB: Int? { freeMB > 0 ? usedMB + freeMB : nil }
+
+    /// iOS says nothing when it ends an app: little room at the last look points to memory.
+    static func closedCause(usedMB: Int, freeMB: Int) -> Cause {
+        freeMB > 0 && Double(freeMB) < Double(usedMB + freeMB) * 0.08 ? .memory : .tuxedoClosed
+    }
+}
+
+/// The scales the phone's own screen offers.
+enum TextScale {
+    static let choices: [Double] = [1, 1.5, 2, 2.5, 3]
+    static let standard = 2.0
+    static func clamped(_ v: Double?) -> Double {
+        guard let v, v.isFinite else { return standard }
+        return choices.min { abs($0 - v) < abs($1 - v) } ?? standard
     }
 }
 
@@ -200,7 +247,7 @@ enum OnClose: String, Codable, CaseIterable {
 
     init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        self = Self(rawValue: raw) ?? .askMe
+        self = Self(rawValue: raw) ?? .keepRunning
     }
 }
 
@@ -223,6 +270,7 @@ struct MachineIssue: Codable, Equatable, Hashable {
         case noInternet, stoppedAtStart, folderUnreadable, lowStorage, needsNewerTuxedo
         case restartForSetup, restartForAdditions
         case setupStopped, setupNeedsAttention, setupNeedsPassword
+        case stoppedByItself
         case other
 
         init(from decoder: Decoder) throws {
@@ -253,7 +301,7 @@ struct MachineIssue: Codable, Equatable, Hashable {
         case .lowStorage: return .freeUpSpace
         case .needsNewerTuxedo, .other: return nil
         case .restartForSetup, .restartForAdditions: return .restartNow
-        case .setupStopped: return .start
+        case .setupStopped, .stoppedByItself: return .start
         case .setupNeedsAttention: return .show
         case .setupNeedsPassword: return .changeAccountDetails
         }
@@ -578,6 +626,8 @@ struct MachineFile: Codable, Equatable {
     var touchInput: Bool?
     var onClose: OnClose?
     var requireFaceID: RequireFaceID?
+    var textScale: Double?
+    var fullScreen: Bool?
     var forwards: [ExportedForward]?
     var folders: [ExportedFolder]?
 
@@ -602,6 +652,8 @@ struct MachineFile: Codable, Equatable {
         touchInput = c.lenient(Bool.self, .touchInput)
         onClose = c.lenient(OnClose.self, .onClose)
         requireFaceID = c.lenient(RequireFaceID.self, .requireFaceID)
+        textScale = c.lenient(Double.self, .textScale)
+        fullScreen = c.lenient(Bool.self, .fullScreen)
         forwards = c.lenientList(ExportedForward.self, .forwards)
         folders = c.lenientList(ExportedFolder.self, .folders)
     }
@@ -625,6 +677,8 @@ struct MachineFile: Codable, Equatable {
         touchInput = machine.touchInput
         onClose = machine.onClose
         requireFaceID = machine.requireFaceID
+        textScale = machine.textScale
+        fullScreen = machine.fullScreen
         forwards = machine.forwards.map { $0.map { ExportedForward(name: $0.name, phonePort: $0.phonePort, guestPort: $0.guestPort, enabled: $0.enabled) } }
         folders = machine.folders.map { $0.map { ExportedFolder(name: $0.name, mode: $0.mode, location: $0.displayPath) } }
     }
@@ -646,6 +700,8 @@ struct MachineFile: Codable, Equatable {
         m.touchInput = touchInput
         m.onClose = onClose
         m.requireFaceID = requireFaceID
+        m.textScale = textScale
+        m.fullScreen = fullScreen
         m.forwards = forwards.flatMap { $0.isEmpty ? nil : $0.map { PortForward(name: $0.name, phonePort: $0.phonePort, guestPort: $0.guestPort, enabled: $0.enabled) } }
         m.folders = folders.flatMap { $0.isEmpty ? nil : $0.map { SharedFolder(name: $0.name, bookmark: Data(), mode: $0.mode, displayPath: $0.location, lost: true) } }
         return m

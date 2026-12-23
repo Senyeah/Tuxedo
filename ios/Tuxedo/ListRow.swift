@@ -132,6 +132,7 @@ enum ListRow {
         case .setupNeedsAttention: return .setupNeedsAttention
         case .setupNeedsPassword: return .setupNeedsPassword
         case .restartForSetup, .restartForAdditions: return .restartNeeded(reason)
+        case .stoppedByItself: return .stoppedUnexpectedly
         case .noInternet, .stoppedAtStart, .folderUnreadable, .lowStorage, .needsNewerTuxedo, .other: return .needsAttention(reason)
         }
     }

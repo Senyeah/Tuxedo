@@ -46,7 +46,6 @@ enum SessionEvent: Equatable {
     case dismiss // the stopped or failed card is closed
     case leaveScreen
     case returnToScreen
-    case abandon // the screens offer no Keep Running: the session ends and the engine is left as it is
     // The engine and the owner
     case booting
     case bootFailed
@@ -227,10 +226,6 @@ struct SessionMachine: Equatable {
             guard phase != .off else { return .refused(.wrongPhase) }
             guard screenAway else { return .ignored }
             screenAway = false
-            return .accepted
-        case .abandon:
-            guard phase != .off else { return .refused(.wrongPhase) }
-            clear()
             return .accepted
         case .booting:
             guard phase == .starting else { return .refused(.wrongPhase) }

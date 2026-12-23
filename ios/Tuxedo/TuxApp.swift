@@ -23,6 +23,7 @@ struct TuxApp: App {
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
         ScreensDebug.start() // DEBUG launch arguments; seeds files before the import below
         Machines.shared.collectImports()
+        SessionOwner.shared.readLastLaunch()
     }
 
     var body: some Scene {

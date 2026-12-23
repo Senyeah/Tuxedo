@@ -15,6 +15,8 @@ enum MachinePrompt: Identifiable, Equatable {
     case export(UUID)
     case details(UUID)
     case setupNotFinished(UUID)
+    /// The machine asks before the person leaves it.
+    case leave(UUID)
 
     var id: String {
         switch self {
@@ -29,13 +31,14 @@ enum MachinePrompt: Identifiable, Equatable {
         case .export(let i): return "export-\(i)"
         case .details(let i): return "details-\(i)"
         case .setupNotFinished(let i): return "setup-\(i)"
+        case .leave(let i): return "leave-\(i)"
         }
     }
 
     /// The machine the prompt is about.
     var machineID: UUID? {
         switch self {
-        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i), .setupNotFinished(let i): return i
+        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i), .setupNotFinished(let i), .leave(let i): return i
         case .otherRunning(_, let n): return n
         case .lowSpace: return nil
         }
@@ -268,11 +271,12 @@ final class MachinesController: ObservableObject {
     func dismissToast() { toast = nil }
 
     private var sheetOpen: Bool {
-        showInstall || installing != nil || showSettings || showStorage || showNotices || configure != nil || (prompt?.isSheet ?? false)
+        showInstall || installing != nil || showSettings || showStorage || showNotices || configure != nil || owner.showDetails || (prompt?.isSheet ?? false)
     }
 
     private func dismissSheets() {
         showInstall = false; installing = nil; showSettings = false; showStorage = false; showNotices = false; configure = nil
+        owner.showDetails = false
         if prompt?.isSheet == true { prompt = nil }
     }
 
@@ -397,8 +401,22 @@ final class MachinesController: ObservableObject {
     /// The Start control becomes Cancel: ignore taps for a moment so a double tap does not cancel.
     private func hold() { heldUntil = Date().addingTimeInterval(0.5) }
 
-    func shutDown() { owner.requestShutdown() }
-    func forceStop() { owner.forceStop() }
+    /// Shut Down and Force Stop go back to the list: its card shows the wait.
+    func shutDown() { owner.requestShutdown(); running = nil }
+    func forceStop() { owner.forceStop(); running = nil }
+
+    /// The Machines button of a running machine. Linux keeps running, unless the machine says otherwise.
+    func leave() {
+        guard let m = owner.current else { running = nil; return }
+        switch m.onClose ?? .keepRunning {
+        case .keepRunning: afterSheets { [weak self] in self?.running = nil }
+        case .askMe: present(.leave(m.id))
+        case .shutDown: afterSheets { [weak self] in self?.shutDown() }
+        }
+    }
+
+    /// Restart Linux with the saved settings.
+    func restart(_ m: VirtualMachine) { shutDownAndStart(next: m.id) }
 
     func askShutDown(_ m: VirtualMachine) { guarded(.shutDown, m) { [weak self] in self?.present(.shutDown(m.id)) } }
     func askForceStop(_ m: VirtualMachine) { guarded(.forceStop, m) { [weak self] in self?.present(.forceStop(m.id)) } }

@@ -11,7 +11,7 @@ struct MachineDialogs: ViewModifier {
     private var machine: VirtualMachine? { c.prompt.flatMap { p in promptID(p) }.flatMap(c.machine) }
     private func promptID(_ p: MachinePrompt) -> UUID? {
         switch p {
-        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i), .setupNotFinished(let i): return i
+        case .shutDown(let i), .forceStop(let i), .cancelInstall(let i), .remove(let i), .rename(let i), .duplicate(let i), .export(let i), .details(let i), .setupNotFinished(let i), .leave(let i): return i
         case .otherRunning(_, let n): return n
         case .lowSpace: return nil
         }
@@ -31,6 +31,11 @@ struct MachineDialogs: ViewModifier {
                 Button("Shut Down") { c.shutDown() }
                 Button("Cancel", role: .cancel) {}
             } message: { Text(MachineText.shutDownMessage) }
+            .alert(MachineText.leaveTitle(machine?.name ?? ""), isPresented: open { if case .leave = $0 { return true }; return false }) {
+                Button("Keep Running") { c.prompt = nil; c.running = nil }
+                Button("Shut Down", role: .destructive) { c.shutDown() }
+                Button("Cancel", role: .cancel) {}
+            }
             .alert(MachineText.forceStopTitle(machine?.name ?? ""), isPresented: open { if case .forceStop = $0 { return true }; return false }) {
                 Button("Force Stop", role: .destructive) { c.forceStop() }
                 Button("Cancel", role: .cancel) {}

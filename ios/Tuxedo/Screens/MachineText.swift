@@ -54,6 +54,7 @@ enum MachineText {
         case .needsNewerTuxedo: return "Update Tuxedo in the App Store to start this machine"
         case .restartForSetup, .restartForAdditions: return "Restart needed"
         case .setupStopped: return "Setup stopped"
+        case .stoppedByItself: return "Stopped by itself"
         case .setupNeedsAttention: return "Setup needs attention"
         case .setupNeedsPassword: return "Setup needs a password again"
         case .other: return detail ?? "This machine needs attention"
@@ -87,6 +88,7 @@ enum MachineText {
     // Alerts
     static func otherRunningTitle(_ running: String) -> String { "“\(running)” is running" }
     static func otherRunningMessage(next: String) -> String { "Shut it down to start “\(next)”." }
+    static func leaveTitle(_ name: String) -> String { "Leave “\(name)”?" }
     static func forceStopTitle(_ name: String) -> String { "Force Stop “\(name)”?" }
     static let forceStopMessage = "Unsaved work is lost and files can be damaged."
     static func shutDownTitle(_ name: String) -> String { "Shut Down “\(name)”?" }

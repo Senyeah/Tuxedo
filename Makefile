@@ -862,6 +862,14 @@ test-machine-file: $(B)/test_machine_file
 	$<
 .PHONY: test-machine-file
 
+# A running machine's figures, the changes that wait for a restart, and how a session ended.
+$(B)/test_machine_live: ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineLive.swift tests/test_machine_live.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-machine-live: $(B)/test_machine_live
+	$<
+.PHONY: test-machine-live
+
 $(B)/test_machine_store: ios/Tuxedo/MachineModel.swift ios/Tuxedo/MachineListStore.swift ios/Tuxedo/LaunchCleanup.swift ios/Tuxedo/MachineNotice.swift tests/test_machine_store.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
@@ -925,7 +933,7 @@ test-list-access: $(B)/test_list_access
 	$<
 .PHONY: test-list-access
 
-test-machines-model: test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
+test-machines-model: test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-live test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
 .PHONY: test-machines-model
 
 # I7: the Linux catalogue, hashes, space and build checks, and the download bookkeeping.

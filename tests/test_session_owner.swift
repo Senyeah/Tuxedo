@@ -51,7 +51,7 @@ let events: [(String, SessionEvent)] = [
     ("booting", .booting), ("bootFailed", .bootFailed), ("guestRan", .guestRan),
     ("setupBegan", .setupBegan), ("setupEnded", .setupEnded), ("updateBegan", .updateBegan), ("updateEnded", .updateEnded),
     ("exit shutdown", .engineExited(.shutdown)), ("exit error", .engineExited(.error)),
-    ("exit restart", .engineExited(.restart, canStart: true)), ("abandon", .abandon),
+    ("exit restart", .engineExited(.restart, canStart: true)),
 ]
 
 enum R { case ok, ignored, refused }
@@ -78,7 +78,6 @@ func expected(_ phase: P, _ name: String) -> R {
     case "updateBegan": return phase == .running ? .ok : phase == .updatingAdditions ? .ignored : .refused
     case "updateEnded": return phase == .updatingAdditions ? .ok : phase == .running ? .ignored : .refused
     case "exit shutdown", "exit error", "exit restart": return live.contains(phase) || phase == .shuttingDown || phase == .forceStopped ? .ok : .refused
-    case "abandon": return phase == .off ? .refused : .ok
     default: fatalError(name)
     }
 }
@@ -267,11 +266,6 @@ func generations() {
     m.send(.bootFailed)
     m.send(.start(a)) // retry from the card
     check(m.generation == first + 2 && !m.isCurrent(first + 1), "a restart drops the old answer")
-    var other = machine(in: .running)
-    let g = other.generation
-    other.send(.abandon)
-    check(!other.isCurrent(g) && other.phase == .off && other.machine == nil, "abandon ends the session")
-    check(other.send(.abandon) == .refused(.wrongPhase), "abandon with no session")
 }
 
 func readout() {
