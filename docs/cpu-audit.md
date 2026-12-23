@@ -15,7 +15,8 @@ Every number is marked with where it comes from: **measured** on a Mac with an M
 - `build/test_bench` compares translated blocks with the same code run natively.
 
 Other work ran on the Mac at the same time, so each comparison alternates the builds and takes the least or the median of
-several runs. Host instructions vary by less than 1% between runs, and times by 2 to 5%.
+several runs. Host instructions vary by less than 1% between runs, and times by 2 to 5%, but
+`wake` by 20%, because it waits for the Mac to start a sleeping thread.
 
 ## The target: A20 Pro
 
@@ -144,6 +145,38 @@ Ranked by value against risk. "Off" names the setting that brings the old way ba
 `knobs_init` ran only on the phone's path, so `HV_GROUPS`, `HV_NO_RAS`, `HV_SYNC_WAIT` and `HV_RANGE_DROP` did nothing on the
 Mac. Every switch is now read there too.
 
+## Before and after
+
+All the changes together, measured with `engine-bench.py --ref`: 4 CPUs, the least of 6 rounds in 2 boots, in ms. The tests
+that are not here changed by less than 5%, except `wake`, which was 5% faster in 18 rounds and noise in 6.
+
+| Test | Before | After | Change | Native |
+| --- | --- | --- | --- | --- |
+| `calls` | 109.6 | 96.4 | -12% | 20.5 |
+| `loop` | 268.8 | 133.8 | -50% | 133.9 |
+| `strings` | 57.6 | 52.0 | -10% | 20.6 |
+| `smallcpy` | 109.2 | 97.0 | -11% | 38.1 |
+| `qsort` | 380.3 | 377.2 | -1% | 186.6 |
+| `memcpy` | 405.1 | 407.9 | +1% | 191.0 |
+| `stream` | 252.3 | 257.0 | +2% | 153.8 |
+| `chase_big` | 1013.5 | 1015.7 | 0% | 816.5 |
+| `syscall` | 557.7 | 347.6 | -38% | 334.7 |
+| `fault` | 358.7 | 306.2 | -15% | 155.8 |
+| `mprotect` | 730.7 | 242.5 | -67% | 70.7 |
+| `file` | 343.2 | 280.4 | -18% | 109.6 |
+| `switch` | 897.1 | 719.3 | -20% | 319.2 |
+| `fork` | 393.2 | 365.8 | -7% | 147.6 |
+| `exec` | 211.6 | 205.2 | -3% | 70.7 |
+| `signal` | 598.3 | 479.5 | -20% | 191.5 |
+| `jit` | 49.6 | 50.3 | +1% | 7.0 |
+| `smp_syscall` | 394.5 | 182.3 | -54% | 189.6 |
+| `smp_calls` | 70.5 | 64.9 | -8% | 13.6 |
+| `smp_mutex` | 129.4 | 121.5 | -6% | 92.3 |
+| `smp_shoot` | 146.2 | 50.7 | -65% | 11.1 |
+| `smp_fork` | 157.0 | 145.5 | -7% | 76.7 |
+
+Computation in registers and in memory copies runs as before. The gains are in the kernel's work and in short programs.
+
 ## Measured and left alone
 
 | Setting or idea | Result | Decision |
@@ -167,7 +200,7 @@ Mac. Every switch is now read there too.
 2. **Waiting CPUs that sleep (`HV_SYNC_WAIT=1`).** It makes no difference on ten fast cores. With six guest CPUs on two it
    may. It needs a comparison on the phone.
 3. **Guest memory through the host's page tables.** The guest and the host both use 16 KB pages, so user memory could be
-   mapped at a fixed distance and need no check at all. It is the only way to reach native memory speed (`memcpy` takes 2.4
+   mapped at a fixed distance and need no check at all. It is the only way to reach native memory speed (`memcpy` takes 2.1
    times as long as native). It needs a fault handler, thousands of mappings and more address space than iOS may give, and
    only a phone can test it.
 4. **Hardware access and dirty flags.** Without them Linux takes a fault to mark a page used or written after it cleared the
