@@ -29,7 +29,7 @@ enum MachinePageDebug {
 
     static func started(of id: UUID) -> VirtualMachine? {
         guard env["TUX_UI_PENDING"] != nil, var m = MachinesDebug.entries()?.first(where: { $0.id == id })?.machine else { return nil }
-        m.ramMB -= 4096
+        m.ramMB += 4096
         return m
     }
 }

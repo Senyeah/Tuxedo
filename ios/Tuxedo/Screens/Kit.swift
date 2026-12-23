@@ -130,8 +130,12 @@ struct CoreBars: View {
 struct AfterRestartNote: View {
     var now: String?
     var body: some View {
-        Label(now.map { "After restart, now \($0)" } ?? "After restart", systemImage: "arrow.clockwise")
-            .font(.footnote.weight(.semibold)).foregroundStyle(.orange)
+        // Not a Label: a list gives one a wide icon column.
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Image(systemName: "arrow.clockwise").accessibilityHidden(true)
+            Text(now.map { "After restart, now \($0)" } ?? "After restart")
+        }
+        .font(.footnote.weight(.semibold)).foregroundStyle(.orange)
     }
 }
 
