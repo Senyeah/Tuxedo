@@ -63,11 +63,10 @@ typedef struct HvBlock {
    code cache full after a few thousand programs. Such a block's va is its offset in the page, and what it needs of its
    address it adds to cpu->pic_page. Its code begins with HV_PIC_STUB words that set that from x15, which holds the target
    VA ^ the user salt at every jump to a block but a chained one (chains stay in the page, and go to hv_block_inner).
-   Its calls and jumps out of the page cost more, so a page that the 1 ms kicks keep finding a CPU in (hv_pic_sample) gets
-   translations for its address. */
+   Its calls and jumps out of the page cost more, so a process that has run on a CPU for HV_PIC kicks (16, about as many
+   ms) gets blocks for its own addresses there from then on. */
 #define HV_BLOCK_PIC   16u
 #define HV_PIC_STUB    4
-#define HV_PIC_HOT     4096      /* pages remembered per CPU */
 static inline uint32_t *hv_block_inner(const HvBlock *b) { return b->code + (b->flags & HV_BLOCK_PIC ? HV_PIC_STUB : 0); }
 
 #define HV_MAX_RAM 8
@@ -227,7 +226,7 @@ typedef struct HvPerCpu {
     uint8_t in_wfi;              /* asleep in WFI now (Insights) */
     uint64_t wfi, wfi_ticks;     /* this CPU's WFI sleeps and host ticks in them (Insights) */
     HvCpuStats st __attribute__((aligned(128)));
-    uint64_t pic_hot[HV_PIC_HOT]; /* page VA | ASID << 48 | times seen (hv_pic_sample) */
+    uint8_t pic_age[65536];  /* by ASID: kicks that found the process running here (hv_pic_sample) */
     HvTlbStash stash[HV_STASHES];
     uint64_t stash_clock;
 } HvPerCpu;

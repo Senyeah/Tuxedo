@@ -131,7 +131,7 @@ int main(void) {
     check(count(HV_BLOCK_PIC) == 0 && count(0) > 10, "HV_PIC=0 made address-free blocks");
     hv_flush_blocks(&m);
 
-    hv_knob[HV_K_PIC] = 1;
+    hv_knob[HV_K_PIC] = 3;
     reset(roots[0], kroot, 1, vas[0]);
     run_at(vas[0], "address-free, first");
     int n = count(HV_BLOCK_PIC);
@@ -146,19 +146,24 @@ int main(void) {
     }
     check(count(HV_BLOCK_PIC) == n && count(0) == 0, "a second address translated the code again");
 
-    /* A hot page: blocks for its address, in that address space only. */
+    /* A process that has run for long: blocks for its own addresses, and only it. */
     reset(roots[1], kroot, 2, vas[1]);
-    for (int i = 0; i < HV_PIC_PROMOTE; i++) hv_pic_sample(&cpu);
-    run_at(vas[1], "hot page");
-    check(count(0) > 5, "a hot page got no blocks for its address");
+    for (int i = 0; i < 2; i++) hv_pic_sample(&cpu);
+    run_at(vas[1], "not old yet");
+    check(count(0) == 0, "a young process got blocks for its address");
+    reset(roots[1], kroot, 2, vas[1]);
+    hv_pic_sample(&cpu);
+    run_at(vas[1], "old process");
     int own = count(0);
+    check(own > 10, "an old process got no blocks for its address");
     reset(roots[2], kroot, 3, vas[2]);
-    run_at(vas[2], "address-free beside a hot page");
-    check(count(0) == own, "a page hot in one address space is hot in another");
-    reset(roots[1], kroot, 2, vas[1] + P);
-    for (int i = 0; i < HV_PIC_PROMOTE; i++) hv_pic_sample(&cpu);
+    run_at(vas[2], "address-free beside an old process");
+    check(count(0) == own && count(HV_BLOCK_PIC) == n, "an old process changed what another one runs");
     reset(roots[1], kroot, 2, vas[1]);
-    run_at(vas[1], "both pages hot");
+    run_at(vas[1], "old process, back");
+    check(count(0) == own, "an old process's code was translated again");
+    hv_tlb_flush(&cpu); /* ASIDs may be given out again */
+    check(hv_pic_flag(&cpu, vas[1], 0) == HV_BLOCK_PIC, "a whole flush kept a process old");
     run_at(vas[1], "stopped"); /* already at the stop: must stay there */
 
     /* Changed code: at every address, at once. */
@@ -173,13 +178,13 @@ int main(void) {
         }
     }
 
-    /* A loop over two pages, never in one: a kick must end it, and its samples make both hot. */
+    /* A loop over two pages, never in one: a kick must end it, and the kicks make its process old. */
     pthread_t t;
     reset(roots[2], kroot, 3, vas[2] + (uint64_t)(pic_loop - pic_begin));
     pthread_create(&t, NULL, kick, NULL);
     check(hv_run(&cpu) == HV_EXIT_HALT && cpu.pc - vas[2] < 2 * P, "a kick did not end a loop over two pages");
     pthread_join(t, NULL);
-    check(!hv_pic_flag(&cpu, vas[2], 0) || !hv_pic_flag(&cpu, vas[2] + P, 0), "a loop that runs for 40 ms is not hot");
+    check(!hv_pic_flag(&cpu, vas[2], 0), "a process that ran for 40 ms is not old");
     hv_machine_free(&m);
     printf("Address-free blocks: %d checks, %d failures\n", checks, failures);
     return failures != 0;

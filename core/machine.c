@@ -156,8 +156,8 @@ static int init_rest(HvMachine *m) {
     hv_knob[HV_K_DNSPROXY] = getenv("HV_DNS_PROXY") ? atoi(getenv("HV_DNS_PROXY")) : 1;
     /* On unless asked: an access on SP checks the stack page's own copy of its TLB entry (HvSpWin). */
     hv_knob[HV_K_SPWIN] = getenv("HV_SPWIN") ? atoi(getenv("HV_SPWIN")) : 1;
-    /* On unless asked: user code is translated once a physical page, not once an address (HV_BLOCK_PIC). */
-    hv_knob[HV_K_PIC] = getenv("HV_PIC") ? atoi(getenv("HV_PIC")) : 1;
+    /* A young process's user code is translated once a physical page, not once an address (HV_BLOCK_PIC); 0: never. */
+    hv_knob[HV_K_PIC] = getenv("HV_PIC") ? atoi(getenv("HV_PIC")) : 16;
     /* So the tests can run the translator these ways too (the iOS and --phone paths read them in knobs_init). */
     if (getenv("HV_SUPERBLOCKS")) hv_knob[HV_K_SUPERBLOCKS] = atoi(getenv("HV_SUPERBLOCKS"));
     /* The exact check for an access in a page's last 15 bytes, in the access's out-of-line path (code size only):

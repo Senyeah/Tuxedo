@@ -770,10 +770,33 @@ static int go_on(Emit *e, uint64_t pc) {
        eor  x6, x6, x30
        str  x6, [x7, #entry & 0xfff]                                    */
 static int use_ras(const Emit *e) {
-    return !hv_knob[HV_K_NO_RAS] && !e->no_ijc && !e->pic; /* HV_NO_RAS: every return through the indirect-branch cache */
+    return !hv_knob[HV_K_NO_RAS] && !e->no_ijc; /* HV_NO_RAS: every return through the indirect-branch cache */
 }
 
 static void put_call(Emit *e, uint64_t ret) {
+    if (e->pic && ret >> HV_TLB_PAGE_BITS) { /* the return is in the next page, which H could not chain to */
+        put_va(e, 30, ret, 6);
+        return;
+    }
+    if (e->pic) { /* the slot is only known now, and H makes the caller's page the current one again (x30 is in it) */
+        uint32_t tab = HV_CPU_RET_TAB + (e->flags & (HV_IJC_TABLES - 1)) * HV_RET_TAB_BYTES;
+        uint32_t to_call = e->n;
+        put(e, 0x94000000u);                                                  /* bl L */
+        put(e, 0x92400000u | 50u << 16 | 49u << 10 | 30 << 5 | 15);           /* H: and x15, x30, #~0x3fff */
+        put(e, STR_X(15, 28, HV_CPU_PIC_PAGE));
+        put_branch_exit(e, ret, 1);
+        patch_branch(&e->w[to_call], (int64_t)e->n - to_call);
+        put(e, MOV_X(6, 30));                                                 /* L: x6 = H */
+        put_va(e, 30, ret, 7);
+        put(e, UBFM_X(7, 30, 2, 2 + HV_RET_BITS - 1));                        /* as put_return finds it */
+        put(e, ADD_LSL(7, 28, 7, 4));
+        put(e, 0x91400000u | (tab >> 12) << 10 | 7 << 5 | 7);
+        put(e, STR_X(6, 7, 8));
+        put(e, LDR_X(6, 28, HV_CPU_RET_SALT + 8 * (e->flags & HV_BLOCK_EL1)));
+        put(e, 0xca000000u | 30 << 16 | 6 << 5 | 6);
+        put(e, STR_X(6, 7, 0));
+        return;
+    }
     uint32_t off = HV_CPU_RET_TAB + (e->flags & (HV_IJC_TABLES - 1)) * HV_RET_TAB_BYTES + (((uint32_t)ret >> 2) & ((1u << HV_RET_BITS) - 1)) * 16;
     uint32_t to_l = e->n;
     put(e, 0x94000000u); /* bl L */

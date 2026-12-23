@@ -179,6 +179,7 @@ void hv_tlb_flush(HvCpu *cpu) {
     HV_COUNT(cpu, tlb_flushes);
     if (cpu->m) cpu->m->stats.reset_why[0]++;
     spwin_drop_all(cpu);
+    if (cpu->pc_state) memset(cpu->pc_state->pic_age, 0, sizeof cpu->pc_state->pic_age); /* Linux gives out its ASIDs again after this */
     hv_ijc_reset(cpu, 0); /* mappings changed: branch targets cached by VA are no longer trusted */
     hv_ijc_reset(cpu, 1);
     /* Only the entries filled since the last flush can be valid (both logs, unless one ran over). */
@@ -1029,35 +1030,21 @@ int hv_ijc_fill_checked(HvCpu *cpu, HvBlock *b, uint64_t va) {
 
 /* ---- address-free user blocks (HV_BLOCK_PIC) ---- */
 
-static uint64_t *pic_hot_slot(HvCpu *cpu, uint64_t va, uint64_t *key) { /* by ASID, not by branch-cache id: a fork gives the parent a new one */
-    *key = (va & ~(uint64_t)PAGE_MASK) | (uint64_t)current_asid(cpu) << 48;
-    return &cpu->pc_state->pic_hot[(*key * 0x9e3779b97f4a7c15ull) >> 52];
-}
-
 uint32_t hv_pic_flag(HvCpu *cpu, uint64_t va, uint32_t flags) {
     if ((flags & HV_BLOCK_EL1) || !hv_knob[HV_K_PIC] || !cpu->pc_state || !cpu->m->chain || va >> 48) return 0;
     if (((va ^ cpu->m->stop_pc) & ~(uint64_t)PAGE_MASK) == 0) return 0; /* a block must end at stop_pc */
-    uint64_t key, v = *pic_hot_slot(cpu, va, &key);
-    return (v & ~(uint64_t)PAGE_MASK) == key && (v & PAGE_MASK) >= HV_PIC_PROMOTE ? 0 : HV_BLOCK_PIC;
+    return cpu->pc_state->pic_age[current_asid(cpu)] < hv_knob[HV_K_PIC] ? HV_BLOCK_PIC : 0;
 }
 
 void hv_pic_sample(HvCpu *cpu) {
-    uint64_t va = cpu->pc, key;
-    if (cpu->el || !hv_knob[HV_K_PIC] || !cpu->pc_state || va >> 48) return;
-    uint64_t *slot = pic_hot_slot(cpu, va, &key), v = *slot;
-    if ((v & ~(uint64_t)PAGE_MASK) != key) *slot = v = key;
-    if ((v & PAGE_MASK) >= HV_PIC_PROMOTE) return;
-    *slot = ++v;
-    if ((v & PAGE_MASK) == HV_PIC_PROMOTE) ijc_clear_page(cpu, va & ~(uint64_t)PAGE_MASK, 0, cpu->ijc_salt[0], 1); /* they lead to the address-free ones */
+    if (!cpu->pc_state || hv_knob[HV_K_PIC] <= 0) return;
+    int asid = current_asid(cpu);
+    uint8_t *age = &cpu->pc_state->pic_age[asid];
+    if (*age == 255 || *age >= hv_knob[HV_K_PIC]) return;
+    if (++*age >= hv_knob[HV_K_PIC]) hv_ijc_drop_asid(cpu, (uint16_t)asid); /* its cached targets are address-free blocks */
 }
-
-static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags);
 
 void *hv_ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
-    return ijc_resolve(cpu, va, flags);
-}
-
-static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
     HvMachine *m = cpu->m;
     HvPerCpu *pcs = cpu->pc_state;
     int kernel = flags & HV_BLOCK_EL1;

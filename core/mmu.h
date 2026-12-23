@@ -65,10 +65,9 @@ int hv_tlb_refill(HvCpu *cpu, uint64_t va, uint32_t flags);
 struct HvBlock;
 void hv_ijc_fill(HvCpu *cpu, struct HvBlock *b, uint64_t va);
 int hv_ijc_fill_checked(HvCpu *cpu, struct HvBlock *b, uint64_t va); /* only if the TLB still maps it (0: not cached) */
-/* HV_BLOCK_PIC if the block at va is to be an address-free one (user code in a page not known to be hot). */
-#define HV_PIC_PROMOTE 2
+/* HV_BLOCK_PIC if the block at va is to be an address-free one: user code of a process that has not run for long. */
 uint32_t hv_pic_flag(HvCpu *cpu, uint64_t va, uint32_t flags);
-/* The CPU was found at cpu->pc by a kick: a user page found HV_PIC_PROMOTE times gets blocks for its address. */
+/* A kick (the 1 ms kicker's, mostly) found the CPU running: its process is that much older (HvPerCpu.pic_age). */
 void hv_pic_sample(HvCpu *cpu);
 void *hv_ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags);
 /* Another CPU's TLBI of one page: drop target's entries for it from here. 1 if
