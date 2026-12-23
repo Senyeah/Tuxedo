@@ -33,8 +33,8 @@ struct MachinePageTests {
         .restartNeeded(.restartForAdditions), .needsAttention(.stoppedAtStart), .needsAttention(.folderUnreadable),
         .needsAttention(.lowStorage), .needsAttention(.needsNewerTuxedo), .needsAttention(.other)]
 
-    static func plan(_ s: ListRowState, _ context: PagePlan.Context = .list, installing: Bool = false) -> PagePlan {
-        PagePlan(state: s, installing: installing, context: context)
+    static func plan(_ s: ListRowState, _ context: MachinePageContext = .list, installing: Bool = false, setupOpen: Bool = true) -> PagePlan {
+        PagePlan(state: s, installing: installing, setupOpen: setupOpen, context: context)
     }
 
     static func states() {
@@ -45,6 +45,8 @@ struct MachinePageTests {
         check("a record with an install is an install", plan(.off(lastUsed: nil), installing: true).body == .install)
         for s in setups { check("\(s): the setup view, rows stay", plan(s).body == .setup && plan(s).rows) }
         for s in setups where s != .settingUp { check("\(s): it can still be removed", plan(s).end.contains(.remove)) }
+        for s in setups { check("\(s): no setup left, the machine's own page", plan(s, setupOpen: false).body == .none) }
+        check("setting up without a first start: Show from the list", plan(.settingUp, setupOpen: false).primary == .show)
         check("setting up: Force Stop, no power buttons", plan(.settingUp).menuForceStop && plan(.settingUp).powers.isEmpty && plan(.settingUp).end.isEmpty)
 
         for s: ListRowState in [.running, .updatingAdditions] {
@@ -162,7 +164,8 @@ struct MachinePageTests {
         check("off before", PageText.off(since: now2.addingTimeInterval(-3 * 86400), neverStarted: false, used: 0, total: 1, now: now2).hasPrefix("Off since"))
         check("never", PageText.off(since: nil, neverStarted: true, used: 0, total: 1) == "Never started")
         check("paste keys", PageText.pasteKeys("control") == "Ctrl+V" && PageText.pasteKeys("controlShift") == "Ctrl+Shift+V")
-        check("zoom cycles", PageText.nextZoom(1) == 1.5 && PageText.nextZoom(1.5) == 2 && PageText.nextZoom(2) == 1)
+        let levels: [Double] = [1, 1.5, 2]
+        check("zoom cycles", PageText.nextZoom(1, in: levels) == 1.5 && PageText.nextZoom(1.5, in: levels) == 2 && PageText.nextZoom(2, in: levels) == 1)
         check("percent", PageText.zoom(1.5) == "150%" && PageText.zoom(3) == "300%")
 
         var folder = SharedFolder(name: "Projects", bookmark: Data(), displayPath: "iCloud Drive › Projects")

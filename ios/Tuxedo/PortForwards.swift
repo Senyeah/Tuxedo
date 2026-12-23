@@ -212,90 +212,14 @@ struct ForwardDetailView: View {
     }
 
     private func blankNote(_ f: PortForward) -> String? {
-        if ForwardPolicy.port(phone) == nil { return "Enter a phone port. Until then the forward keeps port \(String(f.phonePort))." }
-        if ForwardPolicy.port(guest) == nil { return "Enter a guest port. Until then the forward keeps port \(String(f.guestPort))." }
+        if ForwardPolicy.port(phone) == nil { return "Enter a phone port. Port \(String(f.phonePort)) stays until then." }
+        if ForwardPolicy.port(guest) == nil { return "Enter a Linux port. Port \(String(f.guestPort)) stays until then." }
         return nil
     }
 
     private func edit(_ change: (inout PortForward) -> Void) {
         ForwardEdit.change(machine) { list in
             if let i = list.firstIndex(where: { $0.id == id }) { change(&list[i]) }
-        }
-    }
-}
-
-// REMOVE at the merge with the session area: its old Details sheet names these two.
-struct ForwardsPage: View {
-    let machine: UUID
-    var body: some View { NetworkPage(id: machine) }
-}
-
-/// Details while the machine runs: where to connect for each forward, with a copy button.
-struct ForwardsDetails: View {
-    let machine: UUID
-    @ObservedObject private var machines = Machines.shared
-    @ObservedObject private var session = ForwardSession.shared
-    @State private var copied: String?
-
-    private var forwards: [PortForward] { machines.all.first { $0.id == machine }?.forwards ?? [] }
-    private var user: String { machines.all.first { $0.id == machine }?.user ?? VirtualMachine.legacyGuestUser }
-
-    var body: some View {
-        if forwards.isEmpty {
-            Text("None. A forward lets another device on your network reach this machine, for example over SSH.")
-                .font(.footnote).foregroundStyle(.secondary)
-        }
-        ForEach(forwards) { f in
-            VStack(alignment: .leading, spacing: 6) {
-                Text("\(ForwardPolicy.title(f)) · phone \(String(f.phonePort)) → guest \(String(f.guestPort))").font(.subheadline.weight(.semibold))
-                state(f)
-            }
-            .padding(.vertical, 2)
-        }
-        NavigationLink { ForwardsPage(machine: machine) } label: {
-            LabeledContent("Edit Port Forwards", value: "\(forwards.count)")
-        }
-    }
-
-    @ViewBuilder private func state(_ f: PortForward) -> some View {
-        if !f.enabled {
-            Text("Off.").font(.footnote).foregroundStyle(.secondary)
-        } else if let p = ForwardPolicy.problem(forwards, at: forwards.firstIndex(of: f) ?? 0) {
-            Text(ForwardPolicy.problemText(p)).font(.footnote).foregroundStyle(.red)
-        } else {
-            switch session.states[f.id] ?? .off {
-            case .off:
-                Text("Opening…").font(.footnote).foregroundStyle(.secondary)
-            case .listening(let local, _):
-                ForEach(local, id: \.self) { a in connect(f, a) }
-            case .noLocalNetwork(let loopback):
-                Text(ForwardPolicy.noLocalNetworkText).font(.footnote).foregroundStyle(.orange)
-                if loopback { connect(f, ForwardPolicy.Address(ip: "127.0.0.1", interface: "lo0")) }
-            case .failed(let why, let local):
-                Text(why).font(.footnote).foregroundStyle(.red)
-                ForEach(local, id: \.self) { a in connect(f, a) }
-            }
-        }
-    }
-
-    private func connect(_ f: PortForward, _ a: ForwardPolicy.Address) -> some View {
-        let text = ForwardPolicy.connectText(f, address: a.ip, user: user)
-        return HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                Text(a.isLoopback ? "Only from an app on this \(Device.name)" : ForwardPolicy.networkName(a.interface))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button {
-                UIPasteboard.general.string = text
-                copied = text
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copied == text { copied = nil } }
-            } label: {
-                Image(systemName: copied == text ? "checkmark" : "doc.on.doc")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(copied == text ? "Copied" : "Copy \(text)")
         }
     }
 }

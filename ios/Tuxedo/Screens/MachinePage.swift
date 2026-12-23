@@ -4,7 +4,7 @@ import SwiftUI
 /// One machine: the same page from the list and over the running picture.
 struct MachinePage: View {
     let id: UUID
-    var context = PagePlan.Context.list
+    var context = MachinePageContext.list
     @ObservedObject private var c = MachinesController.shared
     @ObservedObject private var machines = Machines.shared
     @AppStorage("tux.cpus") private var globalCpus = 4
@@ -76,7 +76,7 @@ struct MachinePageBody: View {
     let state: ListRowState
     let display: RowDisplay
     let cpus: Int
-    var context = PagePlan.Context.list
+    var context = MachinePageContext.list
     @ObservedObject private var c = MachinesController.shared
     @ObservedObject private var owner = SessionOwner.shared
     @ObservedObject private var link = SessionOwner.shared.screenLink
@@ -85,10 +85,14 @@ struct MachinePageBody: View {
     @AppStorage(Sharing.PasteKeys.storageKey) private var pasteKeys = Sharing.PasteKeys.control.rawValue
     @State private var confirmRestart = false
     @State private var noPad: String?
-    @State private var debugRoute: MachineRoute?
+    /// A page opened from the menu, where the setup page stands for the rows.
+    @State private var route: MachineRoute?
     @State private var debugSheet = false
 
-    private var plan: PagePlan { PagePlan(state: state, installing: machine.install != nil, context: context) }
+    private var plan: PagePlan {
+        let setupOpen = machine.firstStart?.isOpen == true || (held && owner.firstStart.runner != nil)
+        return PagePlan(state: state, installing: machine.install != nil, setupOpen: setupOpen, context: context)
+    }
     private var held: Bool { owner.core.machine == machine.id }
 
     private var vitals: Vitals? {
@@ -111,13 +115,46 @@ struct MachinePageBody: View {
 
     var body: some View {
         let plan = plan
-        List {
+        Group {
             switch plan.body {
-            case .install: Section { MachineInstallBody(machine: machine) }
-            case .setup: Section { MachineSetupBody(machine: machine) }
-            case .none: top(plan)
+            case .install: MachineInstallBody(machine: machine)
+            case .setup: MachineSetupBody(machine: machine)
+            case .none: rows(plan)
             }
-            if plan.body != .install { issueBox }
+        }
+        .pageTitle(machine.name)
+        .toolbar {
+            if plan.body == .none {
+                ToolbarItem(placement: .principal) { Text("").accessibilityHidden(true) } // the name stands in the page
+            }
+            if hasMenu(plan), context == .list || plan.body != .none {
+                ToolbarItem(placement: .topBarTrailing) { pageMenu(plan) }
+            }
+            if context == .session, plan.body != .none {
+                ToolbarItem(placement: .cancellationAction) { Button("Close") { close() } }
+            }
+        }
+        .toolbar(context == .session && plan.body == .none ? .hidden : .automatic, for: .navigationBar)
+        .navigationDestination(for: MachineRoute.self) { destination($0) }
+        .navigationDestination(item: $route) { destination($0) }
+        .alert("Restart Linux?", isPresented: $confirmRestart) {
+            Button("Restart", role: .destructive) { restart() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Unsaved work can be lost.") }
+        .alert("iPad Screen", isPresented: Binding(get: { noPad != nil }, set: { if !$0 { noPad = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(noPad ?? "") }
+        #if DEBUG
+        .task { if let debug = MachinePageDebug.takeRoute() { route = debug } }
+        .sheet(isPresented: $debugSheet) { MachinePageSheet(id: machine.id).preferredColorScheme(.dark) }
+        .task { if context == .list { debugSheet = MachinePageDebug.sheet } }
+        #endif
+    }
+
+    private func rows(_ plan: PagePlan) -> some View {
+        List {
+            top(plan)
+            issueBox
             if plan.rows {
                 if plan.top == .live || !plan.powers.isEmpty {
                     rowSection(PageRows.first)
@@ -135,27 +172,11 @@ struct MachinePageBody: View {
         .listSectionSpacing(14)
         .contentMargins(.top, context == .session ? 16 : 8, for: .scrollContent)
         .pageColumn()
-        .pageTitle(machine.name)
-        .toolbar {
-            ToolbarItem(placement: .principal) { Text("").accessibilityHidden(true) } // the name stands in the page
-            if plan.menuForceStop, context == .list {
-                ToolbarItem(placement: .topBarTrailing) { pageMenu }
-            }
-        }
-        .toolbar(context == .session ? .hidden : .automatic, for: .navigationBar)
-        .alert("Restart Linux?", isPresented: $confirmRestart) {
-            Button("Restart", role: .destructive) { restart() }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("Unsaved work can be lost.") }
-        .alert("iPad Screen", isPresented: Binding(get: { noPad != nil }, set: { if !$0 { noPad = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(noPad ?? "") }
-        #if DEBUG
-        .navigationDestination(item: $debugRoute) { destination($0) }
-        .task { debugRoute = MachinePageDebug.takeRoute() }
-        .sheet(isPresented: $debugSheet) { MachinePageSheet(id: machine.id).preferredColorScheme(.dark) }
-        .task { if context == .list { debugSheet = MachinePageDebug.sheet } }
-        #endif
+    }
+
+    private func close() {
+        owner.showDetails = false
+        dismiss()
     }
 
     // MARK: Top
@@ -193,8 +214,8 @@ struct MachinePageBody: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if context == .session {
-                if plan.menuForceStop { pageMenu.modifier(RoundButton()) }
-                Button { owner.showDetails = false; dismiss() } label: { Image(systemName: "xmark").modifier(RoundButton()) }
+                if hasMenu(plan) { pageMenu(plan).modifier(RoundButton()) }
+                Button { close() } label: { Image(systemName: "xmark").modifier(RoundButton()) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close")
             }
@@ -221,9 +242,23 @@ struct MachinePageBody: View {
         .monospacedDigit()
     }
 
-    private var pageMenu: some View {
+    private func offersForceStop(_ plan: PagePlan) -> Bool { plan.menuForceStop && ListAccess.offered(.forceStop, c.accessFacts(machine)) }
+
+    private func hasMenu(_ plan: PagePlan) -> Bool { offersForceStop(plan) || plan.body == .setup }
+
+    /// Force Stop; on the setup page also what the rows and the end of the page hold.
+    private func pageMenu(_ plan: PagePlan) -> some View {
         Menu {
-            if ListAccess.offered(.forceStop, c.accessFacts(machine)) {
+            if plan.body == .setup {
+                ForEach(PageRows.first + PageRows.rest, id: \.self) { r in
+                    Button { route = r } label: { Label(PageRows.title(r), systemImage: PageRows.symbol(r)) }
+                }
+                if held, link.tool != nil { Button(link.toolLabel) { link.toggleTakeBack() } }
+                if plan.end.contains(.remove) {
+                    Button(role: .destructive) { c.present(.remove(machine.id)) } label: { Label("Remove…", systemImage: "trash") }
+                }
+            }
+            if offersForceStop(plan) {
                 Button(role: .destructive) { c.askForceStop(machine) } label: { Label("Force Stop", systemImage: "stop.circle") }
             }
         } label: {
@@ -266,7 +301,7 @@ struct MachinePageBody: View {
         return LazyVGrid(columns: columns, spacing: 8) {
             pasteTile
             QuickTile(title: "Zoom", value: PageText.zoom(owner.zoom), symbol: "plus.magnifyingglass", on: zoomed) {
-                owner.zoom = PageText.nextZoom(owner.zoom)
+                owner.zoom = PageText.nextZoom(owner.zoom, in: SessionGeometry.zoomLevels)
             }
             .disabled(owner.consoleShown || owner.display.isExternal)
             QuickTile(title: "Full Screen", value: full ? "On" : "Off", symbol: "viewfinder", on: full) {
@@ -347,7 +382,7 @@ struct MachinePageBody: View {
     // MARK: Problem
 
     @ViewBuilder private var issueBox: some View {
-        if let issue = machine.issue, issue.showing, plan.body == .none {
+        if let issue = machine.issue, issue.showing {
             Section {
                 Label { Text(MachineText.reason(issue.reason, detail: issue.detail)) } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -526,13 +561,5 @@ private struct QuickTile: View {
         .opacity(enabled ? 1 : 0.4)
         .accessibilityLabel(title)
         .accessibilityValue(value)
-    }
-}
-
-// REMOVE at the merge: the session area adds SessionOwner.zoom.
-extension SessionOwner {
-    var zoom: Double {
-        get { zoomed ? 2 : 1 }
-        set { zoomed = newValue > 1 }
     }
 }

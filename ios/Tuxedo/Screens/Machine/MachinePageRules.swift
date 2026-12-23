@@ -9,7 +9,6 @@ struct PagePlan: Equatable {
     enum Primary: Equatable { case none, start, show, unlock, cancel, remove }
     enum Power: Equatable { case shutDown, restart, forceStop }
     enum End: Equatable { case duplicate, export, remove }
-    enum Context: Equatable { case list, session }
 
     var body = Body.none
     var top = Top.off
@@ -20,14 +19,15 @@ struct PagePlan: Equatable {
     var menuForceStop = false
     var renames = true
 
-    init(state: ListRowState, installing: Bool, context: Context) {
+    /// `setupOpen`: the first start has steps left, or runs now; its page stands for the machine's.
+    init(state: ListRowState, installing: Bool, setupOpen: Bool, context: MachinePageContext) {
         if installing || state.isInstall {
             (body, rows) = (.install, false)
             return
         }
         switch state {
         case .settingUp, .setupStopped, .setupNeedsAttention, .setupNeedsPassword, .needsAttention(.noInternet), .restartNeeded(.restartForSetup):
-            body = .setup
+            if setupOpen { body = .setup }
         default: break
         }
         switch state {
@@ -38,7 +38,9 @@ struct PagePlan: Equatable {
         case .starting:
             top = .held
             primary = context == .list ? .show : .none
-        case .settingUp: top = .held
+        case .settingUp:
+            top = .held
+            primary = context == .list ? .show : .none
         case .shuttingDown(let overdue):
             top = .held
             powers = overdue ? [.forceStop] : []
@@ -241,8 +243,7 @@ enum PageText {
 
     static func zoom(_ z: Double) -> String { "\(Int((z * 100).rounded()))%" }
 
-    static let zoomSteps: [Double] = [1, 1.5, 2]
-    static func nextZoom(_ z: Double) -> Double { zoomSteps.first { $0 > z + 0.01 } ?? zoomSteps[0] }
+    static func nextZoom(_ z: Double, in levels: [Double]) -> Double { levels.first { $0 > z + 0.01 } ?? levels[0] }
 }
 
 private extension Array {

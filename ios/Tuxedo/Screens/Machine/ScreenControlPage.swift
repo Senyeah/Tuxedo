@@ -36,6 +36,7 @@ struct ScreenControlPage: View {
                          : "The clipboard needs a Linux desktop. Without it, Paste types the text.")
                 }
             }
+            if held { ScreenLinkDetails(link: owner.screenLink) }
         }
         .listStyle(.insetGrouped)
         .pageColumn()
@@ -137,10 +138,11 @@ struct ScreenControlPage: View {
                 }
             }
             if held {
-                let z = PageText.zoomSteps.lastIndex { $0 <= owner.zoom + 0.01 } ?? 0
+                let levels = SessionGeometry.zoomLevels
+                let z = levels.lastIndex { $0 <= owner.zoom + 0.01 } ?? 0
                 SettingRow(title: "Zoom") {
-                    ValueStepper(label: "Zoom", value: PageText.zoom(owner.zoom), canLower: z > 0, canRaise: z < PageText.zoomSteps.count - 1,
-                                 lower: { owner.zoom = PageText.zoomSteps[z - 1] }, raise: { owner.zoom = PageText.zoomSteps[z + 1] })
+                    ValueStepper(label: "Zoom", value: PageText.zoom(owner.zoom), canLower: z > 0, canRaise: z < levels.count - 1,
+                                 lower: { owner.zoom = levels[z - 1] }, raise: { owner.zoom = levels[z + 1] })
                 }
             }
             if !Device.isPad, choice(m) == .phone {
