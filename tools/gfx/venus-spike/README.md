@@ -14,3 +14,5 @@ tools/gfx/venus-spike/build.sh "$OUT"   # builds $OUT/window_probe
 ```
 
 The Venus build of virglrenderer needs no source change. Configure the pinned tree (`tools/gfx/versions.env`) with the options of `build_virgl` in `tools/gfx/build-deps.sh`, but with `-Dvenus=true -Dvulkan-dload=true -Drender-server-mode=thread -Drender-server-worker=thread` and the Vulkan headers of a MoltenVK release in the include path. The library result is 4.4 MB against 1.1 MB.
+
+The steps that this spike left open (the device, the render server with a guest, `vulkaninfo` and `vkcube`) were done later in [tools/gfx/venus](../venus/README.md).
