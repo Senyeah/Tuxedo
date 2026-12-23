@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-import Security
 import SwiftUI
 
-/// When to ask for Face ID, what leaving does, and the passwords Linux keeps.
+/// When to ask for Face ID, what leaving does, and which passwords Linux has.
 struct ProtectionPage: View {
     let id: UUID
     @ObservedObject private var c = MachinesController.shared
     @ObservedObject private var machines = Machines.shared
     @State private var passwords: Int?
+    #if DEBUG
+    @State private var debugItems = false
+    @State private var debugOpened = false
+    #endif
 
     var body: some View {
         if let m = c.machine(id) {
@@ -23,18 +26,29 @@ struct ProtectionPage: View {
                                        .init(value: .shutDown, title: "Shut Down")],
                                selected: m.onClose ?? .keepRunning) { choice in PageEdit.machine(id) { $0.onClose = choice } }
                 }
-                if let passwords {
-                    Section {
-                        LabeledContent("Passwords in the Keychain", value: "\(passwords)")
-                    } footer: {
-                        Text("Programs in Linux can read them while the machine runs.")
+                Section {
+                    SwitchRow(title: "Share the Vault", subtitle: "Linux can read its entries and not change them",
+                              on: Binding(get: { m.sharesVault != false }, set: { setShares($0, m) }))
+                    NavigationLink { LinuxItemsPage(machine: id) } label: {
+                        LabeledContent("Saved by Linux", value: passwords.map { "\($0)" } ?? "Unknown")
                     }
+                } footer: {
+                    Text("Programs in Linux can read both while the machine is unlocked.")
                 }
             }
             .listStyle(.insetGrouped)
             .pageColumn()
             .pageTitle("Protection")
-            .onAppear { passwords = Self.count(id) }
+            .onAppear { passwords = KeychainStore.items(of: id)?.count }
+            #if DEBUG
+            .navigationDestination(isPresented: $debugItems) { LinuxItemsPage(machine: id) }
+            .task {
+                guard VaultDebug.opensItems, !debugOpened else { return }
+                debugOpened = true
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                debugItems = true
+            }
+            #endif
         }
     }
 
@@ -45,16 +59,9 @@ struct ProtectionPage: View {
         if rule == .eachLaunch { c.guarded(.shutDown, m, save) } else { save() }
     }
 
-    /// Attributes only: the items carry no access rule, so nothing prompts.
-    private static func count(_ machine: UUID) -> Int? {
-        let query = [kSecClass: kSecClassGenericPassword, kSecAttrService: WalletScope.service(machine),
-                     kSecUseDataProtectionKeychain: true, kSecAttrSynchronizable: false,
-                     kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true] as CFDictionary
-        var result: CFTypeRef?
-        switch SecItemCopyMatching(query, &result) {
-        case errSecSuccess: return (result as? [Any])?.count
-        case errSecItemNotFound: return 0
-        default: return nil
-        }
+    /// On gives this machine the passwords, so it asks as above.
+    private func setShares(_ on: Bool, _ m: VirtualMachine) {
+        let save = { PageEdit.machine(id) { $0.sharesVault = on } }
+        if on { c.guarded(.shutDown, m, save) } else { save() }
     }
 }

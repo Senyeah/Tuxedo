@@ -234,6 +234,7 @@ enum MachinesDebug {
     @MainActor static func apply(_ c: MachinesController, select: @escaping (UUID) -> Void) {
         if let probe = jitProbe() { c.probe = probe }
         drive(c)
+        VaultDebug.start(c)
         let first = entries()?.first?.id
         let second = entries().flatMap { $0.count > 1 ? $0[1].id : nil }
         let route = env["TUX_UI_ROUTE"] ?? ""

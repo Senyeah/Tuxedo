@@ -186,6 +186,9 @@ struct MachinesScreen: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
+            Button { c.showVault = true } label: { Label("Vault", systemImage: "key") }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
             Button { c.showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
                 .keyboardShortcut(",")
         }

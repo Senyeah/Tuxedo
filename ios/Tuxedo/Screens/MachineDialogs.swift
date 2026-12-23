@@ -68,6 +68,7 @@ struct MachineDialogs: ViewModifier {
                 NewMachineInstalling(id: target.id)
             }
             .sheet(isPresented: $c.showSettings) { SettingsEntry() }
+            .sheet(isPresented: $c.showVault) { VaultScreen() }
             .sheet(isPresented: $c.showStorage) { StorageEntry() }
             .sheet(isPresented: $c.showNotices) { NoticesSheet() }
             .walkthroughSheet() // Settings shows it instead while it is up as a sheet

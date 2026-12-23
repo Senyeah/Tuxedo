@@ -111,6 +111,7 @@ final class MachinesController: ObservableObject {
     /// The Installing page of this machine.
     @Published var installing: UUID?
     @Published var showSettings = false
+    @Published var showVault = false
     @Published var showStorage = false
     @Published var showNotices = false
     @Published var showAddExisting = false
@@ -289,11 +290,11 @@ final class MachinesController: ObservableObject {
     func dismissToast() { toast = nil }
 
     private var sheetOpen: Bool {
-        showInstall || installing != nil || showSettings || showStorage || showNotices || owner.showDetails || (prompt?.isSheet ?? false)
+        showInstall || installing != nil || showSettings || showVault || showStorage || showNotices || owner.showDetails || (prompt?.isSheet ?? false)
     }
 
     private func dismissSheets() {
-        showInstall = false; installing = nil; showSettings = false; showStorage = false; showNotices = false
+        showInstall = false; installing = nil; showSettings = false; showVault = false; showStorage = false; showNotices = false
         owner.showDetails = false
         if prompt?.isSheet == true { prompt = nil }
     }
