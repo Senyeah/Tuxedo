@@ -210,11 +210,31 @@ If the app offers Venus next to virgl, the desktop still uses virgl, but the gue
 | Isolation | none | none | none |
 | Work left | medium | medium, plus following Mesa | none |
 
+## Phone probe
+
+Run on 24/12/2026 on an iPhone 18 Pro (A20 Pro, iOS 27), in the signed app with no guest (`TUX_VKPROBE=1`, [tools/gfx/venus](../tools/gfx/venus/README.md)). The logs are in `build/evidence/experimental/gfx/vkprobe` on the build Mac.
+
+| | MoltenVK 1.4.2 | KosmicKrisp (Mesa 27.0.0-devel) |
+|---|---|---|
+| Vulkan | 1.3.334, 137 device extensions | 1.4.370, 148 device extensions |
+| RGB32 texel buffers | no | yes, all three formats |
+| OpenGL level that the features allow | 3.2 | 4.6, nothing missing |
+| Triangle, every pixel checked | pass | pass |
+| First pipeline | 1593 ms | 34 ms |
+| One frame (draw, copy, wait) | 0.24 ms | 0.19 ms |
+| Library load | 5 ms | 1339 ms |
+| Device creation | 1045 ms | 2556 ms |
+
+- `shm_open` is refused in the signed app (`Operation not permitted`). A Mach memory entry, a 256 MB reservation and 16 threads work.
+- virglrenderer's Venus server starts on threads and offers capability set 4, but a context fails with error 12 with both drivers. The likely cause is the refused `shm_open`, which stage 2 replaces.
+- The app's footprint rose by 1571 MB during each run. The app's own start reserves and touches 1536 MB for translated code at the same time, so the drivers' share is at most about 35 MB. It was not measured alone.
+- The OpenGL level is what the driver's features allow by Mesa's rules. No OpenGL program has run on the phone, because that needs a guest.
+
 ## Plan
 
 The sizes are for one developer who knows the code, and they are guesses.
 
-1. **Phone probe, 1 to 2 days.** A debug screen in the app that prints the GPU family, starts both drivers and draws `vktri`'s triangle without a guest. The GPU family is known now (11). The probe still answers the two largest questions: does the driver give RGB32 texel buffers on the phone, and does `shm_open` work in the signed app.
+1. **Phone probe, done.** See [Phone probe](#phone-probe): both drivers start and draw, KosmicKrisp has RGB32 texel buffers, and `shm_open` does not work in the signed app.
 2. **Vulkan for programs, 2 to 3 weeks.** Shared memory from Mach, a cap on blob memory, a pause that waits for Venus queues, thread priorities, fuzz tests for the new commands, and a setting that is off by default. The desktop stays on virgl, and Vulkan windows use `wl_shm`.
 3. **OpenGL 4 for programs, 1 to 2 weeks.** `mesa-vulkan-drivers` in the image, and a command that starts one program on Zink. Choose KosmicKrisp if its merge requests are in a Mesa release by then.
 4. **Sharing with the virgl desktop, 2 to 3 weeks.** Give virglrenderer's OpenGL side an import of shared memory, so a Vulkan or Zink window needs no copy.
@@ -222,8 +242,8 @@ The sizes are for one developer who knows the code, and they are guesses.
 
 ## Not verified
 
-- Anything on an iPhone but the GPU family: start, speed, heat, memory and `shm_open`.
-- OpenGL 4.6 without an override. It follows from Mesa's rules and the driver's source, and no driver has run on a family 11 GPU.
+- On an iPhone, anything beyond the [phone probe](#phone-probe): a guest on Venus, speed under load, heat, and the drivers' memory use measured alone.
+- OpenGL 4.6 without an override. The phone's driver has every feature that Mesa's rules ask for, but no OpenGL program has run on it.
 - Correct rendering beyond the listed drawings. No conformance suite ran in the guest.
 - A desktop on KosmicKrisp, a complete Plasma session on Zink, and real applications such as games, Blender or a browser.
 - Why glmark2's 21st scene (`ideas` in its default order) and the geometry shader with Mesa 26.1.6 fail in MoltenVK, and why Metal ends the process with KosmicKrisp and Mesa 26.1.6.
