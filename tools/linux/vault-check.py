@@ -329,6 +329,33 @@ def vm(args):
                 raise Fail("machine b's write reached machine a")
             ok("machine b sees nothing of machine a, and its write stays in machine b")
             leaks(need, err)
+            port(need)
+
+        def port(need):
+            """Who reaches the wallet's port, for the accounts that the first start can leave. Last: it changes the users."""
+            get = "python3 -c \"import http.client as h; c=h.HTTPConnection('10.0.2.4', 81, timeout=5); c.request('GET','/.tux/secrets/state'); print(c.getresponse().status)\" 2>&1 | tail -n 1"
+
+            def check(what, yes, no):
+                need("sudo systemctl restart tux-secrets-firewall && systemctl is-active tux-secrets-firewall", what)
+                for user, want in [(u, True) for u in yes] + [(u, False) for u in no]:
+                    got = need(f"sudo setpriv --reuid=$(id -u {user}) --clear-groups {get}", what).splitlines()[-1].strip() == "200"
+                    if got != want:
+                        raise Fail(f"{what}: {user} {'reaches' if got else 'does not reach'} the wallet")
+                ok(what)
+
+            def marker(name):
+                need(f"sudo mkdir -p /var/lib/tux && echo '{{\"configured\": true, \"name\": \"{name}\"}}' | sudo tee /var/lib/tux/account.json >/dev/null")
+            check("port: tux and root only", [gu.user(), "root"], ["nobody"])
+            need("sudo useradd -m sam")
+            marker("sam")
+            check("port: a second account takes the place of tux", ["sam", "root"], [gu.user(), "nobody"])
+            need("sudo userdel -r sam 2>/dev/null; id sam 2>/dev/null || true")
+            uid = need(f"id -u {gu.user()}").splitlines()[-1]
+            need(f"sudo sed -i 's/^{gu.user()}:/pat:/' /etc/passwd /etc/shadow; sudo -n true; id -u pat")
+            marker("pat")
+            check("port: tux with another name keeps the wallet, and nobody else gets it", ["pat", "root"], ["nobody"])
+            if need("id -u pat").splitlines()[-1] != uid:
+                raise Fail("the renamed account has another id")
 
         sc.boot(args, clone, store, "vault-b", second, extra, {"HV_SECRETS_LOCKED": "1"})
 

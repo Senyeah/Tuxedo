@@ -22,6 +22,7 @@ Every change keeps its original author in the git history.
 - Each machine shows the entries in its KDE wallet and Secret Service while its session is open. `kwallet-query`, `secret-tool`, KWalletManager and git's libsecret helper find them. Linux cannot change or delete one. A write over one stays in that machine.
 - The Protection page has "Share the Vault" (on at first, off for a machine added from a folder) and "Saved by Linux", which shows the machine's own items and copies one to the vault.
 - `tux-guest` 1.13.0: an edit in the app reaches a running guest, and saving the same password again makes no copy. Older additions show the entries too. `docs/vault.md` has the design and its limits.
+- The wallet's port in Linux follows the account that you choose for a new machine. Before, the rule named only `tux`: after a rename and a restart every user of the guest could reach the port, and a second account could not.
 - `tuxvm --vault DIR`, `make test-vault` and `make test-linux-vault`. The real-guest wallet checks work again on an image whose console signs in as root.
 
 ### Linux guests

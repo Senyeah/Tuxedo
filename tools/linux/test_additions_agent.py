@@ -1102,7 +1102,7 @@ class User(Case):
         self.assertIn("uid=sam,gid=sam", mount)
         self.assertTrue((self.root / "etc/systemd/system/home-sam-Tux.automount").exists())
         self.assertEqual([c.argv[2] for c in self.runner.called("systemctl", "restart")],
-                         ["serial-getty@ttyAMA0.service", "getty@tty1.service"])
+                         ["tux-secrets-firewall.service", "serial-getty@ttyAMA0.service", "getty@tty1.service"])
 
     def test_no_autologin_removes_the_tty1_login_of_a_desktop_image(self):
         self.make_root(tux_user=True)

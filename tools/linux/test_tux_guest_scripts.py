@@ -19,6 +19,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -546,8 +547,9 @@ class StatusReport(unittest.TestCase):
                 raise a
             return a, 0, ""
         m.get = get
-        m.time.sleep = m.slept.append
-        m.subprocess.run = lambda cmd, **kw: m.ran.append(cmd)
+        for module, name, fake in ((m.time, "sleep", m.slept.append), (m.subprocess, "run", lambda cmd, **kw: m.ran.append(cmd))):
+            self.addCleanup(setattr, module, name, getattr(module, name))  # the modules are everybody's
+            setattr(module, name, fake)
         return m
 
     def test_runs_the_report_when_the_app_answers(self):
@@ -571,6 +573,43 @@ class StatusReport(unittest.TestCase):
         m = self.load([OSError("down")] * 24)
         m.send_report()
         self.assertEqual((m.ran, len(m.slept)), ([], 24))
+
+
+class WalletFirewall(unittest.TestCase):
+    """Who the rule lets reach the wallet's port. nft and id are fakes; vault-check.py has the real ones."""
+
+    def users(self, marker, passwd):
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in (("nft", 'case $1 in -f) cat > "$RULES" ;; esac'), ("systemd-notify", ":"),
+                               ("id", 'for u in $PASSWD; do [ "${u%:*}" != "$2" ] || { echo "${u#*:}"; exit 0; }; done; exit 1')):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write("#!/bin/sh\n" + text + "\n")
+                os.chmod(os.path.join(d, name), 0o755)
+            path = os.path.join(d, "account.json")
+            if marker is not None:
+                with open(path, "w") as f:
+                    f.write(marker)
+            rules = os.path.join(d, "rules")
+            subprocess.run(["sh", os.path.join(LIB, "tux-secrets-firewall"), "start"], capture_output=True, timeout=20,
+                           env={"PATH": d + ":" + os.environ["PATH"], "RULES": rules, "PASSWD": passwd, "TUX_ACCOUNT_MARKER": path})
+            with open(rules) as f:
+                return re.search(r"skuid \{ (.*) \} accept", f.read()).group(1)
+
+    def test_before_the_first_start_it_is_tux(self):
+        self.assertEqual(self.users(None, "tux:1000"), "0, 1000")
+
+    def test_tux_was_renamed(self):
+        self.assertEqual(self.users('{"autologin": true, "configured": true, "name": "sam", "sudo": true}\n', "sam:1000"), "0, 1000")
+
+    def test_a_second_account_takes_the_place_of_tux(self):
+        self.assertEqual(self.users('{"configured": true, "name": "sam"}', "tux:1000 sam:1001"), "0, 1001")
+
+    def test_an_account_that_is_gone_falls_back_to_tux(self):
+        self.assertEqual(self.users('{"name": "sam"}', "tux:1000"), "0, 1000")
+
+    def test_with_no_user_only_root(self):
+        self.assertEqual(self.users(None, "nobody:65534"), "0")
+        self.assertEqual(self.users('{"name": "x } accept; #"}', ""), "0")
 
 
 class Files(unittest.TestCase):

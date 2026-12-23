@@ -928,6 +928,8 @@ class Agent:
             self.fs.write(RUN + "/account.json", json.dumps(marker, sort_keys=True) + "\n")
         except (OSError, StepError) as e:
             raise StepError("The account file was not written. Root sign-in stays open") from e
+        if name != "tux":  # its rule names the account, and must be in before the new session's wallet connects
+            self.after_done.append(["systemctl", "restart", "tux-secrets-firewall.service"])
         self.after_done.append(["systemctl", "restart", "serial-getty@ttyAMA0.service"])
         # tty1 is the console the app shows. A desktop image's own tty1 login names an account: it follows this one
         moved = self._follow_tty1(name, c["autologin"])
