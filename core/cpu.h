@@ -116,6 +116,7 @@ typedef struct HvCpu {
     uint64_t ttbr1_el1;      /* 0x588 */
     uint64_t svc_thunk;      /* 0x590: hv_svc_thunk */
     uint64_t eret_thunk;     /* 0x598: hv_eret_thunk */
+    uint64_t pic_page;       /* 0x5a0: the page VA of the address-free block running (HV_BLOCK_PIC) */
     /* 0x600: [0] EL0 and unprivileged accesses, [1] EL1, [2] EL1 with PSTATE.PAN set,
        so toggling PAN (the kernel does it around every user copy) flushes nothing.
        [slot][EL0, EL1, EL1 with PAN, unused]: a slot's three in one 128-byte cache line. */
@@ -212,6 +213,7 @@ typedef struct HvCpu {
 #define HV_CPU_TTBR1       0x588
 #define HV_CPU_SVC_THUNK   0x590
 #define HV_CPU_ERET_THUNK  0x598
+#define HV_CPU_PIC_PAGE    0x5a0
 #define HV_CPU_DAIF        0x568
 #define HV_CPU_PSTATE_EXTRA 0x3a0
 #define HV_CPU_SCTLR_EL1   0x3a8
@@ -264,6 +266,7 @@ _Static_assert(offsetof(HvCpu, elr_el1) == HV_CPU_ELR_EL1 && offsetof(HvCpu, sps
 _Static_assert(offsetof(HvCpu, sp_el0) == HV_CPU_SP_EL0, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, contextidr_el1) == HV_CPU_CONTEXTIDR && offsetof(HvCpu, ttbr0_el1) == HV_CPU_TTBR0, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, ttbr1_el1) == HV_CPU_TTBR1, "HvCpu layout");
+_Static_assert(offsetof(HvCpu, pic_page) == HV_CPU_PIC_PAGE, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, svc_thunk) == HV_CPU_SVC_THUNK && offsetof(HvCpu, eret_thunk) == HV_CPU_ERET_THUNK, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, fpcr) == HV_CPU_FPCR, "HvCpu layout");
 _Static_assert(offsetof(HvCpu, fpsr) == HV_CPU_FPSR, "HvCpu layout");

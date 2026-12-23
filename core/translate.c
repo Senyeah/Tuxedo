@@ -79,6 +79,7 @@ typedef struct {
     uint32_t other_n;   /* the other part's */
     int in_cold;        /* writing what belongs in the cold part */
     int flat;           /* HV_K2: all in one, in the order written */
+    int pic;            /* HV_BLOCK_PIC: VAs are offsets from cpu->pic_page */
     struct { uint32_t at, target; uint8_t from_cold; } rel[MAX_RELS]; /* a branch in one part to a word in the other */
     uint32_t nrel;
     uint32_t nhot, ncold; /* the finished block's parts in words, ncold with the pool */
@@ -313,6 +314,14 @@ static void put_ijc_jump(Emit *e, int check) {
     if (!p0) cold_off(e);
 }
 
+/* xR = the guest VA value (an address-free block's is an offset from its page). tmp is clobbered then. */
+static void put_va(Emit *e, int reg, uint64_t value, int tmp) {
+    put_lit(e, reg, value);
+    if (!e->pic) return;
+    put(e, LDR_X(tmp, 28, HV_CPU_PIC_PAGE));
+    put(e, ADD_LSL(reg, reg, tmp, 0));
+}
+
 /* A direct branch to another page through hv_xjump_thunk (the cache lookup in
    one shared copy): a BR, so the CPU's own stack of return addresses gets nothing it
    would use on the guest's next return. check: test exit_req first. */
@@ -335,7 +344,7 @@ static void put_xjump(Emit *e, uint64_t target, int check) {
 /* Leave the block with pc = target. */
 static void put_exit(Emit *e, uint64_t target) {
     put(e, STP_X(0, 1, 28, 0));
-    put_lit(e, 0, target);
+    put_va(e, 0, target, 1);
     put(e, STR_X(0, 28, HV_CPU_PC));
     put(e, LDR_X(1, 28, HV_CPU_EXIT));
     put(e, BR_X(1));
@@ -371,7 +380,7 @@ static uint64_t cross_addend(Emit *e, uint64_t target) {
     static int off = -1; /* HV_NO_XCHAIN: exits to other pages always look the target up */
     if (off < 0) off = getenv("HV_NO_XCHAIN") != NULL;
     HvCpu *cpu = hv_self;
-    if (off || !cpu || e->no_ijc || !e->m->chain) return 0;
+    if (off || !cpu || e->no_ijc || !e->m->chain || e->pic) return 0;
     /* This CPU's TLB first: an entry there is the mapping now. */
     int table = !(e->flags & HV_BLOCK_EL1) ? 0 : (e->flags & HV_BLOCK_PAN) ? 2 : 1;
     const HvTlbEntry *te = hv_tlb_ent(cpu, (target >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
@@ -393,7 +402,7 @@ static int use_xjump(void) {
 }
 
 static void put_branch_exit(Emit *e, uint64_t target, int plain) {
-    int check = !(plain && (target > e->cur_pc || plain == 2) && !check_exits_always());
+    int check = !(plain && ((int64_t)target > (int64_t)e->cur_pc || plain == 2) /* signed: an address-free block's may be before its page */ && !check_exits_always());
     int p0 = e->in_cold;
     e->site_direct = 0;
     uint32_t slot_index = ~0u;
@@ -405,9 +414,9 @@ static void put_branch_exit(Emit *e, uint64_t target, int plain) {
     }
     if (slot_index == ~0u) {
         /* Another page may be remapped under us, so look it up by VA instead of chaining. */
-        if (!same_page && use_xjump()) put_xjump(e, target, check);
+        if (!same_page && use_xjump() && !e->pic) put_xjump(e, target, check);
         else {
-            put_lit(e, 15, target);
+            put_va(e, 15, target, 6);
             put_ijc_jump(e, check);
         }
         return;
@@ -461,7 +470,7 @@ static void put_branch_exit(Emit *e, uint64_t target, int plain) {
     put(e, BLR_X(15));
     put(e, (uint32_t)(uintptr_t)slot);
     put(e, (uint32_t)((uintptr_t)slot >> 32));
-    put(e, (uint32_t)target);
+    put(e, (uint32_t)target | (uint32_t)e->pic); /* bit 0: an offset from cpu->pic_page */
     put(e, (uint32_t)(target >> 32));
     if (xa) {
         link_here(e, to_miss, p0);
@@ -486,7 +495,7 @@ static void put_helper_refill(Emit *e, uint64_t pc, uint32_t insn, uint32_t rfla
     put_helper(e, pc, insn, HV_OP_MEM);
     uint32_t resume = e->n - 1; /* the ldr x0, [x28] the helper comes back to */
     uint32_t back = resume - retry;
-    if (back < (1u << 13) && rflags < (1u << 11)) e->pool[e->npool - 1] = (uint64_t)insn | (uint64_t)(HV_OP_MEM | rflags << 8 | back << 19) << 32;
+    if (back < (1u << 13) && rflags < (1u << 11)) e->pool[e->npool - 1] = (uint64_t)insn | (uint64_t)(HV_OP_MEM | (e->pic ? HV_OP_PIC : 0) | rflags << 8 | back << 19) << 32;
 }
 
 /* The return address is where it goes back to, so the thunk's RET goes where the CPU expects
@@ -494,7 +503,7 @@ static void put_helper_refill(Emit *e, uint64_t pc, uint32_t insn, uint32_t rfla
 static void put_helper(Emit *e, uint64_t pc, uint32_t insn, uint32_t op) {
     uint32_t info = e->npool;
     e->pool[info] = pc;
-    e->pool[info + 1] = (uint64_t)insn | (uint64_t)op << 32;
+    e->pool[info + 1] = (uint64_t)insn | (uint64_t)(op | (e->pic ? HV_OP_PIC : 0)) << 32;
     e->npool += 2;
     put(e, STR_X(30, 28, HV_CPU_X(30)));
     put(e, LDR_X(15, 28, HV_CPU_HELPER_THUNK));
@@ -509,7 +518,7 @@ static void put_helper(Emit *e, uint64_t pc, uint32_t insn, uint32_t op) {
 static void put_light(Emit *e, uint64_t pc, uint32_t insn, uint32_t op) {
     uint32_t info = e->npool;
     e->pool[info] = pc;
-    e->pool[info + 1] = (uint64_t)insn | (uint64_t)op << 32;
+    e->pool[info + 1] = (uint64_t)insn | (uint64_t)(op | (e->pic ? HV_OP_PIC : 0)) << 32;
     e->npool += 2;
     put(e, STR_X(30, 28, HV_CPU_X(30)));
     put(e, LDR_X(15, 28, op == HV_OP_ERET ? HV_CPU_ERET_THUNK : HV_CPU_SVC_THUNK));
@@ -670,10 +679,18 @@ static void put_const_to(Emit *e, int rd, uint64_t value) {
     unspill(e, &s, 1);
 }
 
+/* The same for a guest VA. */
+static void put_va_to(Emit *e, int rd, uint64_t value) {
+    if (rd == 31) return;
+    int r = is_stolen(rd) ? 15 : rd;
+    put_va(e, r, value, 6);
+    if (is_stolen(rd)) put(e, STR_X(r, 28, slot_of(rd)));
+}
+
 static void translate_pcrel(Emit *e, uint32_t insn, uint64_t pc) {
     int64_t imm = sext(((insn >> 5) & 0x7ffff) << 2 | ((insn >> 29) & 3), 21);
     uint64_t value = (insn >> 31) ? (pc & ~0xfffull) + ((uint64_t)imm << 12) : pc + imm;
-    put_const_to(e, insn & 0x1f, value);
+    put_va_to(e, insn & 0x1f, value);
 }
 
 /* Bits 54..48 take bit 55's value. Guest pointers are never signed, so for a
@@ -753,7 +770,7 @@ static int go_on(Emit *e, uint64_t pc) {
        eor  x6, x6, x30
        str  x6, [x7, #entry & 0xfff]                                    */
 static int use_ras(const Emit *e) {
-    return !hv_knob[HV_K_NO_RAS] && !e->no_ijc; /* HV_NO_RAS: every return through the indirect-branch cache */
+    return !hv_knob[HV_K_NO_RAS] && !e->no_ijc && !e->pic; /* HV_NO_RAS: every return through the indirect-branch cache */
 }
 
 static void put_call(Emit *e, uint64_t ret) {
@@ -797,12 +814,12 @@ static void put_return(Emit *e) {
    leave: the branch's condition again, and out to the dispatcher at whichever PC it picks. bare: the branch
    instruction with no offset, x15 free. */
 static int hoist_check(Emit *e, uint64_t target, uint64_t pc) {
-    return hv_knob[HV_K_HOIST] && target <= pc && !check_exits_always() && !e->no_ijc;
+    return hv_knob[HV_K_HOIST] && (int64_t)target <= (int64_t)pc && !check_exits_always() && !e->no_ijc;
 }
 
 static void put_exit_to(Emit *e, uint64_t va) { /* to the dispatcher at va, guest x0/x1 kept */
     put(e, STP_X(0, 1, 28, 0));
-    put_lit(e, 0, va);
+    put_va(e, 0, va, 1);
     put(e, STR_X(0, 28, HV_CPU_PC));
     put(e, LDR_X(1, 28, HV_CPU_EXIT));
     put(e, BR_X(1));
@@ -829,7 +846,7 @@ static int translate_branch(Emit *e, uint32_t insn, uint64_t pc) {
         uint64_t target = pc + (sext(insn & 0x3ffffff, 26) << 2);
         if (insn >> 31) {
             if (use_ras(e)) put_call(e, pc + 4);
-            else put_const_to(e, 30, pc + 4);
+            else put_va_to(e, 30, pc + 4);
         }
         put_branch_exit(e, target, 1);
         return 1;
@@ -891,7 +908,7 @@ static void translate_branch_reg(Emit *e, uint32_t insn, uint64_t pc) {
     else put(e, MOV_X(15, rn));                             /* 31 is XZR here */
     if (opc == 1) {                                         /* BLR: after reading Rn */
         if (use_ras(e)) put_call(e, pc + 4);
-        else put_lit(e, 30, pc + 4);
+        else put_va(e, 30, pc + 4, 6);
     }
     put_ijc_jump(e, 1);
 }
@@ -1061,7 +1078,7 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
         else put(e, ADD_SP_TO(A));
         base = A;
     } else if (literal) {
-        put_lit(e, A, pc + op.imm);
+        put_va(e, A, pc + op.imm, T);
     } else {
         if (base_stolen) {
             put(e, sp_base ? ADD_SP_TO(A) : LDR_X(A, 28, slot_of(op.rn)));
@@ -2048,7 +2065,8 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
     e->in_cold = 0;
     e->flat = hv_knob[HV_K_TEST2];
     e->overflow = 0;
-    e->flags = b->flags;
+    e->pic = (b->flags & HV_BLOCK_PIC) != 0;
+    e->flags = b->flags & ~HV_BLOCK_PIC;
     e->slow_mem = m->slow_mem || hv_knob[HV_K_PREDSTAT]; /* HV_PREDSTAT (measuring): every access through hv_mem_emulate */
     e->page = b->va & ~((1ull << HV_TLB_PAGE_BITS) - 1);
     e->no_ijc = !m->chain;
@@ -2060,6 +2078,12 @@ static int translate_emit(HvMachine *m, HvBlock *b, const uint32_t *code, uint32
        enter with guest x0 and x1 live. */
     uint32_t max = avail < HV_MAX_BLOCK_INSNS ? avail : HV_MAX_BLOCK_INSNS;
     plan_groups(e, code, max, b->va);
+    if (e->pic) { /* HV_PIC_STUB words, for every way in but a chained exit: x15 is the VA ^ the user salt */
+        put(e, LDR_X(6, 28, HV_CPU_IJC_SALT));
+        put(e, 0xca000000u | 6 << 16 | 15 << 5 | 15);            /* eor x15, x15, x6 */
+        put(e, 0x92400000u | 50u << 16 | 49u << 10 | 15 << 5 | 15); /* and x15, x15, #~0x3fff */
+        put(e, STR_X(15, 28, HV_CPU_PIC_PAGE));
+    }
     uint32_t i = 0;
     int ended = 0;
     while (i < max && !ended) {
@@ -2168,15 +2192,15 @@ int hv_translate_place(HvMachine *m, HvBlock *b) {
     for (uint32_t k = 0; k < e->nsite && !m->trace; k++) { /* tracing logs every block entry */
         uint32_t slot = e->site[k].slot;
         uint64_t t = e->site[k].target;
-        if (m->slot_xa[slot] || e->site[k].flags != b->flags || t == m->stop_pc) continue; /* the dispatcher stops there */
+        if (m->slot_xa[slot] || e->site[k].flags != (b->flags & ~HV_BLOCK_PIC) || t == m->stop_pc) continue; /* the dispatcher stops there */
         const uint32_t *code = NULL;
-        if (t == b->va) code = dst;
+        if (t == b->va) code = dst + (e->pic ? HV_PIC_STUB : 0);
         else {
             uint64_t pa = (b->pa & ~((1ull << HV_TLB_PAGE_BITS) - 1)) | (t & ((1ull << HV_TLB_PAGE_BITS) - 1));
             HvBlock *tb = hv_block_find(m, hv_block_hash(t, pa, b->flags), t, pa, b->flags, b->gen);
             /* Only to this CPU's own blocks: one another CPU just wrote must be
                entered through an isb first (the dispatcher, a light lookup). */
-            if (tb && tb->maker == b->maker) code = tb->code;
+            if (tb && tb->maker == b->maker) code = hv_block_inner(tb);
         }
         if (!code) continue;
         m->slots[slot] = (uint64_t)(uintptr_t)code;

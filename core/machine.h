@@ -58,6 +58,17 @@ typedef struct HvBlock {
 #define HV_BLOCK_FPOFF 2u        /* CPACR_EL1.FPEN traps FP/SIMD at this EL */
 #define HV_BLOCK_SPX   4u        /* EL1 with SPSel = 1 (SP_EL1 in use, SP_EL0 banked) */
 #define HV_BLOCK_PAN   8u        /* EL1 with PSTATE.PAN set (selects TLB table 2) */
+/* User code that runs at whatever address its page is mapped. Linux gives every process its own random addresses, so
+   with the address in the translation each program start translated its libraries again: 1800 blocks for /bin/true, and a
+   code cache full after a few thousand programs. Such a block's va is its offset in the page, and what it needs of its
+   address it adds to cpu->pic_page. Its code begins with HV_PIC_STUB words that set that from x15, which holds the target
+   VA ^ the user salt at every jump to a block but a chained one (chains stay in the page, and go to hv_block_inner).
+   Its calls and jumps out of the page cost more, so a page that the 1 ms kicks keep finding a CPU in (hv_pic_sample) gets
+   translations for its address. */
+#define HV_BLOCK_PIC   16u
+#define HV_PIC_STUB    4
+#define HV_PIC_HOT     4096      /* pages remembered per CPU */
+static inline uint32_t *hv_block_inner(const HvBlock *b) { return b->code + (b->flags & HV_BLOCK_PIC ? HV_PIC_STUB : 0); }
 
 #define HV_MAX_RAM 8
 #define HV_MAX_MMIO 48
@@ -216,6 +227,7 @@ typedef struct HvPerCpu {
     uint8_t in_wfi;              /* asleep in WFI now (Insights) */
     uint64_t wfi, wfi_ticks;     /* this CPU's WFI sleeps and host ticks in them (Insights) */
     HvCpuStats st __attribute__((aligned(128)));
+    uint64_t pic_hot[HV_PIC_HOT]; /* page VA | ASID << 48 | times seen (hv_pic_sample) */
     HvTlbStash stash[HV_STASHES];
     uint64_t stash_clock;
 } HvPerCpu;
@@ -343,7 +355,7 @@ int hv_ic_ivau_drops(void);
 /* Settings that say how to translate or wait, to compare ways of doing it in one running guest
    ("knob NAME VALUE" in HV_INPUT_FILE; a new way starts from an empty code cache). Each starts
    from the environment variable named in hv_knob_names. */
-enum { HV_K_NO_RAS, HV_K_SUPERBLOCKS, HV_K_GROUPS, HV_K_WFI_SPIN, HV_K_FLUSH, HV_K_TEST1, HV_K_TEST2, HV_K_TEST3, HV_K_TLBT, HV_K_JITCAP, HV_K_RECHECK, HV_K_SYNCWAIT, HV_K_RANGEDROP, HV_K_MOVIMM, HV_K_PREDSTAT, HV_K_WALKLOG, HV_K_HOIST, HV_K_IJCPAGES, HV_K_DNSPROXY, HV_K_IDLECAP, HV_K_SPWIN, HV_K_COUNT };
+enum { HV_K_NO_RAS, HV_K_SUPERBLOCKS, HV_K_GROUPS, HV_K_WFI_SPIN, HV_K_FLUSH, HV_K_TEST1, HV_K_TEST2, HV_K_TEST3, HV_K_TLBT, HV_K_JITCAP, HV_K_RECHECK, HV_K_SYNCWAIT, HV_K_RANGEDROP, HV_K_MOVIMM, HV_K_PREDSTAT, HV_K_WALKLOG, HV_K_HOIST, HV_K_IJCPAGES, HV_K_DNSPROXY, HV_K_IDLECAP, HV_K_SPWIN, HV_K_PIC, HV_K_COUNT };
 extern int hv_knob[HV_K_COUNT];
 int hv_knob_set(HvMachine *m, const char *name, int value);
 /* Debugging (HV_WATCH): which pages keep losing their translations. */

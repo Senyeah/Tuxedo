@@ -14,6 +14,7 @@
 #define PAGES 8
 #define RAM_PA 0x40000000ull
 #define CODE_VA 0x10000000ull
+#define STOP_VA 0x10004000ull
 #define DATA_VA 0x20000000ull
 #define PT_PA 0x80000000ull
 #define NINSN 100
@@ -107,7 +108,7 @@ static int run(const uint32_t *code, int n, uint64_t seed, int el, Result *out) 
     for (int r = 0; r < 3; r++) cpu.x[r] = DATA_VA + PAGE_SZ * (1 + (uint64_t)upto(PAGES - 2)) - 200 + upto(260);
     cpu.sp = DATA_VA + PAGE_SZ * (1 + (uint64_t)upto(PAGES - 2)) - 256 + 16 * (uint64_t)upto(20);
     cpu.pc = CODE_VA;
-    m.stop_pc = CODE_VA + (uint64_t)n * 4;
+    m.stop_pc = STOP_VA; /* in another page, so that EL0's blocks are address-free (HV_BLOCK_PIC) */
     if (hv_run(&cpu) != HV_EXIT_HALT || cpu.pc != m.stop_pc) return -1;
     memcpy(out->x, cpu.x, sizeof out->x);
     out->sp = cpu.sp;
@@ -126,9 +127,10 @@ int main(void) {
     memset(ram, 0, PAGE_SZ * 32), memset(pt, 0, PAGE_SZ * 8);
     hv_machine_add_ram(&m, RAM_PA, PAGE_SZ * 32, ram, 0);
     hv_machine_add_ram(&m, PT_PA, PAGE_SZ * 8, pt, 0);
-    static const struct { const char *name; int slow, window, groups, super, movimm; } way[] = {
-        {"C slow path", 1, 0, 0, 0, 0}, {"window", 0, 1, 0, 0, 0},           {"no window", 0, 0, 0, 0, 0},
-        {"groups", 0, 0, 1, 0, 0},      {"window and groups", 0, 1, 1, 0, 0}, {"window, long blocks", 0, 1, 0, 1, 1},
+    static const struct { const char *name; int slow, window, groups, super, movimm, pic; } way[] = {
+        {"C slow path", 1, 0, 0, 0, 0, 0}, {"window", 0, 1, 0, 0, 0, 0},           {"no window", 0, 0, 0, 0, 0, 0},
+        {"groups", 0, 0, 1, 0, 0, 0},      {"window and groups", 0, 1, 1, 0, 0, 0}, {"window, long blocks", 0, 1, 0, 1, 1, 0},
+        {"C slow path, address-free", 1, 0, 0, 0, 0, 1}, {"window, address-free", 0, 1, 0, 0, 0, 1}, {"groups, address-free", 0, 1, 1, 1, 0, 1},
     };
     int failures = 0;
     static Result want, got;
@@ -141,12 +143,15 @@ int main(void) {
         int n = 0;
         rng = s;
         for (; n < NINSN; n++) code[n] = one_insn();
+        code[n] = 0x14000000u | (uint32_t)((STOP_VA - (CODE_VA + (uint64_t)n * 4)) / 4), n++;
         map(CODE_VA, RAM_PA | (el ? 0 : 1ull << 7)); /* read-only for EL0, or EL1 may not run it */
         ((uint64_t *)(pt + ((((uint64_t *)pt)[CODE_VA >> 25] & 0xffffffffc000ull) - PT_PA)))[CODE_VA >> 14 & 0x7ff] = RAM_PA | 3 | 3u << 8 | 1u << 10 | (el ? 0 : 3u << 6);
+        ((uint64_t *)(pt + ((((uint64_t *)pt)[CODE_VA >> 25] & 0xffffffffc000ull) - PT_PA)))[STOP_VA >> 14 & 0x7ff] = (RAM_PA + PAGE_SZ) | 3 | 3u << 8 | 1u << 10 | (el ? 0 : 3u << 6);
         for (size_t w = 0; w < sizeof way / sizeof way[0]; w++) {
             m.slow_mem = way[w].slow;
             hv_knob[HV_K_SPWIN] = way[w].window, hv_knob[HV_K_GROUPS] = way[w].groups;
             hv_knob[HV_K_SUPERBLOCKS] = way[w].super, hv_knob[HV_K_MOVIMM] = way[w].movimm;
+            hv_knob[HV_K_PIC] = way[w].pic;
             if (run(code, n, s ^ 0x5555, el, w ? &got : &want)) {
                 printf("  FAIL program %d (%s): stopped at pc %llx, esr %llx far %llx\n", p, way[w].name, (unsigned long long)cpu.pc,
                        (unsigned long long)cpu.esr_el1, (unsigned long long)cpu.far_el1);

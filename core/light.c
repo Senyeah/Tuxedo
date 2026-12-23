@@ -62,10 +62,10 @@ void *hv_fast_resume(HvCpu *cpu, int *looked_up) {
 uint64_t hv_light_exception(HvCpu *cpu, const HvHelperInfo *info) {
     HvMachine *m = cpu->m;
     if (m->no_fast_resume || m->trace || m->log >= 2) return 0;
-    uint32_t op = info->op & 0xff;
+    uint32_t op = info->op & HV_OP_MASK;
     if (m->stats_interval) m->stats.helper[op]++;
     if (op == HV_OP_ERET) hv_eret(cpu);
-    else hv_take_exception(cpu, HV_EXC_SYNC, HV_EC_SVC64 << 26 | 1u << 25 | ((info->insn >> 5) & 0xffff), 0, 0, info->pc + 4);
+    else hv_take_exception(cpu, HV_EXC_SYNC, HV_EC_SVC64 << 26 | 1u << 25 | ((info->insn >> 5) & 0xffff), 0, 0, info->pc + (info->op & HV_OP_PIC ? cpu->pic_page : 0) + 4);
     int looked_up = 0;
     uint64_t code = (uint64_t)(uintptr_t)hv_fast_resume(cpu, &looked_up);
     return code ? code | (uint64_t)looked_up : 1;

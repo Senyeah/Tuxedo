@@ -30,12 +30,22 @@
 #define CPU_LAST_STUB 0x3c8
 #define CPU_REFILL_RET 0x438
 #define CPU_IJC_SALT 0x3d8
+#define CPU_PIC_PAGE 0x5a0
 #define CPU_IJC_TAB 0x440
 #define CPU_MISS_SITE 0x3e8
 #define IJC_BITS 18
 
     .text
     .p2align 2
+
+// x15 = cpu->pc ^ the user salt: what every jump to a block but a chained one gives it (HV_BLOCK_PIC in machine.h).
+// Uses x7.
+.macro ENTRY_TAG
+    ldr x15, [x28, #CPU_PC]
+    ldr x7, [x28, #CPU_IJC_SALT]
+    eor x15, x15, x7
+.endm
+
     .globl _hv_enter
     .globl _hv_exit
     .globl _hv_helper_entry
@@ -144,7 +154,7 @@ _hv_enter:
     mov x28, x0
     LOAD_FLAGS_FP
     LOAD_X1_X30
-    ldr x15, [sp, #160]
+    ldr x6, [sp, #160]
     // From here the SP register holds the guest's SP (a guest address: nothing
     // may push onto it). The host's is kept in the HvCpu until the block leaves.
     mov x0, sp
@@ -154,8 +164,9 @@ _hv_enter:
     ldr x0, [x28, #0]
     // Another CPU may have just written the block: its writes and cache
     // invalidation are done, but this core must not run what it fetched before.
+    ENTRY_TAG
     isb
-    br x15
+    br x6
 
 _hv_exit:
     // x0, x1 and pc are already in the HvCpu. Back to the host's stack first.
@@ -207,10 +218,11 @@ _hv_helper_entry:
     ldr x15, [x28, #CPU_HELPER_RET]
     ldr x0, [x28]
     ret x15
-1:  ldr x15, [x28, #CPU_HELPER_RET]
+1:  ldr x6, [x28, #CPU_HELPER_RET]
     ldr x0, [x28]
+    ENTRY_TAG
     isb                           // the next block may be one another CPU just wrote (see hv_enter)
-    ret x15
+    ret x6
 
 // Shared tails of translated code, so each call site is a few words (the
 // stub's data follows its blr; blocks reach these through HvCpu, not BL, since
@@ -285,10 +297,17 @@ _hv_chain_thunk:
     ldr x15, [x6]
     cbz x15, 2f
     ret x15
-2:  str x6, [x28, #CPU_LAST_STUB]
+2:  ldr w15, [x7, #8]             // bit 0: an address-free block's exit
+    and x15, x15, #1
+    orr x6, x6, x15
+    str x6, [x28, #CPU_LAST_STUB]
 1:  stp x0, x1, [x28]
     ldr x0, [x7, #8]
-    str x0, [x28, #CPU_PC]
+    tbz x0, #0, 4f
+    ldr x1, [x28, #CPU_PIC_PAGE]  // its target is an offset
+    add x0, x0, x1
+    sub x0, x0, #1
+4:  str x0, [x28, #CPU_PC]
     ldr x1, [x28, #CPU_EXIT]
     br x1
 
@@ -333,6 +352,8 @@ _hv_ijc_thunk:
     ldr x7, [x28, #0x130]
     ldr x30, [x28, #240]
     cbz x6, 1f
+    ldr x15, [x28, #CPU_IJC_SALT] // x15 as a hit in the branch cache leaves it (ENTRY_TAG)
+    eor x15, x15, x7
     isb                           // a block found in the hash may be one another CPU just wrote
     ret x6
 1:  ldr x15, [x28, #CPU_REFILL_RET]
@@ -366,11 +387,13 @@ _hv_xjump_thunk:
     eor x15, x15, x7
     cbnz x15, 6f
     ldr x6, [x6, #8]
+    mov x15, x7                   // the tag, where every block may look for it
     br x6
 6:  ldr x15, [x6, #16]
     eor x15, x15, x7
     cbnz x15, 1f
     ldr x6, [x6, #24]
+    mov x15, x7
     br x6
 1:  // a miss: as hv_ijc_thunk, then leave if the block is not made yet
     ldr x7, [x28, #CPU_REFILL_RET]
@@ -410,6 +433,9 @@ _hv_xjump_thunk:
     ldr x30, [x28, #240]
     ldr x7, [x28, #CPU_REFILL_RET]
     cbz x6, 3f
+    ldr x15, [x7, #8]
+    ldr x7, [x28, #CPU_IJC_SALT]
+    eor x15, x15, x7
     isb                           // as in hv_ijc_thunk
     br x6
 3:  stp x0, x1, [x28]             // leave with pc = the target (and the guest's x30: hv_exit saves it)
@@ -441,7 +467,8 @@ _hv_xjump_thunk:
     mov x0, x28
     mov x1, x6
     bl _hv_light_exception
-    mov x15, x0
+    mov x6, x0
+    ENTRY_TAG
     ldr x0, [x28, #CPU_SP]        // the new EL's stack and flags
     mov sp, x0
     ldr x0, [x28, #CPU_NZCV]
@@ -455,13 +482,13 @@ _hv_xjump_thunk:
     ldr x14, [x28, #112]
     ldp x16, x17, [x28, #128]
     ldr x30, [x28, #240]
-    cbz x15, 3f
-    tbnz x15, #0, 2f
-    br x15
-2:  sub x15, x15, #1
-    cbz x15, 4f
+    cbz x6, 3f
+    tbnz x6, #0, 2f
+    br x6
+2:  sub x6, x6, #1
+    cbz x6, 4f
     isb                           // as in hv_ijc_thunk
-    br x15
+    br x6
 4:  ldr x1, [x28, #CPU_EXIT]      // x0, x1 and pc are in the HvCpu
     br x1
 3:  ldr x0, [x28, #0x130]         // the full helper: it never comes back here, so x30 is only not the next block's address
