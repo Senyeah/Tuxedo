@@ -41,6 +41,8 @@ class Fail(Exception):
 
 
 class Vm:
+    ENV = {"HV_BALLOON": "0"}
+
     def __init__(self, args, disk, tmp):
         self.args, self.disk = args, disk
         self.input = os.path.join(tmp, "input.txt")
@@ -49,7 +51,7 @@ class Vm:
 
     def boot(self):
         a = self.args
-        env = dict(os.environ, HV_BALLOON="0", HV_INPUT_FILE=self.input)
+        env = dict(os.environ, HV_INPUT_FILE=self.input, **self.ENV)
         if a.ram_file:
             env["HV_RAM_FILE"] = os.path.join(os.path.dirname(self.input), "ram")
             env["HV_RAM_NO_LEDGER"] = "1"

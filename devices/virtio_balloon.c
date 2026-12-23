@@ -10,6 +10,11 @@
 
 #define INFLATEQ 0
 #define DEFLATEQ 1
+#define STATSQ 2
+#define STAT_SIZE 10 /* le16 tag, le64 value */
+#define STAT_MEMTOT 5
+#define STAT_AVAIL 6
+#define MAX_STATS 32
 #define HOST_PAGE 0x4000ull
 #define PFN_SHIFT 12 /* the protocol's page, whatever the guest's own is */
 #define CFG_NUM_PAGES 0
@@ -84,8 +89,36 @@ static void handle(HvVirtioBalloon *b, const HvVirtqElem *e, int inflate) {
     if (run_len) (inflate ? give_back : take_back)(b, run_off, run_len);
 }
 
+/* The driver's buffer stays here until a report is wanted (hv_virtio_balloon_poll). */
+static void take_stats(HvVirtioBalloon *b) {
+    static HvVirtqElem e;
+    while (hv_virtq_pop(&b->vio, STATSQ, &e) > 0) {
+        uint8_t s[MAX_STATS * STAT_SIZE];
+        uint32_t n = hv_virtq_read(&b->vio, &e, 0, s, sizeof s) / STAT_SIZE;
+        uint64_t total = 0, available = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint16_t tag;
+            uint64_t val;
+            memcpy(&tag, s + i * STAT_SIZE, 2);
+            memcpy(&val, s + i * STAT_SIZE + 2, 8);
+            if (tag == STAT_MEMTOT) total = val;
+            if (tag == STAT_AVAIL) available = val;
+        }
+        if (total && available <= total) {
+            __atomic_store_n(&b->mem_available, available, __ATOMIC_RELAXED);
+            __atomic_store_n(&b->mem_total, total, __ATOMIC_RELEASE);
+        }
+        if (b->stats_held) hv_virtq_push_head(&b->vio, STATSQ, b->stats_head, 0); /* one buffer is the rule; never keep two */
+        b->stats_held = 1, b->stats_head = e.head;
+    }
+}
+
 static void notify(HvVirtio *v, int q) {
     HvVirtioBalloon *b = v->dev;
+    if (q == STATSQ) {
+        take_stats(b);
+        return;
+    }
     if (q != INFLATEQ && q != DEFLATEQ) return;
     static HvVirtqElem e;
     int any = 0, r;
@@ -118,6 +151,8 @@ static void device_reset(HvVirtio *v) {
     HvVirtioBalloon *b = v->dev;
     if (!b) return;
     memset(v->config + CFG_NUM_PAGES, 0, 8);
+    b->stats_held = 0;
+    __atomic_store_n(&b->mem_total, 0, __ATOMIC_RELEASE);
     b->applied = 0; /* the next poll tells the new driver the target */
     if (b->ram_fd < 0 && b->given_back > b->taken_back) madvise(b->ram, b->ram_size, MADV_FREE_REUSE);
     b->taken_back = b->given_back;
@@ -126,7 +161,7 @@ static void device_reset(HvVirtio *v) {
 HvVirtioBalloon *hv_virtio_balloon_create(HvMachine *m, HvPcie *bus, uint8_t *ram, uint64_t ram_pa, uint64_t ram_size, int ram_fd) {
     HvVirtioBalloon *b = calloc(1, sizeof *b);
     HvVirtio *v = &b->vio;
-    hv_virtio_init(v, m, 5, 0x058000, 2, 0); /* memory controller, other; VERSION_1 only */
+    hv_virtio_init(v, m, 5, 0x058000, 3, 0); /* memory controller, other; VERSION_1 only */
     v->dev = b;
     v->notify = notify;
     v->config_write = config_write;
@@ -150,8 +185,24 @@ uint64_t hv_virtio_balloon_actual(const HvVirtioBalloon *b) {
     return (uint64_t)actual << PFN_SHIFT;
 }
 
+int hv_virtio_balloon_memory(HvVirtioBalloon *b, uint64_t *total, uint64_t *available) {
+    if (!b) return 0;
+    __atomic_store_n(&b->stats_wanted, 1, __ATOMIC_RELAXED);
+    *total = __atomic_load_n(&b->mem_total, __ATOMIC_ACQUIRE);
+    *available = __atomic_load_n(&b->mem_available, __ATOMIC_RELAXED);
+    return *total != 0;
+}
+
 void hv_virtio_balloon_poll(HvVirtioBalloon *b) {
     if (!b || !(b->vio.status & 4)) return; /* the driver is not running yet: it reads num_pages when it starts */
+    int wanted = __atomic_load_n(&b->stats_wanted, __ATOMIC_RELAXED);
+    if (wanted && !b->stats_held) take_stats(b); /* Linux offers its first buffer before DRIVER_OK, when a notify does not count */
+    else if (wanted) {
+        __atomic_store_n(&b->stats_wanted, 0, __ATOMIC_RELAXED);
+        b->stats_held = 0;
+        hv_virtq_push_head(&b->vio, STATSQ, b->stats_head, 0);
+        hv_virtio_interrupt(&b->vio);
+    }
     uint32_t target = __atomic_load_n(&b->target, __ATOMIC_ACQUIRE);
     if (target == b->applied) return;
     b->applied = target;

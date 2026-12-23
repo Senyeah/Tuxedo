@@ -90,7 +90,7 @@ int hv_virt_create(HvVirt *b, HvMachine *m, HvCpu *cpus, int ncpus, uint64_t ram
     if (root && !b->blk) return -1;
     if (getenv("HV_BALLOON")) {
         b->balloon = hv_virtio_balloon_create(m, b->pcie, b->mem.host, VIRT_MEM, ram_size, b->mem.fd);
-        b->balloon->vio.features |= HV_VIRTIO_BALLOON_F_DEFLATE_ON_OOM; /* Linux only: the Mac's driver is not offered it */
+        b->balloon->vio.features |= HV_VIRTIO_BALLOON_F_STATS_VQ | HV_VIRTIO_BALLOON_F_DEFLATE_ON_OOM; /* Linux only: the Mac's driver is not offered it */
         hv_virtio_balloon_set_target(b->balloon, (uint64_t)atoll(getenv("HV_BALLOON")) << 20);
     }
     if (folders && !(b->fs = hv_virtio_fs_create(m, b->pcie))) return -1;
@@ -106,6 +106,14 @@ int hv_virt_add_swap(HvVirt *b, HvDisk *disk) {
     if (b->swap || !disk) return -1;
     b->swap = hv_virtio_blk_create(b->m, b->pcie, disk);
     return b->swap ? 0 : -1;
+}
+
+int hv_virt_add_memory_report(HvVirt *b) {
+    if (b->balloon) return 0; /* HV_BALLOON: it reports too */
+    b->balloon = hv_virtio_balloon_create(b->m, b->pcie, b->mem.host, VIRT_MEM, b->mem.size, b->mem.fd);
+    if (!b->balloon) return -1;
+    b->balloon->vio.features |= HV_VIRTIO_BALLOON_F_STATS_VQ;
+    return 0;
 }
 
 int hv_virt_add_hvcodec(HvVirt *b, const HvHvcodecOps *ops, void *opaque) {

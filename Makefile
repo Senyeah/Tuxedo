@@ -420,6 +420,11 @@ test-linux-balloon: $(B)/tuxvm
 	uv run tools/linux/balloon-check.py $(BALLOON_ARGS)
 .PHONY: test-linux-balloon
 
+# The guest's own memory figures reach the host (HV_MEM_REPORT), and the device that carries them moves no other.
+test-linux-memory: $(B)/tuxvm
+	uv run tools/linux/memory-check.py
+.PHONY: test-linux-memory
+
 # P8: snd_virtio binds, speaker-test and a 60 s file reach the host's audio backend whole and in time. SOUND_ARGS=--pipewire adds pw-play.
 test-linux-sound: $(B)/tuxvm
 	uv run tools/linux/sound-check.py $(SOUND_ARGS)

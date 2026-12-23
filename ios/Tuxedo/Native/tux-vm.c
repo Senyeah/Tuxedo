@@ -299,6 +299,15 @@ long tux_vm_balloon(long target_mb) {
     return actual;
 }
 
+int tux_vm_guest_memory(uint64_t *total_mb, uint64_t *available_mb) {
+    uint64_t total = 0, available = 0;
+    if (!lock_running()) return 0;
+    int said = hv_virtio_balloon_memory(hv_vm_devs()->balloon, &total, &available);
+    pthread_rwlock_unlock(&api_lock);
+    *total_mb = total >> 20, *available_mb = available >> 20;
+    return said;
+}
+
 /* Reads need no api_lock: the ring outlives the machine, so the last bytes before a stop stay readable. */
 size_t tux_vm_console_read(uint8_t *buf, size_t cap) {
     pthread_mutex_lock(&console_mutex);

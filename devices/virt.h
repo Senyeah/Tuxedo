@@ -81,7 +81,7 @@ typedef struct HvVirt {
     HvVirtioSnd *snd;         /* the iPhone card: the one every guest has */
     HvVirtioSnd *sound[HV_SND_DEVICES]; /* sound[0] is snd; the others are hidden until plugged, in the slots after the last device's */
     HvVirtioInput *touch;     /* before the balloon, so HV_BALLOON does not move it */
-    HvVirtioBalloon *balloon; /* HV_BALLOON=MB */
+    HvVirtioBalloon *balloon; /* HV_BALLOON=MB, or hv_virt_add_memory_report */
     HvVirtioFs *fs;           /* the Files folders; last, so a machine with folders keeps every other slot */
     HvVirtioHvcodec *codec;   /* only when asked for (tuxvm --vcodec-dma): last, so no other device moves */
     uint8_t *flash0, *flash1;
@@ -119,6 +119,8 @@ void hv_virt_set_backlight(HvVirt *b, uint8_t level);
 int hv_virt_add_hvcodec(HvVirt *b, const HvHvcodecOps *ops, void *opaque);
 /* A second disk for swap (its serial names it in the guest), after every other device. Before the guest runs. 0, or -1. */
 int hv_virt_add_swap(HvVirt *b, HvDisk *disk);
+/* A balloon that stays empty: its driver says how much memory the guest has free. After every other device, so none moves. */
+int hv_virt_add_memory_report(HvVirt *b);
 /* No CPU or host device callback may be using the board. */
 void hv_virt_destroy(HvVirt *b);
 
