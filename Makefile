@@ -455,11 +455,16 @@ test-linux-secrets-container:
 # tux-secrets with a host in memory: the vault's entries, copies, refused deletes, live changes. No guest.
 test-tux-secrets:
 	uv run tools/linux/test_tux_secrets.py
+	uv run tools/linux/test_tux_vault_ask.py
 .PHONY: test-tux-secrets
 # The app's vault in a real guest: older additions, then tux-guest from the tree with kwallet6 (needs a network). VAULT_ARGS=--clients: git too.
 test-linux-vault: $(B)/tuxvm $(B)/vault_files
 	uv run tools/linux/vault-check.py $(VAULT_ARGS)
 .PHONY: test-linux-vault
+# 1Password's system unlock in a real guest with polkitd (needs a network). ONEPASSWORD_ARGS="--policy FILE" for 1Password's own policy.
+test-linux-onepassword: $(B)/tuxvm
+	uv run tools/linux/onepassword-check.py $(ONEPASSWORD_ARGS)
+.PHONY: test-linux-onepassword
 
 test-vm-lifecycle: $(B)/test_vm_lifecycle
 	$(B)/test_vm_lifecycle
@@ -980,7 +985,7 @@ test-list-access: $(B)/test_list_access
 	$<
 .PHONY: test-list-access
 
-test-machines-model: test-home test-start-progress test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-live test-machine-store test-list-row test-machine-guard test-machine-page test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
+test-machines-model: test-home test-start-progress test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-live test-machine-store test-list-row test-machine-guard test-machine-page test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-app-approval test-folder-policy
 .PHONY: test-machines-model
 
 # I7: the Linux catalogue, hashes, space and build checks, and the download bookkeeping.
@@ -1002,6 +1007,14 @@ $(B)/test_session_gate: ios/Tuxedo/SessionGate.swift ios/Tuxedo/WalletScope.swif
 test-session-gate: $(B)/test_session_gate
 	$(B)/test_session_gate
 .PHONY: test-session-gate
+
+# The app's one Face ID approval: the time after the app leaves the screen, and what ends it.
+$(B)/test_app_approval: ios/Tuxedo/AppApproval.swift tests/test_app_approval.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-app-approval: $(B)/test_app_approval
+	$<
+.PHONY: test-app-approval
 
 # The app's vault: its entries, the wallet items Linux gets from them, its lock, when a machine may have them, the generator.
 VAULT_SRC = ios/Tuxedo/Vault.swift ios/Tuxedo/VaultItems.swift

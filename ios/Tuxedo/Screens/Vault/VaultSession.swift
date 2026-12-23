@@ -16,7 +16,10 @@ final class VaultSession: ObservableObject {
     private init() {
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { VaultSession.shared.leave() }
+                MainActor.assumeIsolated {
+                    AppLock.shared.leave()
+                    VaultSession.shared.leave()
+                }
             }
         }
     }
@@ -52,10 +55,10 @@ final class VaultSession: ObservableObject {
     }
 
     func ask() {
-        guard let ticket = lock.ask() else { return }
         message = nil
+        guard let ticket = lock.ask(approved: AppLock.shared.holds()) else { return load() }
         Task {
-            var outcome = await SessionAuth.check("the vault", reason: "Open the vault.", keep: false)
+            var outcome = await AppLock.shared.ask("the vault", reason: "Open the vault.")
             #if DEBUG
             if VaultDebug.refuses { outcome = .failed("Face ID was cancelled.") }
             #endif
@@ -129,7 +132,13 @@ struct VaultCover: ViewModifier {
             .onAppear { vault.enter() }
             .onDisappear { vault.exit() }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { vault.leave() } else if phase == .active { vault.askIfNeeded() }
+                if phase == .background {
+                    AppLock.shared.leave()
+                    vault.leave()
+                } else if phase == .active {
+                    AppLock.shared.comeBack()
+                    vault.askIfNeeded()
+                }
             }
     }
 

@@ -155,7 +155,7 @@ struct SettingsResetTests {
         // Reset sets: the design's lists, spelled out.
         check(Set(SettingsReset.warningKeys) == ["tux.trackpad.ghostShown"], "Reset Warnings clears the two hint counters")
         // Each place names a screen that exists.
-        let places = ["Settings > Appearance", "Settings > Input", "Settings > Engine", "Settings > Connect When Tuxedo Opens", "Settings > Reset Settings", "Running machine", "none"]
+        let places = ["Settings > Appearance", "Settings > Input", "Settings > Engine", "Settings > Connect When Tuxedo Opens", "Settings > Ask for Face ID", "Settings > Reset Settings", "Running machine", "none"]
         for k in SettingsReset.keys { check(places.contains { k.place.hasPrefix($0) }, "\(k.key) is shown at \(k.place)") }
         let design: Set<String> = ["appearance", "tux.matchScreenColors", "tux.display.brightness",
                                    "tux.trackpad.haptics", "tux.trackpad.motionFeel", "tux.trackpad.inputMode", "tux.trackpad.volumeMode", "tux.trackpad.swapButtons",
@@ -166,9 +166,9 @@ struct SettingsResetTests {
         check(Set(SettingsReset.warningKeys).isDisjoint(with: SettingsReset.settingKeys), "the two sets do not overlap")
 
         // Never reset: permission state, Engine, machine defaults, downloads, hidden keys.
-        let kept: Set<SettingsGroup> = [.speed, .allowingLinux, .permissionState, .machineDefaults, .downloads, .hidden]
+        let kept: Set<SettingsGroup> = [.speed, .allowingLinux, .permissionState, .protection, .machineDefaults, .downloads, .hidden]
         for k in SettingsReset.keys where kept.contains(k.group) { check(k.reset == .neither, "\(k.key) is never reset") }
-        for k in ["tux.jit.checked", "tux.jitPairingSource", "tux.jitMethod", "tux.jit.autoEnable", "tux.keepDebuggerAttached", "tux.jit.trollStoreAuto",
+        for k in ["tux.lock.graceSeconds", "tux.jit.checked", "tux.jitPairingSource", "tux.jitMethod", "tux.jit.autoEnable", "tux.keepDebuggerAttached", "tux.jit.trollStoreAuto",
                   "tux.cpus", "tux.perf.codeCacheMB", "tux.install.mobileData", "tux.linux.catalogueURL", "link.transport", "link.aware.stopListener"] {
             check(!SettingsReset.settingKeys.contains(k) && !SettingsReset.warningKeys.contains(k), "\(k) survives both resets")
         }

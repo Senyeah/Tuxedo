@@ -73,7 +73,6 @@ extension FirstStartSession {
 enum FirstStartAuth {
     static func unlock(_ machine: String) async -> Bool {
         if SessionGate.Check.for(environment: ProcessInfo.processInfo.environment) == .skippedForTest { return true }
-        if case .passed = await SessionAuth.check(machine, reason: FirstStartText.unlockReason(machine)) { return true }
-        return false
+        return await AppLock.shared.ensure(machine, reason: FirstStartText.unlockReason(machine))
     }
 }

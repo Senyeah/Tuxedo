@@ -2,9 +2,8 @@
 import Foundation
 import LocalAuthentication
 
-/// The Face ID check before a machine's session opens or comes back (SessionGate). With the passcode as the
-/// fallback (SessionGate.faceIDOnly). The wallet's Keychain items open with the session (KeychainStore), so the person is
-/// asked once for each return.
+/// The Face ID check behind the app's one approval (AppLock, which is the only caller). With the passcode as the
+/// fallback (SessionGate.faceIDOnly). The wallet's Keychain items open with the session (KeychainStore).
 enum SessionAuth {
     static var policy: LAPolicy { SessionGate.faceIDOnly ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication }
 
@@ -14,20 +13,13 @@ enum SessionAuth {
     }
 
     /// The context of the last check that passed, for the first-start password read (one Face ID prompt for a Start).
-    private static var passed: (context: LAContext, at: Date)?
-    static let contextReuse: TimeInterval = 300
+    private static var passed: LAContext?
 
-    static func recentContext(now: Date = Date()) -> LAContext? {
-        guard let kept = passed, now.timeIntervalSince(kept.at) < contextReuse else {
-            passed = nil
-            return nil
-        }
-        return kept.context
-    }
+    static func recentContext() -> LAContext? { passed }
 
     /// The app left the screen or the device locked: no read may reuse the check.
     static func clearContext() {
-        passed?.context.invalidate()
+        passed?.invalidate()
         passed = nil
     }
 
@@ -40,12 +32,18 @@ enum SessionAuth {
         #endif
     }
 
-    /// `keep` false: the pass is not for the first-start password read.
-    static func check(_ name: String, reason: String? = nil, keep: Bool = true) async -> Outcome {
+    #if targetEnvironment(simulator)
+    /// TUX_SIM_FACE_ID: the simulator's own Face ID (Features > Face ID) is asked.
+    private static let simulated = ProcessInfo.processInfo.environment["TUX_SIM_FACE_ID"] != nil
+    #endif
+
+    static func check(_ name: String, reason: String? = nil) async -> Outcome {
         #if targetEnvironment(simulator)
-        TuxLog.log("session", "face id: skipped in the simulator")
-        return .passed
-        #else
+        if !simulated {
+            TuxLog.log("session", "face id: skipped in the simulator")
+            return .passed
+        }
+        #endif
         let context = LAContext()
         context.localizedCancelTitle = "Not Now"
         var error: NSError?
@@ -56,13 +54,12 @@ enum SessionAuth {
         do {
             try await context.evaluatePolicy(policy, localizedReason: reason ?? "Unlock \(name) and its saved passwords.")
             TuxLog.log("session", "face id: passed")
-            if keep { passed = (context, Date()) }
+            passed = context
             return .passed
         } catch {
             TuxLog.log("session", "face id: refused (\((error as NSError).code))")
             return .failed(message(error as NSError))
         }
-        #endif
     }
 
     private static func message(_ error: NSError?) -> String {

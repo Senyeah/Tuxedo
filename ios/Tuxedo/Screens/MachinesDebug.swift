@@ -239,7 +239,7 @@ enum MachinesDebug {
         let second = entries().flatMap { $0.count > 1 ? $0[1].id : nil }
         let route = env["TUX_UI_ROUTE"] ?? ""
         if let name = env["TUX_UI_PICTURE"], let m = entries()?.first?.machine {
-            SessionGate.passedThisLaunch = true
+            AppLock.shared.approveForScreenshot()
             let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             try? FileManager.default.createDirectory(at: m.directory, withIntermediateDirectories: true)
             try? FileManager.default.copyItem(at: documents.appendingPathComponent(name), to: MachinePreview.file(for: m))

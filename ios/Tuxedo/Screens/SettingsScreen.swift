@@ -41,6 +41,7 @@ struct SettingsScreen: View {
                         } label: { Label("Storage", systemImage: "internaldrive") }
                     }
                 }
+                FaceIDSection()
                 Section {
                     NavigationLink(value: Route.engine) { Label("Engine", systemImage: "cpu") }
                     ShareLink(item: TuxLog.logFileURL) { Label { Text("Share Log").foregroundStyle(Color.primary) } icon: { Image(systemName: "doc.text").foregroundStyle(.tint) } }

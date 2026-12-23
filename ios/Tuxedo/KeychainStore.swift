@@ -33,6 +33,9 @@ final class KeychainStore {
         tux_vm_secrets_set_locked(unlocked ? 0 : 1)
     }
 
+    /// The unlock ends then by itself (AppLock's clock); nil: no limit.
+    func setDeadline(_ at: Double?) { tux_vm_secrets_set_deadline(at.map { UInt64($0 * 1e9) } ?? 0) }
+
     /// The vault's entries beside the machine's items (VaultExposure says when). Before setUnlocked(true): a guest with
     /// older Additions reads the list only then.
     func setVault(_ shown: Bool) {
@@ -42,6 +45,9 @@ final class KeychainStore {
         var store = HvSecretStore(ctx: nil, list: vaultList, read: vaultRead, write: nil, remove: nil)
         if shown { tux_vm_secrets_vault(&store) } else { tux_vm_secrets_vault(nil) }
     }
+
+    /// 1Password's system unlock may be approved (VaultExposure). The host also needs the vault shown and unlocked.
+    func setApproves1Password(_ on: Bool) { tux_vm_secrets_set_approves(on ? 1 : 0) }
 
     /// An entry or a machine's item changed in the app: a running guest looks again.
     static func changed() { tux_vm_secrets_changed() }

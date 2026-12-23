@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-/// When the vault's screens are open. Each opening asks for Face ID or the passcode, also when a machine asked before.
+/// When the vault's screens are open. An opening asks for Face ID or the passcode, unless the app's one approval holds (AppLock).
 struct VaultLock: Equatable {
     enum Phase: Equatable { case locked, checking, open, refused }
 
@@ -15,8 +15,12 @@ struct VaultLock: Equatable {
     func covers(active: Bool) -> Bool { !isOpen || !active }
 
     /// The ticket of the check to show; nil when one is on screen or none is needed.
-    mutating func ask() -> Int? {
+    mutating func ask(approved: Bool = false) -> Int? {
         guard phase == .locked || phase == .refused else { return nil }
+        if approved {
+            phase = .open
+            return nil
+        }
         phase = .checking
         ticket += 1
         return ticket
@@ -40,5 +44,19 @@ enum VaultExposure {
     /// `deviceProtected`: the device has Face ID or a passcode now. `shares`: the machine's switch, on when missing.
     static func allowed(checked: Bool, deviceProtected: Bool, shares: Bool?) -> Bool {
         checked && deviceProtected && shares != false
+    }
+
+    /// The guest may approve 1Password's system unlock (host/secrets.c). `unlocks`: the machine's switch, on when missing.
+    static func approves1Password(exposed: Bool, unlocks: Bool?) -> Bool { exposed && unlocks != false }
+}
+
+/// The line under "Unlock 1Password".
+enum OnePasswordText {
+    static func subtitle(shares: Bool, install: OnePasswordInstall?) -> String {
+        switch install {
+        case .flatpak: return "The Flatpak version cannot do this. Install 1Password from 1password.com"
+        case .unregistered: return "Run sudo /opt/1Password/after-install.sh in Linux first"
+        case .system, nil: return shares ? "No password in Linux while the vault is open" : "Needs “Share the Vault”"
+        }
     }
 }
