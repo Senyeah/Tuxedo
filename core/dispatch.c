@@ -251,6 +251,11 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
         seen_vapa[hp >> 6] |= 1ull << (hp & 63);
     }
     m->nblocks++;
+    /* Dead blocks leave the bucket: code rewritten at one address left one each time, and each lookup walked them all. A CPU
+       that is on one now goes on from it, as its next stays and its memory too, until a flush. */
+    for (HvBlock **at = &m->hash[h], *o; (o = *at);)
+        if (__atomic_load_n(&o->ram->page_gen[o->pg], __ATOMIC_RELAXED) != o->gen) __atomic_store_n(at, o->next, __ATOMIC_RELEASE);
+        else at = &o->next;
     b->next = m->hash[h];
     __atomic_store_n(&m->hash[h], b, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&m->tr_mu);
