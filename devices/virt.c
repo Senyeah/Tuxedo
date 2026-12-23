@@ -97,6 +97,7 @@ int hv_virt_create(HvVirt *b, HvMachine *m, HvCpu *cpus, int ncpus, uint64_t ram
 
     m->tick = tick;
     m->tick_opaque = b;
+    if (!getenv("HV_NO_TLBI_RANGE")) m->id.isar0 |= 2ull << 56; /* TLBI by range: Linux sends one for a run of pages, not one a page */
     m->id.mmfr2 = 1ull << 60; /* E0PD: with it, a KASLR kernel does not force page-table isolation (a flush per syscall) */
     cpus->m = m;
     return 0;

@@ -353,6 +353,28 @@ static void *w_fork(void *a) {
 }
 static void t_smp_fork(void) { threads(w_fork); }
 
+/* CPU 0 changes the protection of 1 MB and 4 MB while the other CPUs run user code of the same process. */
+static _Atomic int shoot_stop;
+static void *w_shoot(void *a) {
+    pin((int)(long)a);
+    if (a) {
+        while (!shoot_stop) sink = fib(12);
+        return NULL;
+    }
+    uint8_t *m = mmap(NULL, page * 256, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    madvise(m, page * 256, MADV_NOHUGEPAGE);
+    memset(m, 1, page * 256);
+    for (int i = 0; i < 4000; i++) {
+        size_t n = i & 1 ? 256 : 64;
+        mprotect(m, page * n, PROT_READ);
+        mprotect(m, page * n, PROT_READ | PROT_WRITE);
+    }
+    munmap(m, page * 256);
+    shoot_stop = 1;
+    return NULL;
+}
+static void t_smp_shoot(void) { shoot_stop = 0, threads(w_shoot); }
+
 static void t_idle(void) { sleep(5); }
 static void t_sleep(void) { /* how late a 200 us sleep ends */
     uint64_t late = 0, worst = 0;
@@ -375,7 +397,7 @@ static const struct { const char *name; void (*fn)(void); int smp; } tests[] = {
     {"syscall", t_syscall, 0}, {"clock", t_clock, 0}, {"fault", t_fault, 0}, {"mprotect", t_mprotect, 0}, {"file", t_file, 0},
     {"switch", t_switch, 0}, {"fork", t_fork, 0}, {"exec", t_exec, 0}, {"signal", t_signal, 0}, {"jit", t_jit, 0},
     {"wake", t_wake, 1}, {"smp_calls", t_smp_calls, 1}, {"smp_syscall", t_smp_syscall, 1}, {"smp_mutex", t_smp_mutex, 1},
-    {"smp_fault", t_smp_fault, 1}, {"smp_fork", t_smp_fork, 1}, {"sleep", t_sleep, 0}, {"idle", t_idle, 0},
+    {"smp_fault", t_smp_fault, 1}, {"smp_shoot", t_smp_shoot, 1}, {"smp_fork", t_smp_fork, 1}, {"sleep", t_sleep, 0}, {"idle", t_idle, 0},
 };
 
 static int wanted(const char *list, const char *name) {

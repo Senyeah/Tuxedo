@@ -2572,6 +2572,7 @@ static void test_create_limits(void) {
     check("create: the rng takes the first slot", vb.rng->vio.pci.slot, 1);
     check("create: xHCI follows", vb.usb->pci.slot, 2);
     check("create: E0PD in ID_AA64MMFR2 (no forced KPTI under KASLR)", mm.id.mmfr2 >> 60 & 15, 1);
+    check("create: TLBI by range in ID_AA64ISAR0", mm.id.isar0 >> 56 & 15, 2);
     check("create: PAuth stays advertised (P3: clearing it was no faster)", mm.id.isar1, hv_id_regs_default().isar1);
     check("create: no balloon without HV_BALLOON", vb.balloon == NULL, 1);
     check("create: no virtio-fs without folders", vb.fs == NULL, 1);
