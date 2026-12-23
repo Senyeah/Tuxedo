@@ -104,7 +104,7 @@ final class SessionOwner: ObservableObject {
     private var authTask: Task<Void, Never>?
     private var choiceKey: ScreenChoiceKey?
     private var gateRule: RequireFaceID?
-    private var vaultRule: Bool?
+    private var vaultRule: [Bool?] = []
     /// Closes the screen that shows the session (the root's `running`); nil while the screen is away.
     private var screenClose: (() -> Void)?
 
@@ -207,8 +207,8 @@ final class SessionOwner: ObservableObject {
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    if let now = self.current, now.requireFaceID != self.gateRule { self.gateRule = now.requireFaceID; self.gate.apply(now.requireFaceID) }
-                    if let now = self.current, now.sharesVault != self.vaultRule { self.syncVault() } // a running guest hears of the switch
+                    if let now = self.current, now.requireFaceID != self.gateRule { self.gateRule = now.requireFaceID }
+                    if let now = self.current, [now.sharesVault, now.unlocks1Password] != self.vaultRule { self.syncVault() } // a running guest hears of the switch
                     guard let key = self.current.map(ScreenChoiceKey.init), key != self.choiceKey else { return }
                     self.choiceKey = key
                     self.screenChoiceChanged()
@@ -229,7 +229,7 @@ final class SessionOwner: ObservableObject {
         center.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
-                    SessionAuth.clearContext()
+                    AppLock.shared.leave()
                     guard let self, self.core.machine != nil else { return }
                     if SessionGate.away(scene: .active, appInBackground: false, deviceLocking: true).lock { self.leaveGate(deviceLocking: true) } // the device locks
                 }
@@ -239,13 +239,14 @@ final class SessionOwner: ObservableObject {
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, self.core.machine != nil else { return }
-                    if self.scenePhase == .active { self.setBackground(false) } // asks again if the lock left the session away
+                    if self.scenePhase == .active { AppLock.shared.comeBack(); self.setBackground(false) } // asks again if the lock left the session away
                 }
             }
             .store(in: &cancellables)
         center.publisher(for: UIApplication.didEnterBackgroundNotification)
-            .sink { [weak self] _ in MainActor.assumeIsolated { SessionAuth.clearContext(); if self?.core.machine != nil { self?.setBackground(true) } } }
+            .sink { [weak self] _ in MainActor.assumeIsolated { AppLock.shared.leave(); if self?.core.machine != nil { self?.setBackground(true) } } }
             .store(in: &cancellables)
+        AppLock.shared.ended = { [weak self] in if self?.core.machine != nil { self?.leaveGate() } }
         center.publisher(for: UIApplication.willEnterForegroundNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { if self?.core.machine != nil { self?.setBackground(false) } } }
             .store(in: &cancellables)
@@ -253,7 +254,7 @@ final class SessionOwner: ObservableObject {
 
     private static func makeGate() -> SessionGate {
         let environment = ProcessInfo.processInfo.environment
-        var gate = SessionGate(check: SessionGate.Check.for(environment: environment), once: SessionGate.oncePerLaunch)
+        var gate = SessionGate(check: SessionGate.Check.for(environment: environment))
         if SessionGate.testUnlock(environment: environment) { gate.unlockForTest() }
         return gate
     }
@@ -401,7 +402,6 @@ final class SessionOwner: ObservableObject {
         Machines.shared.clearIssue(of: m.id, reason: .stoppedByItself)
         gate = Self.makeGate()
         gateRule = current?.requireFaceID
-        gate.apply(gateRule) // the machine's own field (nil: once for each launch, as before)
         inactive = scenePhase != .active
         choiceKey = current.map(ScreenChoiceKey.init)
         screenLink.attach(display: display)
@@ -931,6 +931,7 @@ final class SessionOwner: ObservableObject {
 
     func scenePhaseChanged(_ phase: ScenePhase) {
         scenePhase = phase
+        if phase == .background { AppLock.shared.leave() } else if phase == .active { AppLock.shared.comeBack() }
         guard core.machine != nil else { return }
         inactive = phase != .active
         guard phase != .active else {
@@ -956,6 +957,7 @@ final class SessionOwner: ObservableObject {
 
     /// Pauses in the background so iOS freezing it does not jump the guest's clock; a machine with graphics always pauses.
     private func setBackground(_ away: Bool) {
+        if !away, gate.checked { leaveGate() } // the approval can have ended while iOS had stopped the app
         if away {
             leaveGate()
         } else if gate.phase == .away {
@@ -973,8 +975,8 @@ final class SessionOwner: ObservableObject {
 
     /// The wallet locks and the next return asks again (SessionGate.away).
     private func leaveGate(deviceLocking: Bool = false) {
-        gate.leave(deviceLocking: deviceLocking)
-        guard gate.phase == .away else { return } // still open: Face ID passed in this launch
+        gate.leave(approved: AppLock.shared.holds(gateRule), deviceLocking: deviceLocking)
+        guard gate.phase == .away else { return } // still open: the approval holds
         typing = false
         KeychainStore.shared.setUnlocked(false)
     }
@@ -986,17 +988,19 @@ final class SessionOwner: ObservableObject {
     }
 
     private func syncVault() {
-        let shares = (current ?? machine)?.sharesVault
-        KeychainStore.shared.setVault(VaultExposure.allowed(checked: gate.checked, deviceProtected: gate.checked && SessionAuth.available, shares: shares))
-        vaultRule = shares
+        let m = current ?? machine
+        let exposed = VaultExposure.allowed(checked: gate.checked, deviceProtected: gate.checked && SessionAuth.available, shares: m?.sharesVault)
+        KeychainStore.shared.setApproves1Password(VaultExposure.approves1Password(exposed: exposed, unlocks: m?.unlocks1Password))
+        KeychainStore.shared.setVault(exposed)
+        vaultRule = [m?.sharesVault, m?.unlocks1Password]
     }
 
     func askToOpen() {
         guard let machine else { return }
-        switch gate.ask() {
+        switch gate.ask(approved: AppLock.shared.holds(gateRule)) {
         case .nothing:
             return
-        case .opened: // TUX_AUTOPILOT
+        case .opened: // the approval holds, or TUX_AUTOPILOT
             if gate.check == .skippedForTest {
                 TuxLog.log("session", "face id: skipped (TUX_AUTOPILOT); wallet \(gate.secretsUnlocked ? "unlocked by the test" : "locked")")
             }
@@ -1007,7 +1011,7 @@ final class SessionOwner: ObservableObject {
             let generation = core.generation
             authTask?.cancel()
             authTask = Task { @MainActor [weak self] in
-                let outcome = await SessionAuth.check(machine.name)
+                let outcome = await AppLock.shared.ask(machine.name)
                 guard let self, !Task.isCancelled, self.core.isCurrent(generation) else { return } // an earlier session's answer
                 switch outcome {
                 case .passed:

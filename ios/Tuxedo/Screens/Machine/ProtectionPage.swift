@@ -6,6 +6,7 @@ struct ProtectionPage: View {
     let id: UUID
     @ObservedObject private var c = MachinesController.shared
     @ObservedObject private var machines = Machines.shared
+    @AppStorage(AppApproval.Grace.key) private var graceSeconds = AppApproval.Grace.standard.rawValue
     @State private var passwords: Int?
     #if DEBUG
     @State private var debugItems = false
@@ -16,7 +17,7 @@ struct ProtectionPage: View {
         if let m = c.machine(id) {
             List {
                 Section("Ask for Face ID") {
-                    ChoiceRows(items: [.init(value: RequireFaceID.eachLaunch, title: "Once for Each Launch"),
+                    ChoiceRows(items: [.init(value: RequireFaceID.eachLaunch, title: "As in Settings", subtitle: grace.title),
                                        .init(value: .everyReturn, title: "Every Return")],
                                selected: m.requireFaceID ?? .eachLaunch) { setFaceID($0, m) }
                 }
@@ -29,6 +30,9 @@ struct ProtectionPage: View {
                 Section {
                     SwitchRow(title: "Share the Vault", subtitle: "Linux can read its entries and not change them",
                               on: Binding(get: { m.sharesVault != false }, set: { setShares($0, m) }))
+                    SwitchRow(title: "Unlock 1Password", subtitle: OnePasswordText.subtitle(shares: m.sharesVault != false, install: m.additionsReport?.caps.onePassword),
+                              on: Binding(get: { m.sharesVault != false && m.unlocks1Password != false }, set: { setUnlocks($0, m) }))
+                        .disabled(m.sharesVault == false)
                     NavigationLink { LinuxItemsPage(machine: id) } label: {
                         LabeledContent("Saved by Linux", value: passwords.map { "\($0)" } ?? "Unknown")
                     }
@@ -52,6 +56,8 @@ struct ProtectionPage: View {
         }
     }
 
+    private var grace: AppApproval.Grace { .read(graceSeconds) }
+
     /// Asking less often needs the same check as a shut down from the list.
     private func setFaceID(_ rule: RequireFaceID, _ m: VirtualMachine) {
         guard rule != (m.requireFaceID ?? .eachLaunch) else { return }
@@ -62,6 +68,11 @@ struct ProtectionPage: View {
     /// On gives this machine the passwords, so it asks as above.
     private func setShares(_ on: Bool, _ m: VirtualMachine) {
         let save = { PageEdit.machine(id) { $0.sharesVault = on } }
+        if on { c.guarded(.shutDown, m, save) } else { save() }
+    }
+
+    private func setUnlocks(_ on: Bool, _ m: VirtualMachine) {
+        let save = { PageEdit.machine(id) { $0.unlocks1Password = on } }
         if on { c.guarded(.shutDown, m, save) } else { save() }
     }
 }

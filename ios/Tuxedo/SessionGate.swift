@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/// When a session asks for Face ID, and when a machine's wallet is open. A machine asks once for each launch of the app
-/// (oncePerLaunch): a start, a restart or a return from the background asks no more after a pass. The device locking
-/// still asks again. The machine stays paused and hidden until the check passes.
-/// Pure policy: SessionAuth does the check, SessionOwner follows the phase and opens KeychainStore with it.
+/// When a session asks for Face ID, and when a machine's wallet is open. `approved` is the app's one approval by the
+/// machine's rule (AppLock.holds): while it holds, a start, a restart or a return does not ask. The machine stays paused
+/// and hidden until the check passes.
+/// Pure policy: AppLock does the check, SessionOwner follows the phase and opens KeychainStore with it.
 struct SessionGate: Equatable {
     /// Face ID only, with no passcode fallback, for the session's check (SessionAuth). The owner chose the fallback.
     /// It does not bind the wallet's items to Face ID: they have no rule of their own (KeychainStore).
     static let faceIDOnly = false
-
-    /// The owner chose it: one Face ID check for each launch of the app, not for each return from the background.
-    static let oncePerLaunch = true
-    /// A check passed in this launch of the app (every machine, every gate).
-    static var passedThisLaunch = false
 
     enum Check: Equatable {
         case faceID
@@ -45,26 +40,9 @@ struct SessionGate: Equatable {
     private(set) var ticket = 0
     private var testUnlocked = false
 
-    private var once: Bool
-
-    init(check: Check = .faceID, once: Bool = false) {
+    init(check: Check = .faceID) {
         self.check = check
-        self.once = once
     }
-
-    /// `require` is the machine's field. Missing: the present rule (oncePerLaunch).
-    init(check: Check = .faceID, require: RequireFaceID?) {
-        self.init(check: check, once: Self.once(for: require))
-    }
-
-    static func once(for require: RequireFaceID?) -> Bool { require?.once ?? oncePerLaunch }
-
-    /// The machine about to start says how often to ask. An open session keeps what it has until it ends.
-    mutating func apply(_ require: RequireFaceID?) {
-        once = Self.once(for: require)
-    }
-
-    private var remembered: Bool { once && check == .faceID && Self.passedThisLaunch }
 
     /// Open after a real check, not one that a test skipped: the vault's entries need this (VaultExposure).
     var checked: Bool { phase == .open && check == .faceID }
@@ -99,14 +77,14 @@ struct SessionGate: Equatable {
     }
 
     /// At the start, back from the background, or again after a refusal.
-    mutating func ask() -> Ask {
+    mutating func ask(approved: Bool = false) -> Ask {
         switch phase {
         case .closed, .away, .refused:
             guard check == .faceID else {
                 phase = .open
                 return .opened
             }
-            if remembered {
+            if approved {
                 phase = .open
                 return .opened
             }
@@ -122,18 +100,17 @@ struct SessionGate: Equatable {
     mutating func checked(_ ticket: Int, passed: Bool) {
         guard phase == .checking, ticket == self.ticket else { return }
         phase = passed ? .open : .refused
-        if passed && check == .faceID { Self.passedThisLaunch = true }
     }
 
     mutating func unlockForTest() {
         if check == .skippedForTest { testUnlocked = true }
     }
 
-    /// The app went to the background: the wallet locks, and the next return asks again. After a pass in this
-    /// launch (oncePerLaunch) an open session stays open, unless the device is locking.
-    mutating func leave(deviceLocking: Bool = false) {
+    /// The app went to the background: the wallet locks, and the next return asks again. While the approval holds, an open
+    /// session stays open, unless the device is locking.
+    mutating func leave(approved: Bool = false, deviceLocking: Bool = false) {
         guard phase == .open || phase == .checking else { return }
-        if phase == .open && remembered && !deviceLocking { return }
+        if phase == .open && check == .faceID && approved && !deviceLocking { return }
         phase = .away
     }
 

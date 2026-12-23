@@ -18,31 +18,26 @@ struct ListAccessTests {
         check("force stop asks before a pass", ListAccess.needsFaceID(.forceStop, f))
         check("show never asks in the list", !ListAccess.needsFaceID(.show, f))
 
-        // Each launch: a pass in this launch lets every such machine show and stop.
-        f.passedThisLaunch = true
-        check("picture after a pass (each launch)", ListAccess.pictureAllowed(f))
-        f.rule = .eachLaunch
-        check("picture after a pass (explicit each launch)", ListAccess.pictureAllowed(f))
-        check("shut down after a pass", !ListAccess.needsFaceID(.shutDown, f))
-
-        // Every return: another machine's pass does not count.
-        f.rule = .everyReturn
-        check("every return: no picture from another's pass", !ListAccess.pictureAllowed(f))
-        check("every return: shut down asks", ListAccess.needsFaceID(.shutDown, f))
-        check("every return: force stop asks", ListAccess.needsFaceID(.forceStop, f))
+        // The app's approval (by the machine's own rule, AppLock.holds) lets the machine show and stop.
+        f.approved = true
+        check("picture with the approval", ListAccess.pictureAllowed(f))
+        check("shut down with the approval", !ListAccess.needsFaceID(.shutDown, f))
+        f.away = true
+        check("no picture in the background, for the app switcher", !ListAccess.pictureAllowed(f))
+        (f.away, f.approved) = (false, false)
 
         // The held machine with its gate open may show and stop, whatever the rule.
         f.held = true; f.gateOpen = true
         check("held and open: picture", ListAccess.pictureAllowed(f))
-        check("held and open: shut down", !ListAccess.needsFaceID(.shutDown, f))
+        check("held and open, no approval: shut down", !ListAccess.needsFaceID(.shutDown, f))
         check("held and open: force stop", !ListAccess.needsFaceID(.forceStop, f))
 
         // Held and covered (a return asked again): nothing before the check.
         f.gateOpen = false
         check("held and covered: no picture", !ListAccess.pictureAllowed(f))
-        check("held and covered, every return: shut down asks", ListAccess.needsFaceID(.shutDown, f))
-        f.rule = .eachLaunch
-        check("held and covered, each launch, passed: no picture while covered", !ListAccess.pictureAllowed(f))
+        check("held and covered, no approval: shut down asks", ListAccess.needsFaceID(.shutDown, f))
+        f.approved = true
+        check("held and covered, approved: no picture while covered", !ListAccess.pictureAllowed(f))
 
         // A locked row offers Unlock (show) only.
         var locked = F(); locked.locked = true

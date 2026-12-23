@@ -24,6 +24,8 @@ Every change keeps its original author in the git history.
 - A swiped row stays in the list until the delete is confirmed: machines, storage and the vault.
 - `tux-guest` 1.13.0: an edit in the app reaches a running guest, and saving the same password again makes no copy. Older additions show the entries too. `docs/vault.md` has the design and its limits.
 - The wallet's port in Linux follows the account that you choose for a new machine. Before, the rule named only `tux`: after a rename and a restart every user of the guest could reach the port, and a second account could not.
+- One Face ID approval opens every machine and the vault. It has no limit while Tuxedo is on the screen, and ends 5 minutes after Tuxedo leaves it. "Ask for Face ID" in Settings changes the time, from Immediately to 1 hour. At the end of the time Linux gets no more passwords, also while it still runs. A machine can still ask at every return (Protection).
+- 1Password in Linux unlocks with no password while the vault is open to the machine (`tux-guest` 1.14.0, "Unlock 1Password" on the Protection page). It uses 1Password's own "Unlock using system authentication". Tuxedo stores no 1Password password. The Flatpak version cannot do this.
 - `tuxvm --vault DIR`, `make test-vault` and `make test-linux-vault`. The real-guest wallet checks work again on an image whose console signs in as root.
 
 ### Linux guests

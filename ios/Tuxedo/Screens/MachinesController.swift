@@ -120,7 +120,6 @@ final class MachinesController: ObservableObject {
     @Published private(set) var queued: UUID?
     @Published private(set) var connecting: UUID?
     @Published private(set) var rowStates: [UUID: ListRowState] = [:]
-    @Published private(set) var gatePassed = false
     @Published private(set) var gateOpen = false
     @Published private(set) var free: Int64 = 0
     @Published private(set) var toast: Toast?
@@ -162,6 +161,7 @@ final class MachinesController: ObservableObject {
             .receive(on: DispatchQueue.main) // @Published sends before it stores
             .sink { [weak self] in self?.recompute() }
             .store(in: &bag)
+        AppLock.shared.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &bag) // accessFacts
         refreshFiles()
     }
 
@@ -192,8 +192,7 @@ final class MachinesController: ObservableObject {
         if next != rowStates { rowStates = next }
         // A prompt about a machine that has gone (an install that ended, a removal) goes with it.
         if let id = prompt?.machineID, !all.contains(where: { $0.id == id }), machine(id) == nil { prompt = nil }
-        let passed = SessionGate.passedThisLaunch, open = owner.gate.phase == .open
-        if passed != gatePassed { gatePassed = passed }
+        let open = owner.gate.phase == .open
         if open != gateOpen { gateOpen = open }
         // The overdue state comes from the clock: one wake-up when the 30 s are over, not a timer on the list.
         if owner.phase == .shuttingDown {
@@ -258,8 +257,8 @@ final class MachinesController: ObservableObject {
 
     func accessFacts(_ m: VirtualMachine) -> ListAccess.Facts {
         let held = owner.core.machine == m.id && owner.core.phase != .off
-        return ListAccess.Facts(held: held, gateOpen: held && owner.gate.phase == .open, passedThisLaunch: gatePassed,
-                                rule: m.requireFaceID, locked: rowStates[m.id] == .locked)
+        return ListAccess.Facts(held: held, gateOpen: held && owner.gate.phase == .open,
+                                approved: AppLock.shared.holds(m.requireFaceID), away: AppLock.shared.away, locked: rowStates[m.id] == .locked)
     }
 
     func pictureAllowed(_ m: VirtualMachine) -> Bool { ListAccess.pictureAllowed(accessFacts(m)) }
@@ -269,7 +268,7 @@ final class MachinesController: ObservableObject {
         guard ListAccess.needsFaceID(action, accessFacts(m)) else { body(); return }
         Task {
             if SessionGate.Check.for(environment: ProcessInfo.processInfo.environment) == .skippedForTest { body(); return }
-            if case .passed = await SessionAuth.check(m.name) { body() } else { say(MachineText.faceIDNeeded) }
+            if await AppLock.shared.ensure(m.name, rule: m.requireFaceID) { body() } else { say(MachineText.faceIDNeeded) }
         }
     }
 

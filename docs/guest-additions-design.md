@@ -126,8 +126,11 @@ One event per request. The host answers `200 {"seq":S}`, `400` if the body is no
  "disk_free_mb":1800,
  "image":"console",
  "ips":["10.0.2.15"],
- "kernel":"6.12.x-arm64-16k"}
+ "kernel":"6.12.x-arm64-16k",
+ "onepassword":null}
 ```
+
+`onepassword` (`tux-guest` 1.14.0) is how 1Password is installed: `system`, `unregistered` (in `/opt/1Password`, but its install script did not add the polkit action), `flatpak`, or null for none.
 
 `account.configured` is true when the marker `/var/lib/tux/account.json` exists. `account.autologin` is who the console signs in as without a password: `root`, `user` (the account) or `none` (a login prompt). A guest whose uid-1000 user already has a password when `tux-guest` 1.11.0 is installed counts as configured (the package writes the marker and the masking files then, and leaves the console as it was). `network` is true when the agent can open a TCP connection to the apt mirror in `/etc/apt/sources.list*` within 3 s. `image` is `desktop` when `labwc`, `plasma-workspace` or `xfce4-session` is installed, else `console`. `desktop` is the one the machine starts: `/etc/tux/session` when that desktop is installed, else the first installed one (`labwc`, `plasma`, `xfce`), or `none`. `desktops` lists every installed one (an older guest leaves it out: the app then uses `desktop`).
 

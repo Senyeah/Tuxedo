@@ -485,6 +485,23 @@ def swap_caps(runner, root="/"):
             "tux_active": any(d["kind"] == "tux" and d["active"] for d in devs.values())}
 
 
+ONEPASSWORD_POLICY = "/usr/share/polkit-1/actions/com.1password.1Password.policy"
+ONEPASSWORD_FLATPAK = "flatpak/app/com.onepassword.OnePassword"
+
+
+def onepassword_caps(root, home):
+    """How 1Password is installed: "system" with its polkit action, "unregistered" without it, "flatpak", or None."""
+    has = lambda p: os.path.exists(host_path(root, p))  # noqa: E731
+    if has(ONEPASSWORD_POLICY):
+        return "system"
+    if has("/opt/1Password/1password"):
+        return "unregistered"
+    # Its desktop file has the same name in both packages, so only the Flatpak folder tells
+    if has("/var/lib/" + ONEPASSWORD_FLATPAK) or home and has(os.path.join(home, ".local/share", ONEPASSWORD_FLATPAK)):
+        return "flatpak"
+    return None
+
+
 def desktops_of(pk):
     return [d for d, p in DESKTOP_PACKAGES if p in pk]
 
@@ -509,12 +526,14 @@ def build_caps(runner=None, root="/", catalogue=None, connect=tcp_connect):
         if isinstance(a.get("id"), str) and a.get("packages"):
             apps[a["id"]] = all(p in pk for p in a["packages"])
     desktop = desktop_of(pk, root)
+    account = account_caps(root)
+    home = (parse_passwd(read_text(root, "/etc/passwd")).get(account["name"]) or {}).get("home")
     free = disk_free_mb(root) or 0
     host = (read_text(root, "/etc/hostname") or "").strip() or socket.gethostname()
     return {
         "installed": {p: pk.get(p) for p in TUX_PACKAGES},
         "legacy": any(p.startswith("henge-") for p in pk),
-        "account": account_caps(root),
+        "account": account,
         "root": os.geteuid() == 0,
         "network": have_network(root, connect),
         "desktop": desktop,
@@ -527,6 +546,7 @@ def build_caps(runner=None, root="/", catalogue=None, connect=tcp_connect):
         "ips": global_ips(runner, root),
         "kernel": os.uname().release,
         "swap": swap_caps(runner, root),
+        "onepassword": onepassword_caps(root, home),
     }
 
 

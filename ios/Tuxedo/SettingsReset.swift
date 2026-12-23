@@ -13,6 +13,8 @@ enum SettingsGroup: String, CaseIterable {
     case allowingLinux
     /// What the JIT setup check and the pairing source remember.
     case permissionState
+    /// When Face ID is asked.
+    case protection
     case machineDefaults, downloads
     /// No screen: set by a test launcher.
     case hidden
@@ -68,6 +70,7 @@ enum SettingsReset {
         .init("tux.jit.distrusted", .permissionState, .neither, "none (a record)"),
         .init("tux.session.live", .permissionState, .neither, "none (a record: the machine that runs now)"),
         .init("tux.start.durations", .permissionState, .neither, "none (a record: how long the last starts took)"),
+        .init("tux.lock.graceSeconds", .protection, .neither, "Settings > Ask for Face ID (a reset must not ask less often)"),
         .init("tux.cpus", .machineDefaults, .neither, "none (default for a machine with no saved count)"),
         .init("tux.install.mobileData", .downloads, .neither, "none (a record: the installs that may use mobile data, each cleared when its install ends)"),
         .init("tux.linux.catalogueURL", .hidden, .neither, "none (hidden override; the test launcher sets it)"),

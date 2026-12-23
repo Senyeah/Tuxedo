@@ -3,6 +3,7 @@
 #define TUXVM_SECRETS_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 /* A Linux guest's wallet (tux-secrets) keeps its items in a store on the host, through /.tux/secrets on
    the share server (secrets.c). The host chooses the scope (the machine's id): the guest cannot name another
@@ -41,6 +42,11 @@ int hv_secrets_set_scope(const char *machine_id);
 /* Locked until the app says the person was checked (Face ID). Starts locked. */
 void hv_secrets_set_locked(int locked);
 int hv_secrets_locked(void);
+/* An unlock ends at this time by itself: nanoseconds of CLOCK_MONOTONIC_RAW, which goes on while the device sleeps.
+   0 for no limit. */
+void hv_secrets_set_deadline(uint64_t ns);
+/* 1Password's system unlock in the guest may be approved while the vault is open to this machine (docs/vault.md). */
+void hv_secrets_set_approves(int on);
 /* 1 for a valid id or scope. */
 int hv_secrets_valid_id(const char *id);
 
@@ -49,7 +55,7 @@ int hv_secrets_file_store(const char *dir, HvSecretStore *out);
 /* The same files with no folder for each machine (dir/id), to list and read: a vault. */
 int hv_secrets_file_vault(const char *dir, HvSecretStore *out);
 
-/* The HTTP side, for share.c. path is what follows "/.tux/secrets" ("", "/state", "/items", "/items/ID"). */
+/* The HTTP side, for share.c. path is what follows "/.tux/secrets" ("", "/state", "/approve/1password", "/items", "/items/ID"). */
 typedef struct HvSecretsReply {
     int status;
     char *body; /* malloc'd, or NULL */

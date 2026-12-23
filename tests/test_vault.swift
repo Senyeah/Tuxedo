@@ -227,6 +227,15 @@ struct VaultTests {
         l.checked(l.ask()!, passed: false)
         l.leave(closed: true)
         check("a new opening asks, also after a refusal", l.asksByItself)
+        check("while the app's approval holds, it opens with no check", l.ask(approved: true) == nil && l.isOpen)
+        l.leave()
+        check("the background still takes the entries away", l.phase == .locked)
+        l.checked(l.ask()!, passed: false)
+        check("the button opens it after a pass elsewhere", l.ask(approved: true) == nil && l.isOpen)
+        l.leave()
+        let checking = l.ask()!
+        check("an approval does not answer a check that is up", l.ask(approved: true) == nil && l.phase == .checking)
+        l.checked(checking, passed: true)
     }
 
     static func exposure() {
@@ -237,8 +246,7 @@ struct VaultTests {
         check("no Face ID and no passcode", !VaultExposure.allowed(checked: true, deviceProtected: false, shares: true))
 
         // What `checked` means at each point of a session.
-        SessionGate.passedThisLaunch = false
-        var g = SessionGate(once: true)
+        var g = SessionGate()
         check("closed", !g.checked)
         guard case .check(let t) = g.ask() else { return check("a check is shown", false) }
         check("while the check is up", !g.checked)
@@ -249,15 +257,23 @@ struct VaultTests {
         check("passed", g.checked)
         g.leave(deviceLocking: true)
         check("the device locks", !g.checked)
-        _ = g.ask()
-        check("a pass in this launch counts, as for the session", g.checked)
+        _ = g.ask(approved: true)
+        check("the app's approval counts, as for the session", g.checked)
+        g.leave(approved: false)
+        check("the approval ends", !g.checked)
+        _ = g.ask(approved: true)
         g.end()
         check("the machine stopped", !g.checked)
         var test = SessionGate(check: .skippedForTest)
         _ = test.ask()
         test.unlockForTest()
         check("a test that skips Face ID opens the wallet, not the vault", test.secretsUnlocked && !test.checked)
-        SessionGate.passedThisLaunch = false
+
+        check("1Password: on when the switch is missing", VaultExposure.approves1Password(exposed: true, unlocks: nil))
+        check("1Password: the switch off", !VaultExposure.approves1Password(exposed: true, unlocks: false))
+        check("1Password: never without the vault", !VaultExposure.approves1Password(exposed: false, unlocks: true))
+        let lines = [true, false].flatMap { s in [nil, .system, .unregistered, .flatpak].map { OnePasswordText.subtitle(shares: s, install: $0) } }
+        check("1Password: one short line for each state", Set(lines).count == 4 && lines.allSatisfy { $0.count < 75 })
     }
 
     struct Fixed: RandomNumberGenerator {

@@ -1,0 +1,67 @@
+#!/usr/bin/python3 -IS
+"""The root side of tux-vault-ask: one question on stdin and stdout, a user's name, answered "yes" or "no".
+Yes only for the machine's account, and only when the device says at this moment that the vault is open to this machine
+and that its switch "Unlock 1Password" is on. Nothing is kept from one question to the next."""
+import http.client
+import os
+import pwd
+import re
+import socket
+import sys
+
+HOST = os.environ.get("TUX_SECRETS_HOST", "10.0.2.4")
+PORT = int(os.environ.get("TUX_SECRETS_PORT", "81"))
+MARKER = os.environ.get("TUX_ACCOUNT_MARKER", "/var/lib/tux/account.json")
+
+
+def exists(name):
+    try:
+        return pwd.getpwnam(name).pw_uid != 0
+    except KeyError:
+        return False
+
+
+def account(marker=MARKER, known=exists):
+    """The account that tux-secrets-firewall lets in; None when there is none."""
+    try:
+        with open(marker, encoding="utf-8") as f:
+            m = re.search(r'"name"\s*:\s*"([a-z_][a-z0-9_-]*)"', f.read())
+    except (OSError, ValueError):
+        m = None
+    return next((n for n in (m and m.group(1), "tux") if n and known(n)), None)
+
+
+def device_says_yes():
+    c = http.client.HTTPConnection(HOST, PORT, timeout=2)
+    try:
+        c.request("GET", "/.tux/secrets/approve/1password")
+        r = c.getresponse()
+        return r.status == 200 and r.read(16) == b"yes\n"
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        c.close()
+
+
+def answer(line, who=account, device=device_says_yes):
+    """line: what the asker sent."""
+    if not line.endswith(b"\n"):
+        return False
+    name = who()
+    return name is not None and line[:-1] == name.encode() and device()
+
+
+def main():
+    s = socket.socket(fileno=os.dup(0))
+    s.settimeout(2)
+    try:
+        line = s.recv(256)
+    except OSError:
+        return
+    yes = answer(line)
+    print("1Password may unlock" if yes else "1Password must ask", file=sys.stderr, flush=True)
+    s.sendall(b"yes\n" if yes else b"no\n")
+
+
+if __name__ == "__main__":
+    main()

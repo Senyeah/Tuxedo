@@ -95,6 +95,7 @@ struct MachineFileTests {
         machine.fullScreen = true
         machine.requireFaceID = .eachLaunch
         machine.sharesVault = true
+        machine.unlocks1Password = true
         machine.screenWidth = 1920
         machine.screenHeight = 1080
         machine.screenFollowsExternal = false
@@ -102,7 +103,7 @@ struct MachineFileTests {
         let info = MachineFolder.exportInfo(machine)
         check("format 2", info["format"] as? Int == 2)
         for kept in ["name", "ramMB", "guestUser", "osName", "cpus", "screenWidth", "screenHeight", "screenFollowsExternal", "lastExternalScreen",
-                     "wholeScreen", "accel", "video", "encode", "touchInput", "onClose", "requireFaceID", "sharesVault", "textScale", "fullScreen", "forwards", "folders"] {
+                     "wholeScreen", "accel", "video", "encode", "touchInput", "onClose", "requireFaceID", "sharesVault", "unlocks1Password", "textScale", "fullScreen", "forwards", "folders"] {
             check("exports \(kept)", info[kept] != nil)
         }
         for left in ["id", "added", "lastUsed", "diskBytes", "additionsReport", "additionsPromptDismissed", "issue", "install", "bookmark"] {
@@ -117,8 +118,9 @@ struct MachineFileTests {
               && returned.textScale == 2.5 && returned.fullScreen == true && returned.onClose == .shutDown && returned.requireFaceID == .eachLaunch && returned.wholeScreen == true
               && returned.screenWidth == 1920 && returned.lastExternalScreen == m.lastExternalScreen && returned.diskBytes == 123)
         // the vault: a machine from a folder waits for the person, whatever its file says
-        check("the switch comes back with a file of our own (a recovery, a copy)", returned.sharesVault == true)
+        check("the switch comes back with a file of our own (a recovery, a copy)", returned.sharesVault == true && returned.unlocks1Password == true)
         check("an added machine does not see the vault", file.added(diskBytes: 1, fallbackName: "x", fallbackRAMMB: 1).sharesVault == false)
+        check("nor approves 1Password", file.added(diskBytes: 1, fallbackName: "x", fallbackRAMMB: 1).unlocks1Password == false)
         check("nor one with an old file", MachineFile().added(diskBytes: 1, fallbackName: "x", fallbackRAMMB: 1).sharesVault == false)
         check("its other settings are the same", file.added(diskBytes: 123, fallbackName: "x", fallbackRAMMB: 1).requireFaceID == .eachLaunch)
         check("new id, no dates, no report", returned.id != m.id && returned.lastUsed == nil && returned.additionsReport == nil && returned.issue == nil)
@@ -186,7 +188,6 @@ struct MachineFileTests {
         check("unknown enum values keep the record", read.machines.count == 1 && read.unreadable.isEmpty)
         let m = read.machines[0]
         check("they read as the safe values (keep running, and the stricter Face ID)", m.onClose == .keepRunning && m.requireFaceID == .everyReturn && m.issue?.reason == .other)
-        check("each launch asks once, every return does not", RequireFaceID.eachLaunch.once && !RequireFaceID.everyReturn.once)
 
         // an issue: a fix for each reason, and what can be dismissed
         let fixes: [MachineIssue.Reason: MachineIssue.Fix?] = [.noInternet: .tryAgain, .stoppedAtStart: .details, .folderUnreadable: .fixFolders,

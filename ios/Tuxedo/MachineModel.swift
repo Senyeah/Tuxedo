@@ -98,10 +98,12 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var install: InstallState?
     /// What happens when the person leaves the running machine. Missing: it keeps running.
     var onClose: OnClose?
-    /// How often Face ID is asked. Missing: once for each launch of the app.
+    /// When Face ID is asked. Missing: by the app's one approval (AppApproval).
     var requireFaceID: RequireFaceID?
     /// The vault's entries show in this machine's Linux wallet (VaultExposure). Missing: they do.
     var sharesVault: Bool?
+    /// 1Password in Linux unlocks with no password while the vault is open to this machine. Missing: it does.
+    var unlocks1Password: Bool?
     /// The problem this machine shows on its row until it is fixed or dismissed. Missing: none.
     var issue: MachineIssue?
     /// What the person chose in New Machine for the first start, with no password. Missing: a machine made before it, or added.
@@ -255,15 +257,13 @@ enum OnClose: String, Codable, CaseIterable {
 
 /// Configuration > Security > Require Face ID. An unknown value reads as the stricter one.
 enum RequireFaceID: String, Codable, CaseIterable {
+    /// eachLaunch is the name in the file: the app's approval, with the time from Settings.
     case eachLaunch, everyReturn
 
     init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
         self = Self(rawValue: raw) ?? .everyReturn
     }
-
-    /// SessionGate's `once`: a pass holds for the whole launch.
-    var once: Bool { self == .eachLaunch }
 }
 
 /// A problem saved on one machine (SHARED 3.1 "Needs attention"). The row shows it until a fix or a dismiss.
@@ -385,9 +385,12 @@ struct AdditionsCaps: Codable, Hashable {
     var kernel = ""
     /// nil: an agent from before the swap disk.
     var swap: AdditionsSwap?
+    /// How 1Password is installed. nil: it is not, or the additions are from before 1.14.0.
+    var onePassword: OnePasswordInstall?
 
     enum CodingKeys: String, CodingKey {
         case installed, legacy, account, root, network, desktop, desktops, ssh, apps, hostname, image, ips, kernel, swap
+        case onePassword = "onepassword"
         case diskFreeMB = "disk_free_mb"
     }
 
@@ -411,7 +414,16 @@ struct AdditionsCaps: Codable, Hashable {
         ips = c.lenient([String].self, .ips) ?? []
         kernel = c.lenient(String.self, .kernel) ?? ""
         swap = c.lenient(AdditionsSwap.self, .swap)
+        onePassword = c.lenient(String.self, .onePassword).flatMap(OnePasswordInstall.init(rawValue:))
     }
+}
+
+enum OnePasswordInstall: String, Codable, Hashable {
+    /// Its polkit action is there.
+    case system
+    /// In /opt/1Password, and its install script did not run.
+    case unregistered
+    case flatpak
 }
 
 /// The guest's swaps and its Tuxedo swap disk.
@@ -629,6 +641,7 @@ struct MachineFile: Codable, Equatable {
     var onClose: OnClose?
     var requireFaceID: RequireFaceID?
     var sharesVault: Bool?
+    var unlocks1Password: Bool?
     var textScale: Double?
     var fullScreen: Bool?
     var forwards: [ExportedForward]?
@@ -656,6 +669,7 @@ struct MachineFile: Codable, Equatable {
         onClose = c.lenient(OnClose.self, .onClose)
         requireFaceID = c.lenient(RequireFaceID.self, .requireFaceID)
         sharesVault = c.lenient(Bool.self, .sharesVault)
+        unlocks1Password = c.lenient(Bool.self, .unlocks1Password)
         textScale = c.lenient(Double.self, .textScale)
         fullScreen = c.lenient(Bool.self, .fullScreen)
         forwards = c.lenientList(ExportedForward.self, .forwards)
@@ -682,6 +696,7 @@ struct MachineFile: Codable, Equatable {
         onClose = machine.onClose
         requireFaceID = machine.requireFaceID
         sharesVault = machine.sharesVault
+        unlocks1Password = machine.unlocks1Password
         textScale = machine.textScale
         fullScreen = machine.fullScreen
         forwards = machine.forwards.map { $0.map { ExportedForward(name: $0.name, phonePort: $0.phonePort, guestPort: $0.guestPort, enabled: $0.enabled) } }
@@ -706,6 +721,7 @@ struct MachineFile: Codable, Equatable {
         m.onClose = onClose
         m.requireFaceID = requireFaceID
         m.sharesVault = sharesVault
+        m.unlocks1Password = unlocks1Password
         m.textScale = textScale
         m.fullScreen = fullScreen
         m.forwards = forwards.flatMap { $0.isEmpty ? nil : $0.map { PortForward(name: $0.name, phonePort: $0.phonePort, guestPort: $0.guestPort, enabled: $0.enabled) } }
@@ -714,10 +730,11 @@ struct MachineFile: Codable, Equatable {
     }
 
     /// A machine that a person adds from a folder. Its disk can come from someone else, and one Face ID check would give
-    /// it every shared password: the switch starts off, whatever the file says.
+    /// it every shared password: the switches start off, whatever the file says.
     func added(diskBytes: Int64, fallbackName: String, fallbackRAMMB: Int) -> VirtualMachine {
         var m = machine(diskBytes: diskBytes, fallbackName: fallbackName, fallbackRAMMB: fallbackRAMMB)
         m.sharesVault = false
+        m.unlocks1Password = false
         return m
     }
 

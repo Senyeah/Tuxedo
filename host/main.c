@@ -694,9 +694,15 @@ static void *input_thread(void *unused) {
             usleep(60000);
             hid_locked((uint8_t)x, 0);
         }
-        else if (!strncmp(line, "secrets", 7)) { /* "secrets lock|unlock|changed|vault on|vault off", as the app does (testing) */
+        else if (!strncmp(line, "secrets", 7)) { /* "secrets lock|unlock|unlock N (seconds)|changed|vault on|vault off|approve on|approve off", as the app does (testing) */
             if (!strcmp(line + 7, " lock")) hv_secrets_set_locked(1);
-            else if (!strcmp(line + 7, " unlock")) hv_secrets_set_locked(0);
+            else if (!strncmp(line + 7, " unlock", 7)) {
+                double s = atof(line + 14);
+                hv_secrets_set_deadline(s > 0 ? clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + (uint64_t)(s * 1e9) : 0);
+                hv_secrets_set_locked(0);
+            }
+            else if (!strcmp(line + 7, " approve on")) hv_secrets_set_approves(1); /* the machine's 1Password switch */
+            else if (!strcmp(line + 7, " approve off")) hv_secrets_set_approves(0);
             else if (!strcmp(line + 7, " changed")) hv_secrets_changed(); /* the vault was edited */
             else if (!strcmp(line + 7, " vault on")) hv_secrets_set_vault(&vault_store); /* the machine's switch */
             else if (!strcmp(line + 7, " vault off")) hv_secrets_set_vault(NULL);
@@ -1250,6 +1256,7 @@ int main(int argc, char **argv) {
             }
             hv_secrets_set_vault(&vault_store);
         }
+        hv_secrets_set_approves(vault_dir != NULL); /* the app's default */
         hv_secrets_set_locked(getenv("HV_SECRETS_LOCKED") != NULL); /* no Face ID here: unlocked unless asked */
     }
     if (hv_vm_create(&vc, err, sizeof err) != 0) {

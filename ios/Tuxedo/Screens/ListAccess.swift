@@ -10,20 +10,18 @@ enum ListAccess {
         var held = false
         /// Its gate is open now (Face ID passed for this session and no return asked again).
         var gateOpen = false
-        /// A Face ID check passed in this launch of the app.
-        var passedThisLaunch = false
-        /// The machine's own field. Missing: once for each launch.
-        var rule: RequireFaceID?
+        /// The app's Face ID approval holds for this machine's rule (AppLock).
+        var approved = false
+        /// Tuxedo is in the background, where the app switcher takes its picture.
+        var away = false
         /// The row is the Locked state: the cover is up.
         var locked = false
     }
 
-    private static func remembered(_ f: Facts) -> Bool { (f.rule?.once ?? true) && f.passedThisLaunch }
-
     /// The saved picture shows only when THAT machine's gate rule allows it now.
     static func pictureAllowed(_ f: Facts) -> Bool {
-        if f.held { return f.gateOpen }
-        return remembered(f)
+        if f.away { return false }
+        return f.held ? f.gateOpen : f.approved
     }
 
     /// The list asks for Face ID first when the gate would. A locked row has nothing but Unlock.
@@ -32,7 +30,7 @@ enum ListAccess {
         case .show: return false // the session screen asks through the gate itself
         case .shutDown, .forceStop:
             if f.held, f.gateOpen { return false }
-            return !remembered(f)
+            return !f.approved
         }
     }
 

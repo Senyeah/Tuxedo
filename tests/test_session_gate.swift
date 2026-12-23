@@ -122,72 +122,33 @@ struct SessionGateTests {
         precondition(SessionGate.away(scene: .inactive, appInBackground: false, deviceLocking: false) == .init(lock: false, pause: false))
         precondition(SessionGate.away(scene: .active, appInBackground: false, deviceLocking: false) == .init(lock: false, pause: false))
 
-        // Once per launch of the app: the first pass is the only check. The background, a restart and another machine
-        // ask no more; the device locking still does.
-        precondition(SessionGate.oncePerLaunch)
-        SessionGate.passedThisLaunch = false
-        var once = SessionGate(once: true)
-        let o1 = ticket(once.ask())
-        once.checked(o1, passed: false)
-        precondition(!SessionGate.passedThisLaunch && once.phase == .refused) // a refusal is not a pass
-        let o2 = ticket(once.ask())
-        once.checked(o2, passed: true)
-        precondition(SessionGate.passedThisLaunch && once.secretsUnlocked)
-        once.leave() // the app goes to the background
-        precondition(once.phase == .open && once.secretsUnlocked && !once.covered)
-        precondition(once.hidesGuest(inactive: true) && !once.hidesGuest(inactive: false)) // the app switcher still sees black
-        once.leave(deviceLocking: true)
-        precondition(once.phase == .away && !once.secretsUnlocked)
-        precondition(once.ask() == .opened && once.secretsUnlocked) // back: no check
-        once.end() // the guest restarted
-        precondition(once.ask() == .opened && once.secretsUnlocked)
-        var other = SessionGate(once: true) // another machine in the same launch
-        precondition(other.ask() == .opened && other.secretsUnlocked)
-        var each = SessionGate() // the old behaviour is still there with once: false
-        precondition(ticket(each.ask()) == 1)
-        SessionGate.passedThisLaunch = false
-        var fresh = SessionGate(once: true) // a new launch of the app
-        _ = ticket(fresh.ask())
-        var checking = SessionGate(once: true)
-        _ = ticket(checking.ask())
-        checking.leave() // the app leaves during the first check: that is not a pass
-        precondition(checking.phase == .away)
-        _ = ticket(checking.ask())
-        SessionGate.passedThisLaunch = false
-
-        // Require Face ID, from the machine's field. Missing: the present rule. Each Launch: one check for each launch.
-        // Every Return: asks again after each return from the background.
-        SessionGate.passedThisLaunch = false
-        precondition(SessionGate.once(for: nil) == SessionGate.oncePerLaunch)
-        precondition(SessionGate.once(for: .eachLaunch) && !SessionGate.once(for: .everyReturn))
-        var launch = SessionGate(require: .eachLaunch)
-        let l1 = ticket(launch.ask())
-        launch.checked(l1, passed: false)
-        precondition(launch.phase == .refused && !SessionGate.passedThisLaunch) // the hole is closed: a refusal is no pass
-        launch.leave()
-        precondition(launch.phase == .refused) // leaving does not open it
-        let l2 = ticket(launch.ask()) // the list, "Show" or a return asks again
-        launch.checked(l2, passed: true)
-        precondition(launch.secretsUnlocked)
-        launch.leave()
-        precondition(launch.phase == .open) // each launch: a return does not ask
-        var every = SessionGate(require: .everyReturn)
-        precondition(SessionGate.passedThisLaunch) // another machine passed in this launch
-        let r1 = ticket(every.ask()) // every return: that pass does not carry over
-        every.checked(r1, passed: true)
-        every.leave()
-        precondition(every.phase == .away && !every.secretsUnlocked)
-        _ = ticket(every.ask()) // the return asks again
-        var fallback = SessionGate(require: nil)
-        precondition(fallback.ask() == .opened) // missing: the present rule, a pass this launch holds
-        // the field read when the machine is about to start
-        var chosen = SessionGate()
-        chosen.apply(.everyReturn)
-        precondition(ticket(chosen.ask()) > 0)
-        chosen.apply(.eachLaunch)
-        chosen.end()
-        precondition(chosen.ask() == .opened) // a pass in this launch holds for it now
-        SessionGate.passedThisLaunch = false
+        // The app's one approval (AppApproval): while it holds, a start, a restart, a return and another machine do not ask.
+        var held = SessionGate()
+        precondition(held.ask(approved: true) == .opened && held.secretsUnlocked && held.checked)
+        held.leave(approved: true) // the background, with time left
+        precondition(held.phase == .open && held.secretsUnlocked && !held.covered)
+        precondition(held.hidesGuest(inactive: true) && !held.hidesGuest(inactive: false)) // the app switcher still sees black
+        held.leave(approved: true, deviceLocking: true)
+        precondition(held.phase == .away && !held.secretsUnlocked && !held.checked) // the device locks: the wallet shuts
+        precondition(held.ask(approved: true) == .opened && held.secretsUnlocked) // back in time: no check
+        held.leave(approved: false) // the time is over
+        precondition(held.phase == .away && !held.secretsUnlocked && held.covered && held.blanksExternal(inactive: false))
+        let late = ticket(held.ask(approved: false))
+        held.leave(approved: true) // an approval does not open a session that waits for its own check
+        precondition(held.phase == .away)
+        held.checked(late, passed: true)
+        precondition(held.phase == .away)
+        held.end() // the guest restarted
+        precondition(held.ask(approved: true) == .opened)
+        var refused = SessionGate()
+        refused.checked(ticket(refused.ask()), passed: false)
+        refused.leave(approved: true)
+        precondition(refused.phase == .refused) // leaving does not open it
+        precondition(refused.ask(approved: true) == .opened) // the vault asked in between, and it passed
+        var skipped = SessionGate(check: .skippedForTest)
+        precondition(skipped.ask(approved: true) == .opened && !skipped.checked && !skipped.secretsUnlocked) // TUX_AUTOPILOT: never the vault
+        skipped.leave(approved: true)
+        precondition(skipped.phase == .away)
 
         // One Keychain service per machine, and back.
         let a = UUID(uuidString: "0D3A5F6E-1C2B-4E8F-9A7B-6C5D4E3F2A1B")!, b = UUID()
