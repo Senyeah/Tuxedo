@@ -1,5 +1,5 @@
 Package: tux-guest
-Version: 1.12.2
+Version: 1.13.0
 Architecture: all
 Maintainer: Tuxedo <tux@localhost>
 Section: admin
@@ -13,7 +13,7 @@ Description: Tuxedo guest tools
  clock, time zone and screen brightness, tells the device when the
  focused program wants text, keeps windows above the device keyboard
  in Plasma, keeps the wallet (Secret Service and
- KWallet) in the device's Keychain, mounts the folders from the
+ KWallet) in the device's Keychain beside the entries of the device's vault, mounts the folders from the
  device's Files app at /media/tux, and adds the Tuxedo apt
  repository, off until it is turned on. Runs the Tuxedo Additions agent from the media in
  the device's app, and signs in at the console as root until an account is set up. Plugs the device's
