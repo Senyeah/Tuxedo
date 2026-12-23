@@ -629,6 +629,19 @@ static void test_virtio_rng(void) {
 
 static char uart_out[128];
 static int uart_n;
+/* What a device writes with hv_virtq_write can have been code: its translations must go. */
+static void test_virtq_write_code(void) {
+    static const uint32_t word = 0xd503201f;
+    uint64_t pa = m.main_ram->pa + 0x300000, pg = 0x300000 >> 14;
+    HvVirtqElem e = {.nseg = 1};
+    e.seg[0].addr = pa + 8, e.seg[0].len = 4, e.seg[0].write = 1;
+    m.main_ram->code_pages[pg] = 2;
+    uint32_t gen = m.main_ram->page_gen[pg];
+    check("virtq write: bytes", hv_virtq_write(&board.rng->vio, &e, 0, &word, 4), 4);
+    check("virtq write: memory", rd32(pa + 8), word);
+    check("virtq write: the page's translations dropped", m.main_ram->page_gen[pg] == gen + 1 && !m.main_ram->code_pages[pg], 1);
+}
+
 static void capture_uart(void *opaque, uint8_t c) {
     (void)opaque;
     if (uart_n < (int)sizeof uart_out - 1) uart_out[uart_n++] = (char)c;
@@ -724,6 +737,7 @@ int main(void) {
     test_virtio_net();
     test_virtio_balloon();
     test_virtio_rng();
+    test_virtq_write_code();
     test_phys_ptr_bounds();
     test_reset_blk();
     test_reset_net_rng();

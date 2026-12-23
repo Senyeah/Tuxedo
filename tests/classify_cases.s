@@ -49,5 +49,7 @@ _hv_classify_cases:
     pacia x0, x1                // pac
     xpaci x2                    // pac
     pacga x3, x4, x5            // pac
+    .inst 0xdac127c3            // undefined (paciza with a modifier)
+    .inst 0xdac19fea            // undefined
     udf #0                      // undefined
 _hv_classify_cases_end:
