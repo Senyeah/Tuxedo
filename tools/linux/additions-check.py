@@ -25,7 +25,7 @@ Boot 5 (k): the old image with a password for tux: the upgrade writes the marker
 Boot 3 (d): a job with sudo false (and autologin false): the console asks for a login, sudo -n true fails afterwards
 Boot 4:
   g  the media is Read-only for root (touch, rm, chmod, mkdir; also after a rw remount)
-  e  no network: apps.install ends failed with "No network" and the later step is skipped; with network: a real apps.install
+  e  no network: apps.install ends failed with "No network" and the later step still runs; with network: a real apps.install
      of htop, and the catalogue's desktop packages have a candidate after apt update
   i  cancel: the remaining steps are skipped
   f  bad media (one changed byte; one unlisted file): a bad-media event, `sh install` exits 4, no job runs; good media again
@@ -196,7 +196,9 @@ class Machine:
             if st != "skipped":
                 want.append((i, "running"))
             want.append((i, st))
-        if [(i, s) for i, s, _ in got] != want:
+        seen = [(i, s) for i, s, _ in got]
+        # a step repeats "running" with its live output
+        if [e for j, e in enumerate(seen) if e[1] != "running" or j == 0 or seen[j - 1] != e] != want:
             raise Fail(f"{what}: step events {[(i, s, m[:50]) for i, s, m in got]}, want {want}")
         return {i: m for i, s, m in got if s != "running"}
 
@@ -681,15 +683,15 @@ def sc_e(m, media):
     # no network: only the link to the app stays
     m.need(f"sh -c \"{NFT_BLOCK}\"", what="block the network")
     try:
-        steps = [{"action": "apps.install", "ids": ["htop"]}, {"action": "hostname.set", "name": "never"}]
+        steps = [{"action": "apps.install", "ids": ["htop"]}, {"action": "hostname.set", "name": "offline"}]
         t = time.monotonic()
-        jid, k, done = m.job(steps, 120)
-        msgs = m.expect_steps(jid, k, ["failed", "skipped"], "no network job")
+        jid, k, done = m.job(steps, 300)  # the agent waits NET_WAIT (180 s) for a network
+        msgs = m.expect_steps(jid, k, ["failed", "ok"], "no network job")
         took = time.monotonic() - t
         if "No network" not in msgs[0] or done["ok"] is not False:
             raise Fail(f"want failed 'No network' and done ok false: {msgs}, {done}")
-        m.need("hostnamectl --static", lambda o: o != "never", "the later step did not run")
-        ok(f"e: with no network apps.install ends failed with 'No network' (job ended in {took:.1f} s) and the next step is skipped")
+        m.need("hostnamectl --static", lambda o: o == "offline", "the step that needs no network ran")
+        ok(f"e: with no network apps.install ends failed with 'No network' (job ended in {took:.1f} s) and the next step, which needs none, runs")
         rep = [e for e in m.events[k:] if e["t"] == "report"]
         if not rep or rep[-1]["caps"]["network"] is not False:
             raise Fail(f"the report after the job must say network false: {[r['caps']['network'] for r in rep]}")
