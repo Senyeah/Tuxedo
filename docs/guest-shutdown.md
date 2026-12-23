@@ -138,5 +138,22 @@ disk again and fails if `fsck` in the initrd had to replay the journal.
 
 ## Validation
 
+`shutdown-check.py` on a Mac, 4 CPUs, graphics acceleration, Debian 13 with Plasma 6.3.6. Every machine went off by itself. In
+every run that booted the disk again (all but the 27), `fsck` found it clean.
+
+| Guest | State | Runs | Slowest |
+| --- | --- | --- | --- |
+| `tux-guest` 1.14.0 | Plasma | 27 | 2.3 s |
+| | locked, inhibited, console | 6 | 2.2 s |
+| | desktop that hangs | 2 | 7.5 s |
+| | asked 0, 3 or 6 s after the start | 9 | 7.2 s |
+| | a service that never stops, a process that ignores SIGTERM | 3 | 16.4 s |
+| `tux-guest` 1.12.1 | console, and asked during the boot | 9 | 7.5 s |
+| | Plasma, desktop that hangs | 4 | 13.3 s |
+| | locked, inhibited | 4 | 52.4 s |
+| | a service that never stops, a process that ignores SIGTERM | 4 | 52.3 s |
+
+The new path has not run on an iPhone.
+
 Tested: On iPhone Duo running with iOS 27.3 Beta 1, the guest now shuts down and
 restarts normally.
