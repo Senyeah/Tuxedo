@@ -43,6 +43,21 @@ translated block unchanged. Only these are rewritten:
 Each block has a hot part and a cold part, so the paths rarely taken don't sit
 between the ones that are.
 
+Accesses on the stack pointer check a copy of the stack page's TLB entry at a fixed
+place in the CPU state, which saves the lookup. The user code of a young process is
+address-free: it is translated once for each physical page and runs at every address
+that Linux gives it. A process that has run for about 16 ms on a CPU gets blocks for its
+own addresses. System calls and exception returns use a light path that leaves the SIMD
+registers in place, so what it calls (`core/mmu.c`, `core/exception.c`, `core/light.c`)
+is built without SIMD.
+
+When no guest CPU runs, the 1 ms kicker sleeps, and idle CPUs sleep for up to 100 ms
+(CPU 0, which polls the devices) or 1 s. A device with work for the guest must call
+`hv_machine_wake`.
+
+[CPU engine audit](cpu-audit.md) has the measurements, the settings that turn each of
+these off, and what is still open.
+
 Guest and host both use 16 KB pages, so guest RAM maps onto host pages directly.
 
 ## Device model
