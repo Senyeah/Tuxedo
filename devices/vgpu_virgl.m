@@ -16,6 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HV_VENUS
+#include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -43,7 +46,12 @@
 #define FENCE_POLL_MS 2
 #define SHUTDOWN_FENCE_MS 1000
 #define VIRGL_LOG_LINES 32
+#ifdef HV_VENUS
+#define MAX_CAPSETS 3 /* and Venus */
+#define CAPSET_VENUS 4
+#else
 #define MAX_CAPSETS 2 /* VIRGL and VIRGL2 */
+#endif
 #define MAX_CAPVER 4
 #define BLIT_WAIT_MS 3000
 
@@ -80,6 +88,14 @@ typedef struct Ent {
     uint32_t id;
     struct iovec *iov;
     int niov;
+#ifdef HV_VENUS
+    void *mapped; // where in the device's window, and how much
+    uint64_t map_len, blob_size;
+    const uint8_t *pixels; // our own view of a scanout blob
+    uint64_t pixels_len;
+    uint32_t w, h, stride, format;
+    uint64_t offset;
+#endif
 } Ent;
 typedef struct { Ent *b[NBUCKET]; } Tab;
 
@@ -89,6 +105,16 @@ typedef struct Fence {
     void *cookie;
     uint32_t status;
 } Fence;
+
+#ifdef HV_VENUS
+// A fence on a context's ring. The proxy's sync thread retires it.
+typedef struct CtxFence {
+    struct CtxFence *next;
+    uint64_t id;
+    uint32_t ctx, status;
+    void *cookie;
+} CtxFence;
+#endif
 
 typedef struct { uint32_t id, version, size; uint8_t *data[MAX_CAPVER]; } CapSet;
 
@@ -122,6 +148,14 @@ struct HvVgpuVirgl {
     uint32_t nfence, fseq;
     uint32_t retire; // the latest fence write_fence reported; drained after the virglrenderer call returns
     int retire_set;
+#ifdef HV_VENUS
+    int venus;
+    pthread_mutex_t cfmu;
+    CtxFence *cfences; // under cfmu
+    IOSurfaceRef blob_surf[2]; // the presenter may still read the last one
+    uint32_t blob_i;
+    uint64_t blob_serial;
+#endif
     uint8_t logged[32 * 8]; // first error of each (request kind, errno)
     unsigned virgl_lines;
 
@@ -222,6 +256,47 @@ static void drain_fences(HvVgpuVirgl *r) {
     }
 }
 
+#ifdef HV_VENUS
+static void on_context_fence(void *cookie, uint32_t ctx, uint32_t ring, uint64_t id) {
+    (void)ring;
+    HvVgpuVirgl *r = cookie;
+    pthread_mutex_lock(&r->cfmu);
+    CtxFence *f = NULL;
+    for (CtxFence **pp = &r->cfences; *pp; pp = &(*pp)->next)
+        if ((*pp)->id == id && (*pp)->ctx == ctx) {
+            f = *pp;
+            *pp = f->next;
+            break;
+        }
+    pthread_mutex_unlock(&r->cfmu);
+    if (!f) return;
+    atomic_fetch_add(&r->fences, 1);
+    finish(f->cookie, f->status);
+    free(f);
+}
+
+// The context (0: every one) is gone, so its fences never retire.
+static void drop_context_fences(HvVgpuVirgl *r, uint32_t ctx) {
+    CtxFence *dead = NULL;
+    pthread_mutex_lock(&r->cfmu);
+    for (CtxFence **pp = &r->cfences; *pp;) {
+        CtxFence *f = *pp;
+        if (ctx && f->ctx != ctx) {
+            pp = &f->next;
+            continue;
+        }
+        *pp = f->next;
+        f->next = dead, dead = f;
+    }
+    pthread_mutex_unlock(&r->cfmu);
+    for (CtxFence *f = dead, *nx; f; f = nx) {
+        nx = f->next;
+        finish(f->cookie, f->status);
+        free(f);
+    }
+}
+#endif
+
 static void fail_all_fences(HvVgpuVirgl *r) {
     while (r->fhead) {
         Fence *f = r->fhead;
@@ -248,6 +323,63 @@ static void detach_backing(Ent *e) {
     e->iov = NULL, e->niov = 0;
 }
 
+#ifdef HV_VENUS
+// Never PROT_NONE: a guest access would kill the process. Zero pages take a late one.
+static void unmap_blob(Ent *e) {
+    if (!e->mapped) return;
+    if (mmap(e->mapped, e->map_len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0) == MAP_FAILED)
+        fprintf(stderr, "virgl: cannot take a blob out of the window: %s\n", strerror(errno));
+    e->mapped = NULL, e->map_len = 0;
+}
+
+static uint32_t run_blob(HvVgpuVirgl *r, const HvGpu3dReq *q) {
+    Ent *e = tab_find(&r->res, q->res_id);
+    int rc;
+    if (q->type == HV_GPU3D_CREATE_BLOB) {
+        if (!q->res_id || e) return HV_GPU3D_ERR_RESOURCE;
+        if (q->ctx_id && !tab_find(&r->ctx, q->ctx_id)) return HV_GPU3D_ERR_CTX;
+        struct iovec *iov = q->nranges ? calloc(q->nranges, sizeof *iov) : NULL;
+        if ((q->nranges && !iov) || !(e = tab_add(&r->res, q->res_id))) {
+            free(iov);
+            return HV_GPU3D_ERR_NOMEM;
+        }
+        for (uint32_t i = 0; i < q->nranges; i++) iov[i] = (struct iovec){q->ranges[i].ptr, q->ranges[i].len};
+        struct virgl_renderer_resource_create_blob_args a = {.res_handle = q->res_id, .ctx_id = q->ctx_id, .blob_mem = q->blob_mem,
+            .blob_flags = q->blob_flags, .blob_id = q->blob_id, .size = q->blob_size, .iovecs = iov, .num_iovs = q->nranges};
+        if ((rc = virgl_renderer_resource_create_blob(&a))) {
+            free(iov);
+            tab_del(&r->res, e);
+            return status_of(rc);
+        }
+        e->iov = iov, e->niov = (int)q->nranges, e->blob_size = q->blob_size;
+        return HV_GPU3D_OK;
+    }
+    if (!e) return HV_GPU3D_ERR_RESOURCE;
+    if (q->type == HV_GPU3D_UNMAP_BLOB) {
+        unmap_blob(e);
+        return HV_GPU3D_OK;
+    }
+    if (q->type == HV_GPU3D_MAP_BLOB) {
+        uint32_t info = 0;
+        uint64_t page = (uint64_t)getpagesize();
+        if (e->mapped || virgl_renderer_resource_get_map_info(q->res_id, &info)) return HV_GPU3D_ERR_UNSPEC;
+        if (virgl_renderer_resource_map_fixed(q->res_id, q->map_at)) return HV_GPU3D_ERR_UNSPEC;
+        e->mapped = q->map_at, e->map_len = (q->blob_size + page - 1) / page * page;
+        *q->map_info = info & VIRGL_RENDERER_MAP_CACHE_MASK;
+        return HV_GPU3D_OK;
+    }
+    // SCANOUT_BLOB
+    if (!e->pixels) {
+        void *map = NULL;
+        if (virgl_renderer_resource_map(q->res_id, &map, &e->pixels_len) || !map) return HV_GPU3D_ERR_UNSPEC;
+        e->pixels = map;
+    }
+    if (q->offset + (uint64_t)q->stride * (q->height - 1) + (uint64_t)q->width * 4 > e->pixels_len) return HV_GPU3D_ERR_PARAM;
+    e->w = q->width, e->h = q->height, e->stride = q->stride, e->offset = q->offset, e->format = q->format;
+    return HV_GPU3D_OK;
+}
+#endif
+
 static uint32_t run(HvVgpuVirgl *r, const HvGpu3dReq *q) {
     Ent *c, *e;
     int rc;
@@ -257,7 +389,12 @@ static uint32_t run(HvVgpuVirgl *r, const HvGpu3dReq *q) {
         const char *name = q->data ? q->data : "";
         uint32_t n = (uint32_t)strnlen(name, q->len);
         if (!tab_add(&r->ctx, q->ctx_id)) return HV_GPU3D_ERR_NOMEM;
-        if ((rc = virgl_renderer_context_create(q->ctx_id, n, name))) {
+#ifdef HV_VENUS
+        if (r->venus && q->ctx_init) rc = virgl_renderer_context_create_with_flags(q->ctx_id, q->ctx_init, n, name);
+        else
+#endif
+        rc = virgl_renderer_context_create(q->ctx_id, n, name);
+        if (rc) {
             tab_del(&r->ctx, tab_find(&r->ctx, q->ctx_id));
             return status_of(rc);
         }
@@ -267,6 +404,9 @@ static uint32_t run(HvVgpuVirgl *r, const HvGpu3dReq *q) {
         if (!(c = tab_find(&r->ctx, q->ctx_id))) return HV_GPU3D_ERR_CTX;
         virgl_renderer_context_destroy(q->ctx_id);
         tab_del(&r->ctx, c);
+#ifdef HV_VENUS
+        drop_context_fences(r, q->ctx_id);
+#endif
         return HV_GPU3D_OK;
     case HV_GPU3D_CTX_ATTACH:
     case HV_GPU3D_CTX_DETACH:
@@ -290,6 +430,10 @@ static uint32_t run(HvVgpuVirgl *r, const HvGpu3dReq *q) {
     case HV_GPU3D_RESOURCE_UNREF:
         if (!(e = tab_find(&r->res, q->res_id))) return HV_GPU3D_ERR_RESOURCE;
         detach_backing(e);
+#ifdef HV_VENUS
+        unmap_blob(e);
+        if (e->pixels) virgl_renderer_resource_unmap(q->res_id);
+#endif
         virgl_renderer_resource_unref(q->res_id);
         tab_del(&r->res, e);
         return HV_GPU3D_OK;
@@ -328,6 +472,12 @@ static uint32_t run(HvVgpuVirgl *r, const HvGpu3dReq *q) {
         if (!tab_find(&r->ctx, q->ctx_id)) return HV_GPU3D_ERR_CTX;
         if (!q->data || q->len % 4) return HV_GPU3D_ERR_PARAM;
         return status_of(virgl_renderer_submit_cmd((void *)q->data, (int)q->ctx_id, (int)(q->len / 4)));
+#ifdef HV_VENUS
+    case HV_GPU3D_CREATE_BLOB:
+    case HV_GPU3D_SCANOUT_BLOB:
+    case HV_GPU3D_MAP_BLOB:
+    case HV_GPU3D_UNMAP_BLOB: return run_blob(r, q);
+#endif
     default:
         return HV_GPU3D_ERR_UNSPEC;
     }
@@ -362,6 +512,23 @@ static void execute(HvVgpuVirgl *r, Job *j) {
         finish(j->cookie, st);
         return;
     }
+#ifdef HV_VENUS
+    if (q->ring) {
+        CtxFence *cf = calloc(1, sizeof *cf);
+        if (!cf) {
+            finish(j->cookie, HV_GPU3D_ERR_NOMEM);
+            return;
+        }
+        *cf = (CtxFence){r->cfences, q->fence_id, q->ctx_id, st, j->cookie};
+        uint32_t ctx = q->ctx_id, ring = q->ring - 1; // q dies with done(), which may run before create_fence returns
+        uint64_t id = q->fence_id;
+        pthread_mutex_lock(&r->cfmu);
+        cf->next = r->cfences, r->cfences = cf;
+        pthread_mutex_unlock(&r->cfmu);
+        if (!tab_find(&r->ctx, ctx) || virgl_renderer_context_create_fence(ctx, 0, ring, id)) on_context_fence(r, ctx, ring, id);
+        return;
+    }
+#endif
     // In the list first: virglrenderer may retire the fence before create_fence returns.
     Fence *f = calloc(1, sizeof *f);
     if (!f) {
@@ -494,8 +661,48 @@ static int scan_target(HvVgpuVirgl *r, uint32_t w, uint32_t h) {
     return 0;
 }
 
+#ifdef HV_VENUS
+// A scanout in shared memory: the pixels are there already, so the CPU copies them.
+static void blob_blit(HvVgpuVirgl *r, ScanJob *j, const Ent *e) {
+    if (j->src.x + (uint64_t)j->src.w > e->w || j->src.y + (uint64_t)j->src.h > e->h) return;
+    r->blob_i ^= 1;
+    IOSurfaceRef *sp = &r->blob_surf[r->blob_i], s = *sp;
+    if (!s || IOSurfaceGetWidth(s) != j->dw || IOSurfaceGetHeight(s) != j->dh) {
+        if (s) CFRelease(s);
+        NSDictionary *props = @{(id)kIOSurfaceWidth: @(j->dw), (id)kIOSurfaceHeight: @(j->dh), (id)kIOSurfaceBytesPerElement: @4,
+                                (id)kIOSurfacePixelFormat: @(0x42475241u)}; // 'BGRA'
+        *sp = s = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+        if (!s) return;
+    }
+    if (IOSurfaceLock(s, 0, NULL)) return;
+    uint8_t *base = IOSurfaceGetBaseAddress(s);
+    size_t pitch = IOSurfaceGetBytesPerRow(s);
+    int rgba = e->format == HV_VGPU_R8G8B8A8 || e->format == HV_VGPU_R8G8B8X8;
+    for (uint32_t y = 0; y < j->dh; y++) {
+        const uint32_t *in = (const uint32_t *)(e->pixels + e->offset + (uint64_t)(j->src.y + (uint64_t)y * j->src.h / j->dh) * e->stride) + j->src.x;
+        uint32_t *out = (uint32_t *)(base + y * pitch);
+        if (j->dw == j->src.w && !rgba) memcpy(out, in, (size_t)j->dw * 4);
+        else
+            for (uint32_t x = 0; x < j->dw; x++) {
+                uint32_t p = in[(uint64_t)x * j->src.w / j->dw];
+                out[x] = rgba ? (p & 0xff00ff00u) | (p & 0xff) << 16 | (p >> 16 & 0xff) : p;
+            }
+    }
+    IOSurfaceUnlock(s, 0, NULL);
+    j->surf = (void *)CFRetain(s);
+    j->serial = (1ull << 63) | ++r->blob_serial; // apart from the GL path's serials
+}
+#endif
+
 static void scan_blit(HvVgpuVirgl *r, ScanJob *j) {
     Scan *s = &r->scan;
+#ifdef HV_VENUS
+    Ent *be = tab_find(&r->res, j->res);
+    if (be && be->pixels) {
+        blob_blit(r, j, be);
+        return;
+    }
+#endif
     struct virgl_renderer_resource_info info = {0};
     if (s->failed || !j->src.w || !j->src.h || virgl_renderer_resource_get_info((int)j->res, &info) || !info.tex_id) return;
     if (j->src.x + (uint64_t)j->src.w > info.width || j->src.y + (uint64_t)j->src.h > info.height) return;
@@ -703,7 +910,7 @@ static int egl_start(HvVgpuVirgl *r) {
 }
 
 static void caps_fill(HvVgpuVirgl *r) {
-    for (uint32_t set = 1; set <= MAX_CAPSETS; set++) {
+    for (uint32_t set = 1; set <= 2; set++) {
         uint32_t ver = 0, size = 0;
         virgl_renderer_get_cap_set(set, &ver, &size);
         if (!ver || !size || ver > MAX_CAPVER) continue;
@@ -719,9 +926,23 @@ static void caps_fill(HvVgpuVirgl *r) {
         else
             for (uint32_t v = 0; v < MAX_CAPVER; v++) free(c->data[v]), c->data[v] = NULL;
     }
+#ifdef HV_VENUS
+    uint32_t ver = 0, size = 0;
+    if (r->venus) virgl_renderer_get_cap_set(CAPSET_VENUS, &ver, &size);
+    CapSet *c = &r->caps[r->ncaps];
+    if (size && (c->data[0] = calloc(1, size))) { // its only version is 0
+        virgl_renderer_fill_caps(CAPSET_VENUS, 0, c->data[0]);
+        c->id = CAPSET_VENUS, c->version = 0, c->size = size;
+        r->ncaps++;
+    }
+#endif
 }
 
-static struct virgl_renderer_callbacks cbs = {.version = 4, .write_fence = on_fence, .create_gl_context = cb_create,
+static struct virgl_renderer_callbacks cbs = {.version = 4, .write_fence = on_fence,
+#ifdef HV_VENUS
+                                              .write_context_fence = on_context_fence,
+#endif
+                                              .create_gl_context = cb_create,
                                               .destroy_gl_context = cb_destroy, .make_current = cb_current};
 
 static atomic_int video_on;
@@ -731,7 +952,11 @@ static int renderer_start(HvVgpuVirgl *r) {
     if (egl_start(r)) return -1;
     virgl_set_log_callback(on_log, r, NULL);
     // Video (opt-in): the guest's VA-API decodes on VideoToolbox (H.264), with the bitstream the guest gives.
-    int rc = virgl_renderer_init(r, VIRGL_RENDERER_USE_GLES | (atomic_load(&video_on) ? VIRGL_RENDERER_USE_VIDEO : 0), &cbs);
+    int flags = VIRGL_RENDERER_USE_GLES | (atomic_load(&video_on) ? VIRGL_RENDERER_USE_VIDEO : 0);
+#ifdef HV_VENUS
+    if (r->venus) flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER | VIRGL_RENDERER_THREAD_SYNC | VIRGL_RENDERER_ASYNC_FENCE_CB;
+#endif
+    int rc = virgl_renderer_init(r, flags, &cbs);
     if (rc) {
         fprintf(stderr, "virgl: virgl_renderer_init returned %d\n", rc);
         eglTerminate(r->dpy);
@@ -765,9 +990,18 @@ static void renderer_stop(HvVgpuVirgl *r) {
             virgl_renderer_context_destroy(e->id);
             tab_del(&r->ctx, e);
         }
+#ifdef HV_VENUS
+    drop_context_fences(r, 0);
+    for (int i = 0; i < 2; i++)
+        if (r->blob_surf[i]) CFRelease(r->blob_surf[i]), r->blob_surf[i] = NULL;
+#endif
     for (int b = 0; b < NBUCKET; b++)
         while (r->res.b[b]) {
             Ent *e = r->res.b[b];
+#ifdef HV_VENUS
+            unmap_blob(e);
+            if (e->pixels) virgl_renderer_resource_unmap(e->id);
+#endif
             virgl_renderer_resource_unref(e->id);
             tab_del(&r->res, e);
         }
@@ -857,7 +1091,14 @@ static int op_capset(void *rp, uint32_t id, uint32_t version, void *out, uint32_
     for (uint32_t i = 0; i < r->ncaps; i++) {
         CapSet *c = &r->caps[i];
         if (c->id != id) continue;
-        if (!version || version > c->version || size != c->size) return -1;
+        if (size != c->size) return -1;
+#ifdef HV_VENUS
+        if (id == CAPSET_VENUS) {
+            memcpy(out, c->data[0], size);
+            return 0;
+        }
+#endif
+        if (!version || version > c->version) return -1;
         memcpy(out, c->data[version - 1], size);
         return 0;
     }
@@ -931,10 +1172,20 @@ static void *op_blit(void *rp, uint32_t res_id, HvGpu3dBox src, uint32_t dw, uin
     return surf;
 }
 
-static const HvGpu3dOps ops = {op_capset_info, op_capset, op_submit};
+static const HvGpu3dOps ops = {.capset_info = op_capset_info, .capset = op_capset, .submit = op_submit};
+#ifdef HV_VENUS
+static const HvGpu3dOps venus_ops = {.capset_info = op_capset_info, .capset = op_capset, .submit = op_submit, .blobs = 1};
+// HV_GPU_VENUS=1: Vulkan for the guest next to virgl. The driver: VKR_VULKAN_LIBRARY, a path.
+static int venus_wanted(void) { return getenv("HV_GPU_VENUS") && atoi(getenv("HV_GPU_VENUS")); }
+#endif
 static const HvGpu3dScanoutOps scan_ops = {op_blit};
 const HvGpu3dScanoutOps *hv_vgpu_virgl_scanout_ops(void) { return &scan_ops; }
-const HvGpu3dOps *hv_vgpu_virgl_ops(void) { return &ops; }
+const HvGpu3dOps *hv_vgpu_virgl_ops(void) {
+#ifdef HV_VENUS
+    if (venus_wanted()) return &venus_ops;
+#endif
+    return &ops;
+}
 
 HvVgpuVirgl *hv_vgpu_virgl_create(void) {
     HvVgpuVirgl *r = calloc(1, sizeof *r);
@@ -947,6 +1198,10 @@ HvVgpuVirgl *hv_vgpu_virgl_create(void) {
     }
     pthread_mutex_init(&r->mu, NULL);
     pthread_cond_init(&r->cv, NULL);
+#ifdef HV_VENUS
+    r->venus = venus_wanted();
+    pthread_mutex_init(&r->cfmu, NULL);
+#endif
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, 8u << 20); // ANGLE's shader translator recurses deeply

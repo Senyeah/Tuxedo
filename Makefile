@@ -9,6 +9,13 @@ GFX ?=
 ifndef GFX_ROOT
 GFX_ROOT := $(or $(patsubst %/.git,%,$(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)),$(CURDIR))/build/gfx
 endif
+# VENUS=1 (with GFX=1): the Vulkan prototype, off by default. Its virglrenderer comes from tools/gfx/build-venus.sh; see tools/gfx/venus.
+VENUS ?=
+ifneq ($(VENUS),)
+VENUS_ROOT ?= $(CURDIR)/build/gfx-vk
+GFX_DIR ?= $(VENUS_ROOT)/macos
+CFLAGS += -DHV_VENUS=1
+endif
 GFX_DIR ?= $(GFX_ROOT)/macos
 ANGLE_COMMIT := $(shell sed -n 's/^ANGLE_COMMIT=//p' tools/gfx/versions.env)
 GFX_LIBS = $(addprefix $(GFX_DIR)/lib/,libvirglrenderer.a libepoxy.a libEGL.a libGLESv2.a)
@@ -79,7 +86,7 @@ $(B)/mmu.o: core/mmu.c core/*.h host/*.h $(B)/.gfx-stamp | $(B)
 	$(CC) $(CFLAGS) -mgeneral-regs-only -c $< -o $@
 # -DHV_GFX changes host/vm.o: every object follows GFX through a stamp, so a GFX and a plain build never mix in one B or IB.
 $(B)/.gfx-stamp: FORCE | $(B)
-	@echo 'GFX=$(GFX)' | cmp -s - $@ || echo 'GFX=$(GFX)' > $@
+	@echo 'GFX=$(GFX)$(if $(VENUS), VENUS=$(VENUS))' | cmp -s - $@ || echo 'GFX=$(GFX)$(if $(VENUS), VENUS=$(VENUS))' > $@
 .PHONY: FORCE
 FORCE:
 $(B)/%.o: core/%.c core/*.h host/*.h $(B)/.gfx-stamp | $(B)

@@ -1,0 +1,124 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index e451619c..7da1bfc3 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -675,6 +675,10 @@
+ 				depthFeatures->depthClipControl = true;
+ 				break;
+ 			}
++			case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT: {
++				((VkPhysicalDeviceDepthClipEnableFeaturesEXT*)next)->depthClipEnable = true;
++				break;
++			}
+ 			case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT: {
+ 				auto* extDynState = (VkPhysicalDeviceExtendedDynamicStateFeaturesEXT*)next;
+ 				extDynState->extendedDynamicState = true;
+@@ -3116,11 +3120,13 @@
+ 
+     _properties.limits.sparseAddressSpaceSize = 0;
+ 
+-    _properties.limits.maxGeometryShaderInvocations = 0;
+-    _properties.limits.maxGeometryInputComponents = 0;
+-    _properties.limits.maxGeometryOutputComponents = 0;
+-    _properties.limits.maxGeometryOutputVertices = 0;
+-    _properties.limits.maxGeometryTotalOutputComponents = 0;
++    // Geometry shaders run as mesh shaders: 256 vertices a meshlet. The spec's minimum elsewhere.
++    bool hasGeometry = _features.geometryShader;
++    _properties.limits.maxGeometryShaderInvocations = hasGeometry ? 32 : 0;
++    _properties.limits.maxGeometryInputComponents = hasGeometry ? 64 : 0;
++    _properties.limits.maxGeometryOutputComponents = hasGeometry ? 64 : 0;
++    _properties.limits.maxGeometryOutputVertices = hasGeometry ? 256 : 0;
++    _properties.limits.maxGeometryTotalOutputComponents = hasGeometry ? 1024 : 0;
+ }
+ 
+ #if MVK_MACOS
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceFeatureStructs.def b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceFeatureStructs.def
+index f489107d..857aa1de 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceFeatureStructs.def
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceFeatureStructs.def
+@@ -98,6 +98,7 @@ MVK_DEVICE_FEATURE_EXTN(ShaderSubgroupUniformControlFlow, SHADER_SUBGROUP_UNIFOR
+ MVK_DEVICE_FEATURE_EXTN(SwapchainMaintenance1,            SWAPCHAIN_MAINTENANCE_1,              KHR,   1)
+ MVK_DEVICE_FEATURE_EXTN(4444Formats,                      4444_FORMATS,                         EXT,   2)
+ MVK_DEVICE_FEATURE_EXTN(DepthClipControl,                 DEPTH_CLIP_CONTROL,                   EXT,   1)
++MVK_DEVICE_FEATURE_EXTN(DepthClipEnable,                  DEPTH_CLIP_ENABLE,                    EXT,   1)
+ MVK_DEVICE_FEATURE_EXTN(ExtendedDynamicState,             EXTENDED_DYNAMIC_STATE,               EXT,   1)
+ MVK_DEVICE_FEATURE_EXTN(ExtendedDynamicState2,            EXTENDED_DYNAMIC_STATE_2,             EXT,   3)
+ MVK_DEVICE_FEATURE_EXTN(ExtendedDynamicState3,            EXTENDED_DYNAMIC_STATE_3,             EXT,  31)
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index c3a85610..836ad3bc 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -879,7 +879,9 @@ static bool usesConstantColor(MVKRenderStateFlags dynamic, const VkPipelineColor
+ 		_staticStateData.patchControlPoints = pCreateInfo->pTessellationState->patchControlPoints;
+ 
+ 	if (const VkPipelineRasterizationStateCreateInfo* rs = pCreateInfo->pRasterizationState) {
+-		_staticStateData.enable.set(MVKRenderStateEnableFlag::DepthClamp, rs->depthClampEnable);
++		// Metal has one mode for both: explicit clip state wins over the clamp flag.
++		const auto* depthClip = mvkFindStructInChain<VkPipelineRasterizationDepthClipStateCreateInfoEXT>(rs, VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT);
++		_staticStateData.enable.set(MVKRenderStateEnableFlag::DepthClamp, depthClip ? !depthClip->depthClipEnable : rs->depthClampEnable);
+ 		_staticStateData.enable.set(MVKRenderStateEnableFlag::DepthBias, rs->depthBiasEnable);
+ 		_staticStateData.setCullMode(rs->cullMode);
+ 		_staticStateData.setFrontFace(rs->frontFace);
+diff --git a/MoltenVK/MoltenVK/Layers/MVKExtensions.def b/MoltenVK/MoltenVK/Layers/MVKExtensions.def
+index cf7b1e99..77f418e0 100644
+--- a/MoltenVK/MoltenVK/Layers/MVKExtensions.def
++++ b/MoltenVK/MoltenVK/Layers/MVKExtensions.def
+@@ -137,6 +137,7 @@ MVK_EXTENSION(EXT_debug_marker,                         EXT_DEBUG_MARKER,
+ MVK_EXTENSION(EXT_debug_report,                         EXT_DEBUG_REPORT,                         INSTANCE, 10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_debug_utils,                          EXT_DEBUG_UTILS,                          INSTANCE, 10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_depth_clip_control,                   EXT_DEPTH_CLIP_CONTROL,                   DEVICE,   10.11,  8.0,  1.0)
++MVK_EXTENSION(EXT_depth_clip_enable,                    EXT_DEPTH_CLIP_ENABLE,                    DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_descriptor_indexing,                  EXT_DESCRIPTOR_INDEXING,                  DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_extended_dynamic_state,               EXT_EXTENDED_DYNAMIC_STATE,               DEVICE,   10.11,  8.0,  1.0)
+ MVK_EXTENSION(EXT_extended_dynamic_state2,              EXT_EXTENDED_DYNAMIC_STATE_2,             DEVICE,   10.11,  8.0,  1.0)
+diff --git a/MoltenVK/MoltenVK/OS/MTLRenderPipelineDescriptor+MoltenVK.h b/MoltenVK/MoltenVK/OS/MTLRenderPipelineDescriptor+MoltenVK.h
+index 2c8283fa..46f775b2 100644
+--- a/MoltenVK/MoltenVK/OS/MTLRenderPipelineDescriptor+MoltenVK.h
++++ b/MoltenVK/MoltenVK/OS/MTLRenderPipelineDescriptor+MoltenVK.h
+@@ -59,6 +59,9 @@
+ @interface MTLMeshRenderPipelineDescriptor (MoltenVK)
+ 
+ @property(nonatomic, readwrite) MTLPrimitiveTopologyClass inputPrimitiveTopologyMVK;
++@property(nonatomic, readwrite) NSUInteger sampleMaskMVK;
++@property(nonatomic, readwrite, getter=isLogicOperationEnabledMVK) BOOL logicOperationEnabledMVK;
++@property(nonatomic, readwrite) NSUInteger logicOperationMVK;
+ 
+ @end
+ 
+diff --git a/MoltenVK/MoltenVK/OS/MTLRenderPipelineDescriptor+MoltenVK.m b/MoltenVK/MoltenVK/OS/MTLRenderPipelineDescriptor+MoltenVK.m
+index 131362b8..dd4c338a 100644
+--- a/MoltenVK/MoltenVK/OS/MTLRenderPipelineDescriptor+MoltenVK.m
++++ b/MoltenVK/MoltenVK/OS/MTLRenderPipelineDescriptor+MoltenVK.m
+@@ -90,8 +90,32 @@ - (void)setLogicOperationMVK: (NSUInteger)op {
+ 
+ #if MVK_XCODE_14
+ 
++#if MVK_USE_METAL_PRIVATE_API
++@interface MTLMeshRenderPipelineDescriptor ()
++@property(nonatomic, readwrite) NSUInteger sampleMask;
++@property(nonatomic, readwrite, getter=isLogicOperationEnabled) BOOL logicOperationEnabled;
++@property(nonatomic, readwrite) MTLLogicOperation logicOperation;
++@end
++#endif
++
+ @implementation MTLMeshRenderPipelineDescriptor (MoltenVK)
+ 
++#if MVK_USE_METAL_PRIVATE_API
++-(NSUInteger) sampleMaskMVK { return self.sampleMask; }
++-(void) setSampleMaskMVK: (NSUInteger) mask { self.sampleMask = mask; }
++-(BOOL) isLogicOperationEnabledMVK { return self.logicOperationEnabled; }
++-(void) setLogicOperationEnabledMVK: (BOOL) enable { self.logicOperationEnabled = enable; }
++-(NSUInteger) logicOperationMVK { return self.logicOperation; }
++-(void) setLogicOperationMVK: (NSUInteger) op { self.logicOperation = (MTLLogicOperation)op; }
++#else
++-(NSUInteger) sampleMaskMVK { return 0xFFFFFFFFFFFFFFFFULL; }
++-(void) setSampleMaskMVK: (NSUInteger) mask {}
++-(BOOL) isLogicOperationEnabledMVK { return NO; }
++-(void) setLogicOperationEnabledMVK: (BOOL) enable {}
++-(NSUInteger) logicOperationMVK { return 3 /* MTLLogicOperationCopy */; }
++-(void) setLogicOperationMVK: (NSUInteger) op {}
++#endif
++
+ -(MTLPrimitiveTopologyClass) inputPrimitiveTopologyMVK {
+     return MTLPrimitiveTopologyClassUnspecified;
+ }
