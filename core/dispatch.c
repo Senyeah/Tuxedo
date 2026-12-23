@@ -362,7 +362,7 @@ static uint32_t helper(HvCpu *cpu, const HvHelperInfo *info_in) {
         reg_hist[(info->insn >> 5) & 0xffff] += info->op == HV_OP_MRS ? 1 : 1ull << 32;
     switch (info->op) {
     case HV_OP_MEM:
-        cpu->m->stat_slow_mem++;
+        HV_COUNT(cpu, slow_mem);
         if (cpu->m->stats_interval) { /* --stats: which kinds of access take the slow path */
             HvMemOp op;
             if (hv_mem_decode(info->insn, &op) == 0 && op.kind < 12) cpu->m->stats.slow_kind[op.kind]++;
@@ -416,6 +416,7 @@ void hv_debug_el0_in_kernel(HvCpu *cpu, const char *what) {
     {
         {
             HvMachine *m = cpu->m;
+            const HvCpuStats *st = &cpu->pc_state->st;
             uint32_t *host = (uint32_t *)(uintptr_t)cpu->helper_ret; /* the block's blr into hv_helper_entry */
             int lo = 0, hi = m->nblocks - 1;
             while (lo < hi) {
@@ -428,17 +429,17 @@ void hv_debug_el0_in_kernel(HvCpu *cpu, const char *what) {
                             "miss site %llx\n  recent:", b ? (unsigned long long)b->va : 0ull, b ? b->flags : 0, lo, m->nblocks,
                     (unsigned long long)m->stats.block_flushes, (unsigned long long)cpu->last_stub,
                     (unsigned long long)cpu->miss_site);
-            for (int k = 15; k >= 0; k--) fprintf(stderr, " %llx", (unsigned long long)m->stats.recent[(m->stats.nrecent - 1 - k) & 15]);
+            for (int k = 15; k >= 0; k--) fprintf(stderr, " %llx", (unsigned long long)st->recent[(st->nrecent - 1 - k) & 15]);
             fprintf(stderr, "\n  (%s) el changes, oldest first:\n", what);
             for (int k = 15; k >= 0; k--) {
-                uint32_t i = (m->stats.nelchg - 1 - k) & 15;
-                if (m->stats.elchg[i].kind == 9)
-                    fprintf(stderr, "    eret at %llx from el%u to %llx spsr %llx\n", (unsigned long long)m->stats.elchg[i].from,
-                            m->stats.elchg[i].el, (unsigned long long)m->stats.elchg[i].to, (unsigned long long)m->stats.elchg[i].spsr);
+                uint32_t i = (st->nelchg - 1 - k) & 15;
+                if (st->elchg[i].kind == 9)
+                    fprintf(stderr, "    eret at %llx from el%u to %llx spsr %llx\n", (unsigned long long)st->elchg[i].from,
+                            st->elchg[i].el, (unsigned long long)st->elchg[i].to, (unsigned long long)st->elchg[i].spsr);
                 else
-                    fprintf(stderr, "    exception type %u esr %llx from el%u pc %llx (spsr %llx)\n", m->stats.elchg[i].kind,
-                            (unsigned long long)m->stats.elchg[i].to, m->stats.elchg[i].el,
-                            (unsigned long long)m->stats.elchg[i].from, (unsigned long long)m->stats.elchg[i].spsr);
+                    fprintf(stderr, "    exception type %u esr %llx from el%u pc %llx (spsr %llx)\n", st->elchg[i].kind,
+                            (unsigned long long)st->elchg[i].to, st->elchg[i].el,
+                            (unsigned long long)st->elchg[i].from, (unsigned long long)st->elchg[i].spsr);
             }
         }
     }
@@ -493,8 +494,6 @@ static int wait_for_interrupt(HvCpu *cpu) {
     __atomic_store_n(&p->in_wfi, 0, __ATOMIC_RELAXED);
     hv_big_lock(m); /* parked meanwhile: the holder may wait for this CPU (see run_loop) */
     unpark(cpu);
-    m->stats.wfi++;
-    m->stats.wfi_ticks += mach_absolute_time() - t0;
     p->wfi++;
     p->wfi_ticks += mach_absolute_time() - t0;
     m->tick(m, cpu);
@@ -598,6 +597,7 @@ static void print_stats(HvCpu *cpu, int force) {
         return;
     }
     double dt = (double)(now - last_t) / 24e6;
+    hv_stats_fold(m);
     HvStats *s = &m->stats;
 #define RATE(f) ((double)(s->f - last.f) / dt)
     fprintf(stderr,
@@ -1047,7 +1047,7 @@ static int run_loop(HvCpu *cpu, int one) {
                         last_reason, why, (unsigned long long)cpu->miss_site, (unsigned long long)cpu->elr_el1,
                         (unsigned long long)cpu->spsr_el1, (unsigned long long)cpu->x[30], (unsigned long long)m->stats.fast_resumes);
                 for (int k = 0; k < 16; k++)
-                    fprintf(stderr, " %llx", (unsigned long long)m->stats.recent[(m->stats.nrecent + k) & 15]);
+                    fprintf(stderr, " %llx", (unsigned long long)cpu->pc_state->st.recent[(cpu->pc_state->st.nrecent + k) & 15]);
                 fprintf(stderr, "\n");
             }
         }
@@ -1073,15 +1073,15 @@ static int run_loop(HvCpu *cpu, int one) {
             continue;
         }
         last_fault = ~0ull;
-        uint64_t flushes = m->stats.block_flushes;
+        uint32_t flushes = __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST); /* one more at every full flush */
         HvBlock *b = lookup(cpu, cpu->pc, pa, block_flags(cpu), code, avail);
         /* A full flush while translating freed the slot the last exit came through,
            and new blocks may have it now: chaining it would rewrite one of theirs. */
-        if (m->stats.block_flushes != flushes) pending_chain = NULL;
+        if (__atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST) != flushes) pending_chain = NULL;
         if (!b) {
             /* Everything is about to be dropped, or just was (another CPU may have
                done the flush this lookup asked for): try again after. */
-            if (m->flush_pending || __atomic_load_n(&m->stw_active, __ATOMIC_SEQ_CST) || m->stats.block_flushes != flushes) continue;
+            if (m->flush_pending || __atomic_load_n(&m->stw_active, __ATOMIC_SEQ_CST) || __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST) != flushes) continue;
             fprintf(stderr, "tuxvm: cannot translate block at %llx\n", (unsigned long long)cpu->pc);
             park(cpu);
             return HV_EXIT_UNSUPPORTED;
@@ -1150,7 +1150,7 @@ static int run_loop(HvCpu *cpu, int one) {
         prev_pc = cpu->pc;
         prev_b = b;
         if (m->stats_interval) m->stats.why[why]++;
-        m->stats.recent[m->stats.nrecent++ & 15] = cpu->pc | cpu->el;
+        cpu->pc_state->st.recent[cpu->pc_state->st.nrecent++ & 15] = cpu->pc | cpu->el;
         if (why == 5 && m->stats_interval) {
             int kind = 6;
             /* A plain walk: fetching could raise an abort in the guest. */
@@ -1172,8 +1172,8 @@ static int run_loop(HvCpu *cpu, int one) {
         cpu->exit_reason = HV_EXIT_BRANCH;
         cpu->last_stub = 0;
         cpu->icount++;
-        m->stats.blocks++;
-        if (m->stats_interval && cpu->index == 0 && (m->stats.blocks & 0xffff) == 0) print_stats(cpu, 0);
+        cpu->pc_state->st.blocks++;
+        if (m->stats_interval && cpu->index == 0 && (cpu->pc_state->st.blocks & 0xffff) == 0) print_stats(cpu, 0);
         if (m->gen_checks && ((uint64_t)(b->code - m->jit.base) >= m->jit.used || b->jit_gen != __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST)))
             fprintf(stderr, "tuxvm: cpu %u entering %p (rx+%llx, used %llx) for va %llx: block gen %u, now %u, maker %u\n", cpu->index, (void *)b->code, (unsigned long long)(b->code - m->jit.base) * 4, (unsigned long long)m->jit.used * 4, (unsigned long long)b->va, b->jit_gen, m->jit_gen, b->maker);
         hv_enter(cpu, b->code);

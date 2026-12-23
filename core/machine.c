@@ -75,6 +75,21 @@ HvIdRegs hv_id_regs_default(void) {
     };
 }
 
+void hv_stats_fold(HvMachine *m) {
+    HvCpuStats t = {0};
+    uint64_t wfi = 0, wfi_ticks = 0;
+    for (int i = 0; i < HV_MAX_CPUS; i++) {
+        const HvPerCpu *p = &m->percpu[i];
+#define ADD(f) t.f += __atomic_load_n(&p->st.f, __ATOMIC_RELAXED)
+        ADD(blocks), ADD(exceptions), ADD(interrupts), ADD(fetch_walks), ADD(tlb_flushes), ADD(ijc_resets);
+#undef ADD
+        wfi += p->wfi, wfi_ticks += p->wfi_ticks;
+    }
+    HvStats *s = &m->stats;
+    s->blocks = t.blocks, s->exceptions = t.exceptions, s->interrupts = t.interrupts, s->fetch_walks = t.fetch_walks;
+    s->tlb_flushes = t.tlb_flushes, s->ijc_resets = t.ijc_resets, s->wfi = wfi, s->wfi_ticks = wfi_ticks;
+}
+
 int hv_machine_init(HvMachine *m, size_t jit_bytes) {
     knobs_init();
     memset(m, 0, sizeof *m);
@@ -595,7 +610,7 @@ int hv_phys_read(HvMachine *m, uint64_t pa, void *buf, unsigned len) {
     memcpy(buf, &v, len);
     if (m->log >= 3)
         fprintf(stderr, "mmio read  %s+%llx size %u = %llx pc %llx\n", d->name, (unsigned long long)(pa - d->pa), len,
-                (unsigned long long)v, (unsigned long long)m->access_pc);
+                (unsigned long long)v, (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
     return 0;
 }
 
@@ -612,7 +627,7 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
             memcpy(&v, (const uint8_t *)buf + (m->watch_pa - pa), len - (m->watch_pa - pa) < 8 ? len - (m->watch_pa - pa) : 8);
             fprintf(stderr, "tuxvm: watch: write to pa %llx = %llx (%u bytes at pa %llx) by pc %llx\n",
                     (unsigned long long)m->watch_pa, (unsigned long long)v, len, (unsigned long long)pa,
-                    (unsigned long long)m->access_pc);
+                    (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
         }
         memcpy(r->host + off, buf, len);
         return 0;
@@ -623,7 +638,7 @@ int hv_phys_write(HvMachine *m, uint64_t pa, const void *buf, unsigned len) {
     memcpy(&v, buf, len);
     if (m->log >= 3)
         fprintf(stderr, "mmio write %s+%llx size %u = %llx pc %llx\n", d->name, (unsigned long long)(pa - d->pa), len,
-                (unsigned long long)v, (unsigned long long)m->access_pc);
+                (unsigned long long)v, (unsigned long long)(hv_self && hv_self->pc_state ? hv_self->pc_state->st.access_pc : 0));
     if (!d->self_locked) hv_dev_lock(m);
     if (d->write) d->write(d->opaque, pa - d->pa, v, len);
     if (!d->self_locked) hv_dev_unlock(m);

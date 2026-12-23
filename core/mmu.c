@@ -142,7 +142,7 @@ void hv_mmu_walk(HvCpu *cpu, uint64_t va, HvAccess acc, int el, HvWalk *out) {
 int hv_tlb_tmajor;
 
 void hv_tlb_flush(HvCpu *cpu) {
-    if (cpu->m) cpu->m->stats.tlb_flushes++;
+    HV_COUNT(cpu, tlb_flushes);
     if (cpu->m) cpu->m->stats.reset_why[0]++;
     hv_ijc_reset(cpu, 0); /* mappings changed: branch targets cached by VA are no longer trusted */
     hv_ijc_reset(cpu, 1);
@@ -270,7 +270,7 @@ void hv_ijc_switch(HvCpu *cpu) {
 }
 
 void hv_ijc_drop_asid(HvCpu *cpu, uint16_t asid) {
-    if (cpu->m) cpu->m->stats.ijc_resets++;
+    HV_COUNT(cpu, ijc_resets);
     cpu->asid_cid[asid] = 0;
     if (current_asid(cpu) == asid) hv_ijc_switch(cpu);
 }
@@ -282,7 +282,7 @@ void hv_ijc_reset(HvCpu *cpu, int kernel) {
     /* Every entry of the half is dead now (new ids or kernel generation): so are their hints. */
     if (cpu->pc_state) memset(cpu->pc_state->ijc_hint[kernel], 0, sizeof cpu->pc_state->ijc_hint[kernel]);
     if (cpu->m) {
-        cpu->m->stats.ijc_resets++;
+        HV_COUNT(cpu, ijc_resets);
         memset(cpu->pc_state->ijc_pages[kernel], 0, sizeof cpu->pc_state->ijc_pages[kernel]);
     }
     if (kernel) {
@@ -308,7 +308,7 @@ void hv_ijc_reset(HvCpu *cpu, int kernel) {
 /* TTBR0 changed or an ASID was dropped: only user-half (TTBR0) translations go;
    the kernel's TTBR1 entries stay. */
 void hv_tlb_flush_user(HvCpu *cpu) {
-    if (cpu->m) cpu->m->stats.tlb_flushes++;
+    HV_COUNT(cpu, tlb_flushes);
     uint32_t n = cpu->nuser_fills;
     cpu->nuser_fills = 0;
     if (n <= HV_USER_FILLS) {
@@ -789,7 +789,7 @@ const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *av
         }
     }
     HvWalk w;
-    cpu->m->stats.fetch_walks++;
+    HV_COUNT(cpu, fetch_walks);
     walk_begin(cpu, va);
     hv_mmu_walk(cpu, va, HV_ACC_EXEC, cpu->el, &w);
     if (!w.fsc) tlb_fill(cpu, va, cpu->el, &w);
@@ -1112,7 +1112,7 @@ static void switch_user(HvCpu *cpu, uint64_t old, uint64_t now) {
         return;
     }
     walk_begin(cpu, HV_WALK_ANY);
-    m->stats.tlb_flushes++;
+    HV_COUNT(cpu, tlb_flushes);
     uint32_t n = cpu->nuser_fills;
     cpu->nuser_fills = 0;
     HvTlbStash *s = NULL;

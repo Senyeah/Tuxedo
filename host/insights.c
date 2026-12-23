@@ -228,6 +228,7 @@ static void vcpu_part(Buf *b, HvMachine *m, const HvHostStat *s) {
 }
 
 static void engine_part(Buf *b, HvMachine *m, int detail) {
+    hv_stats_fold(m);
     const HvStats *t = &m->stats;
     put(b, "\"engine\":{\"jit_used_kb\":%llu,\"jit_cap_kb\":%llu,\"blocks_live\":%d,\"blocks_max\":%u,\"blocks_run\":%llu,"
            "\"translations\":%llu,\"flush_smc\":%llu,\"flush_ic\":%llu,\"flush_full\":%llu,\"ijc_resets\":%llu,\"chained\":%llu,"

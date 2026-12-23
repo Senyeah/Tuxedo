@@ -51,6 +51,7 @@ static void on_exit(int reason) {
     case HV_HALT_RESET: exit_outcome = TUX_VM_OUTCOME_RESTART; break;
     case HV_HALT_HOST: exit_outcome = TUX_VM_OUTCOME_HOST_STOP; break;
     }
+    hv_stats_fold(hv_vm_machine());
     stopped_blocks = hv_vm_machine()->stats.blocks;
     stopped_tx = hv_net_tx_frames;
     stopped_rx = hv_net_rx_frames;
@@ -406,7 +407,11 @@ int tux_vm_knob(const char *name, int value) {
 }
 uint64_t tux_vm_blocks(void) {
     pthread_rwlock_rdlock(&api_lock);
-    uint64_t result = state == 1 ? hv_vm_machine()->stats.blocks : stopped_blocks;
+    uint64_t result = stopped_blocks;
+    if (state == 1) {
+        hv_stats_fold(hv_vm_machine());
+        result = hv_vm_machine()->stats.blocks;
+    }
     pthread_rwlock_unlock(&api_lock);
     return result;
 }
@@ -428,6 +433,7 @@ void tux_vm_perf(uint64_t out[TUX_VM_PERF_N]) {
     memset(out, 0, TUX_VM_PERF_N * sizeof out[0]);
     pthread_rwlock_rdlock(&api_lock);
     if (state == 1) {
+        hv_stats_fold(hv_vm_machine());
         const HvStats *s = &hv_vm_machine()->stats;
         out[0] = s->exceptions, out[1] = s->interrupts, out[2] = s->tlb_flushes, out[3] = s->translations;
         out[4] = s->flush_smc, out[5] = s->flush_ic, out[6] = s->flush_full, out[7] = s->ijc_resets, out[8] = s->wfi;
