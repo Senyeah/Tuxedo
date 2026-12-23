@@ -23,7 +23,7 @@ struct LinuxItemsPage: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.title)
                                 if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary) }
-                                if entry != nil { Text("Used in place of the vault’s entry").font(.footnote).foregroundStyle(.orange) }
+                                if entry != nil { Label("Used in place of the vault’s entry", systemImage: "exclamationmark.triangle.fill").labelStyle(NoteLabel()) }
                             }
                             .frame(minHeight: 44)
                             .accessibilityElement(children: .combine)
@@ -35,7 +35,7 @@ struct LinuxItemsPage: View {
             }
         }
         .listStyle(.insetGrouped)
-        .searchable(text: $search)
+        .modifier(SearchField(text: $search, on: !items.isEmpty))
         .overlay {
             if unreadable { ContentUnavailableView("The Passwords Cannot Be Read", systemImage: "exclamationmark.triangle") }
             else if items.isEmpty { ContentUnavailableView("Nothing Saved", systemImage: "key", description: Text("Linux programs have saved no passwords in this machine.")) }

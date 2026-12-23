@@ -149,10 +149,8 @@ struct VaultCover: ViewModifier {
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(Color(.systemGroupedBackground), ignoresSafeAreaEdges: .all)
-        .overlay(alignment: .topTrailing) {
-            if let close {
-                Button("Close", action: close).padding(.horizontal, 20).frame(minHeight: 44).padding(.top, 8)
-            }
+        .overlay(alignment: .topLeading) { // where the bar has Done or Cancel
+            if let close { Button("Close", action: close).tuxGlass().controlSize(.large).tint(.primary).dynamicTypeSize(...DynamicTypeSize.xLarge).padding(16) }
         }
     }
 }

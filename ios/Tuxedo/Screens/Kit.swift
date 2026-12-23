@@ -169,10 +169,11 @@ struct ValueStepper: View {
     var body: some View {
         HStack(spacing: 1) {
             button("minus", "Less \(label)", canLower, lower)
-            Text(value).fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(minWidth: 62, minHeight: 36).padding(.horizontal, 4).background(.quaternary)
+            Text(value).fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).frame(minWidth: 62, minHeight: 36, maxHeight: .infinity).padding(.horizontal, 4).background(.quaternary)
                 .onTapGesture { type?() }
             button("plus", "More \(label)", canRaise, raise)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1).fixedSize(horizontal: false, vertical: true)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
@@ -184,7 +185,7 @@ struct ValueStepper: View {
     }
 
     private func button(_ symbol: String, _ name: String, _ on: Bool, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) { Image(systemName: symbol).frame(width: 44, height: 36).background(.quaternary).contentShape(Rectangle()) }
+        Button(action: act) { Image(systemName: symbol).frame(minWidth: 44, minHeight: 36, maxHeight: .infinity).background(.quaternary).contentShape(Rectangle()) }
             .buttonStyle(.borderless).foregroundStyle(.primary).disabled(!on).opacity(on ? 1 : 0.4).accessibilityLabel(name)
     }
 }

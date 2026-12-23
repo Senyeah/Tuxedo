@@ -206,7 +206,7 @@ struct StorageScreen: View {
         }
 
         private func deleteAction(_ id: String) -> some View {
-            Button("Delete", role: .destructive) { ask(id) }
+            Button("Delete") { ask(id) }.tint(.red) // no destructive role: the row must stay until the answer
         }
 
         /// One row: a dialog first when it may hold the only copy of a disk.

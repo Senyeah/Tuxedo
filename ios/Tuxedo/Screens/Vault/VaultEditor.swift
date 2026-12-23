@@ -35,18 +35,21 @@ struct VaultEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    field("Title", $entry.title).textInputAutocapitalization(.words)
-                    field("User Name", $entry.user).textInputAutocapitalization(.never).keyboardType(.emailAddress)
-                    field("Website", $entry.website).textInputAutocapitalization(.never).keyboardType(.URL)
+                    FieldRow(name: "Title") { TextField("Title", text: $entry.title, prompt: Text("Required")).textInputAutocapitalization(.words) }
+                    FieldRow(name: "User Name") { TextField("User Name", text: $entry.user, prompt: Text("Optional")).textInputAutocapitalization(.never).keyboardType(.emailAddress) }
+                    FieldRow(name: "Website") { TextField("Website", text: $entry.website, prompt: Text("Optional")).textInputAutocapitalization(.never).keyboardType(.URL) }
                 } footer: {
                     Text("For a server, use an address such as sftp://nas.local.")
                 }
                 Section {
                     HStack(spacing: 4) {
-                        Group {
-                            if shown { TextField("Password", text: $secret.password).font(.body.monospaced()) } else { SecureField("Password", text: $secret.password) }
+                        FieldRow(name: "Password", stacked: true) {
+                            Group {
+                                if shown { TextField("Password", text: $secret.password, prompt: Text("Required")).font(.body.monospaced()) }
+                                else { SecureField("Password", text: $secret.password, prompt: Text("Required")) }
+                            }
+                            .textInputAutocapitalization(.never).privacySensitive()
                         }
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
                         RowIcon(title: shown ? "Hide Password" : "Show Password", symbol: shown ? "eye.slash" : "eye") { shown.toggle() }
                     }
                     Button("Generate a Password…") { generates = true }
@@ -57,7 +60,7 @@ struct VaultEditor: View {
                     Toggle(isOn: $entry.inLinux) { RowLabel(title: "Use in Linux", subtitle: "Machines show it after Face ID") }
                 }
                 Section {
-                    TextField("Notes", text: $secret.notes, axis: .vertical).lineLimit(3...12)
+                    TextField("Notes", text: $secret.notes, axis: .vertical).lineLimit(3...12).accessibilityLabel("Notes")
                 } footer: {
                     Text("Notes stay in Tuxedo.")
                 }
@@ -87,13 +90,8 @@ struct VaultEditor: View {
         #endif
     }
 
-    private func field(_ title: String, _ text: Binding<String>) -> some View {
-        TextField(title, text: text).autocorrectionDisabled()
-    }
-
     private func warning(_ text: String) -> some View {
-        Label { Text(text).foregroundStyle(.primary) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
-            .font(.footnote)
+        Label(text, systemImage: "exclamationmark.triangle.fill").labelStyle(NoteLabel()).foregroundStyle(.primary)
     }
 }
 
@@ -107,9 +105,8 @@ struct PasswordPage: View {
     var body: some View {
         Form {
             Section {
-                Text(word).font(.title3.monospaced()).speechSpellsOutCharacters().privacySensitive()
+                ExactText(word).spelled().font(.title3.monospaced()).privacySensitive()
                     .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-                    .accessibilityLabel("New password").accessibilityValue(word)
                 Button { word = recipe.make() } label: { Label("Another One", systemImage: "arrow.clockwise") }
             }
             Section {

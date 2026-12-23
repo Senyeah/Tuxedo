@@ -36,7 +36,7 @@ struct VaultScreen: View {
                 Section {
                     ForEach(shown) { e in
                         NavigationLink(value: e.id) { VaultRow(entry: e) }
-                            .swipeActions { Button("Delete", role: .destructive) { removing = e }.tint(.red) }
+                            .swipeActions { Button("Delete") { removing = e }.tint(.red) } // the destructive role takes the row away before the answer
                             .contextMenu { menu(e) }
                     }
                 } footer: {
@@ -45,7 +45,8 @@ struct VaultScreen: View {
             }
         }
         .listStyle(.insetGrouped)
-        .searchable(text: $search)
+        .scrollContentBackground(.hidden).background(Color(.systemGroupedBackground)) // an empty list is white
+        .modifier(SearchField(text: $search, on: !vault.entries.isEmpty))
         .overlay {
             if vault.unreadable {
                 ContentUnavailableView("The Vault Cannot Be Read", systemImage: "exclamationmark.triangle", description: Text("Close the vault, then open it again."))
@@ -76,15 +77,10 @@ private struct VaultRow: View {
     var entry: VaultEntry
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.shownTitle)
-                if !entry.subtitle.isEmpty { Text(entry.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if !entry.inLinux {
-                Image(systemName: "eye.slash").foregroundStyle(.secondary).accessibilityLabel("Not used in Linux")
-            }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(entry.shownTitle)
+            if !entry.subtitle.isEmpty { ExactText(entry.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+            if !entry.inLinux { Text("Not used in Linux").font(.footnote).foregroundStyle(.secondary) }
         }
         .frame(minHeight: 44)
         .accessibilityElement(children: .combine)
@@ -148,14 +144,14 @@ struct VaultEntryPage: View {
             Text("The clipboard forgets a copy after a minute.")
         }
         if let notes = secret?.notes, !notes.isEmpty {
-            Section { ValueRow(name: "Notes", value: notes) { EmptyView() } }
+            Section { ValueRow(name: "Notes", value: notes, prose: true) { EmptyView() } }
         }
         Section {
-            let items = VaultItems.project(vault.entries).filter { $0.entry == id }
-            if !e.inLinux {
-                ValueRow(name: "In Linux", value: "Not used") { EmptyView() }
+            if e.inLinux {
+                let items = VaultItems.project(vault.entries).filter { $0.entry == id }
+                ValueRow(name: "In the KDE wallet", value: items.map { "\($0.folder) › \($0.key)" }.joined(separator: "\n")) { EmptyView() }
             } else {
-                ForEach(items, id: \.id) { ValueRow(name: "In the KDE wallet", value: "\($0.folder) › \($0.key)") { EmptyView() } }
+                ValueRow(name: "In Linux", value: "Not used") { EmptyView() }
             }
         } footer: {
             if e.inLinux { Text("A machine shows it after Face ID, if “Share the Vault” is on.") }

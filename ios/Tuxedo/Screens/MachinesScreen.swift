@@ -222,7 +222,7 @@ private struct EntryActions: ViewModifier {
             .contextMenu { MachineMenu(machine: machine, state: state) }
             .swipeActions(edge: .trailing) {
                 if MachineMenu.canRemove(state) {
-                    Button("Remove", role: .destructive) { c.present(.remove(machine.id)) }
+                    Button("Remove") { c.present(.remove(machine.id)) }.tint(.red) // the destructive role takes the row away before the answer
                 }
                 if MachineMenu.canConfigure(state) {
                     Button("Configure") { c.selection = machine.id }.tint(.gray)
