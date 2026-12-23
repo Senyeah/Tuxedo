@@ -11,7 +11,7 @@ enum VKProbe {
     static func startIfAsked() {
         guard let which = ProcessInfo.processInfo.environment["TUX_VKPROBE"], !which.isEmpty else { return }
         let t = Thread { run(which) }
-        t.name = "tux.vkprobe"
+        t.name = "vkprobe" // not "tux.…": that form is for settings keys
         t.stackSize = 8 << 20 // the shader compilers recurse deeply
         t.start()
     }
