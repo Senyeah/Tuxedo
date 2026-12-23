@@ -52,6 +52,9 @@ static inline uint32_t hv_ijc_index(uint64_t tag) {
 static inline uint32_t hv_ijc_key(uint64_t va, uint64_t salt) {
     return (uint32_t)(((va >> 14) * 0x9e3779b97f4a7c15ull ^ (salt >> 48) * 0xc2b2ae3d27d4eb4full) >> 44);
 }
+/* Only such a VA may be looked up in the branch cache or a return table: the salts are in bits 63..48, so with others there
+   its tag can be an empty entry's (0), or another process's. */
+static inline int hv_va_in_half(uint64_t va, int kernel) { return va >> 48 == (kernel ? 0xffffu : 0u); }
 /* Forget one address space's cached user targets. */
 void hv_ijc_drop_asid(HvCpu *cpu, uint16_t asid);
 /* If cpu's TLB may hold entries from a block mapping that [va, va + len) touches (asid -1: in any address space), widen the

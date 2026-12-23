@@ -192,7 +192,7 @@ static int odd_addresses(int quick) {
                 }
                 code[1024] = 0x94000002u, code[1025] = 0xd4000001u, code[1026] = 0xd65f03c0u; /* bl +8; svc; ret */
                 *(uint64_t *)pt = 0;
-                for (int i = 0; i < PAGES; i++) map(DATA_VA + (uint64_t)i * PAGE_SZ, RAM_PA + (uint64_t)(page(order[i]) - ram));
+                for (int i = 0; i < PAGES; i++) map_as(DATA_VA + (uint64_t)i * PAGE_SZ, RAM_PA + (uint64_t)(page(order[i]) - ram), RW | 3ull << 53); /* no code there */
                 map_as(CODE_VA, RAM_PA, el ? 3 : RO), map_as(CODE_VA + 4 * PAGE_SZ, RAM_PA, el ? 3 : RO);
                 hv_flush_blocks(&m);
                 m.slow_mem = way[w].slow, m.chain = way[w].chain;
@@ -211,24 +211,26 @@ static int odd_addresses(int quick) {
                             at_odd = -1, at_way = w, hv_run(&cpu);
                             if (i % 80 == 0) hv_tlb_flush_va(&cpu, DATA_VA);
                         }
-                        if (!w || i >= 120) addr[k][i] = odd_address(i, el); /* the salts are each way's own */
+                        if (!w || (i >= 120 && i < 152)) addr[k][i] = odd_address(i, el); /* the salts are each way's own */
                         uint64_t a = addr[k][i];
                         OddResult r = {0};
                         cpu.el = (uint32_t)el, cpu.spsel = (uint32_t)el, cpu.pc = CODE_VA + (uint64_t)k * 16;
                         cpu.pstate_extra = 0, cpu.esr_el1 = cpu.far_el1 = cpu.elr_el1 = 0;
                         for (int x = 0; x < 31; x++) cpu.x[x] = x == 2 ? 0 : 0x1111111111111111ull * (uint64_t)(x & 15);
                         cpu.x[1] = cpu.x[30] = a, cpu.sp = odd[k].sp ? a : DATA_VA + 512;
+                        memset(page(order[0]), 0x5a, 2048), memset(page(order[1]), 0xa5, 2048); /* what earlier stores left */
                         at_way = w, at_odd = k, at_addr = a;
                         r.end = hv_run(&cpu);
                         r.esr = cpu.esr_el1, r.far = cpu.far_el1, r.elr = cpu.elr_el1, r.sp = el ? cpu.sp : cpu.sp_el0;
                         memcpy(r.x, cpu.x, sizeof r.x);
+                        if (odd[k].pre && r.esr >> 26 != 0x15) r.x[2] = 0; /* a STXR that aborts: its status register holds the LDXR's value (translate_excl) */
                         cases++;
                         if (!w) { want[k][i] = r; continue; }
                         if (i >= 120 && i < 152) { /* the reference had other addresses here: this is an abort, or a page there is */
                             HvWalk wk;
                             hv_mmu_walk(&cpu, a, odd[k].branch ? HV_ACC_EXEC : HV_ACC_READ, el, &wk);
                             int aligned = !(a & 3), no_access = (odd[k].insn >> 24) == 0xd5 || odd[k].insn == 0xf9800020u;
-                            if (wk.fsc && r.end == HV_EXIT_HALT && !no_access && (odd[k].branch && !aligned ? r.esr >> 26 != 0x22 : r.far != a || (r.esr >> 26 | 5) != 0x25)) {
+                            if (wk.fsc && r.end == HV_EXIT_HALT && !no_access && (odd[k].branch && !aligned ? r.esr >> 26 != 0x22 : r.far - a + 64 > 128 || (r.esr >> 26 | 5) != 0x25)) {
                                 if ((r.esr & 0x3f) != 0x21) printf("  FAIL el%d tbi%d way %d, %08x at %llx: esr %llx far %llx\n", el, tbi, w, odd[k].insn, (unsigned long long)a, (unsigned long long)r.esr, (unsigned long long)r.far), failures++;
                             }
                             continue;

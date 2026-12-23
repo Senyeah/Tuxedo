@@ -1077,7 +1077,7 @@ static int run_loop(HvCpu *cpu, int one) {
         /* Remember it for indirect branches (not the tests' stop PC: that must reach us). */
         /* EL0 tables only hold user VAs and EL1 tables kernel VAs, so each half has its own salt. */
         int kernel = b->flags & HV_BLOCK_EL1;
-        if (m->chain && cpu->pc != m->stop_pc && (int)((cpu->pc >> 55) & 1) == kernel) {
+        if (m->chain && cpu->pc != m->stop_pc && hv_va_in_half(cpu->pc, kernel)) {
             HvPerCpu *pcs = cpu->pc_state;
             uint64_t *t = pcs->ijc + (size_t)(b->flags & (HV_IJC_TABLES - 1)) * (HV_IJC_TABLE_BYTES / 8);
             uint64_t tag = cpu->pc ^ cpu->ijc_salt[kernel];

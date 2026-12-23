@@ -260,10 +260,17 @@ static void put_ijc_jump(Emit *e, int check) {
     }
     int p0 = e->in_cold;
     uint32_t to_exit = 0;
+    /* The VA must be in this half (hv_va_in_half): the exit's test looks at that too. A target known now was looked at then. */
+    uint32_t top = e->flags & HV_BLOCK_EL1 ? 0xaaa00000u : 0xaa400000u; /* orn with asr: 0 if all ones; orr with lsr */
     if (check) {
         put(e, 0xb9400000u | (HV_CPU_EXIT_REQ / 4) << 10 | 28 << 5 | 6); /* ldr w6, [x28, #exit_req] */
+        put(e, top | 15 << 16 | 48 << 10 | 6 << 5 | 6);     /* orr x6, x6, x15, lsr #48 */
+    } else if (e->pic) {
+        put(e, UBFM_X(6, 15, 48, 63));                      /* the page is not known now */
+    }
+    if (check || e->pic) {
         to_exit = e->n;
-        put(e, 0x35000000u | 6);                            /* cbnz w6, exit (x15 still the VA) */
+        put(e, CBNZ_X(6));                                  /* exit (x15 still the VA) */
     }
     /* The tag, VA ^ salt, also picks the slot (hv_ijc_index), so each address
        space's copy of shared library code gets its own slots. */
@@ -298,7 +305,7 @@ static void put_ijc_jump(Emit *e, int check) {
     put(e, e->flags);
     put(e, STP_X(0, 1, 28, 0));
     put(e, MOV_X(0, 7));
-    if (check) {
+    if (check || e->pic) {
         uint32_t to_common = e->n;
         put(e, B_OP);
         link_here(e, to_exit, p0);                          /* exit_req: x15 is the VA */
@@ -411,6 +418,10 @@ static void put_branch_exit(Emit *e, uint64_t target, int plain) {
     if (same_page || xa) {
         slot_index = __atomic_fetch_add(&e->m->nslots, 1, __ATOMIC_RELAXED); /* translations run in parallel */
         if (slot_index >= e->m->max_slots) slot_index = ~0u; /* out of slots until the next flush: no chaining */
+    }
+    if (slot_index == ~0u && !e->pic && !e->no_ijc && !hv_va_in_half(target, e->flags & HV_BLOCK_EL1)) { /* over the end of the half */
+        put_exit(e, target);
+        return;
     }
     if (slot_index == ~0u) {
         /* Another page may be remapped under us, so look it up by VA instead of chaining. */
@@ -820,6 +831,9 @@ static void put_return(Emit *e) {
     put(e, LDR_X(7, 28, HV_CPU_RET_SALT + 8 * (e->flags & HV_BLOCK_EL1)));
     put(e, 0xca000000u | 30 << 16 | 7 << 5 | 7);                          /* eor x7, x7, x30 */
     put(e, 0xca000000u | 7 << 16 | 15 << 5 | 15);                         /* eor x15, x15, x7 */
+    /* And bits 63..48, where the salt is, must be a VA's: 0 at EL0, bit 47's value at EL1 (firmware runs in the low half). */
+    if (e->flags & HV_BLOCK_EL1) put(e, 0xca000400u | 30 << 16 | 30 << 5 | 7); /* eor x7, x30, x30, lsl #1 */
+    put(e, 0xaa400000u | (e->flags & HV_BLOCK_EL1 ? 7u : 30u) << 16 | 48 << 10 | 15 << 5 | 15); /* orr x15, x15, xN, lsr #48 */
     uint32_t to_miss = e->n;
     put(e, CBNZ_X(15));
     put(e, 0xd65f0000u | 6 << 5);                                         /* ret x6 */
@@ -973,7 +987,7 @@ static void translate_excl(Emit *e, uint32_t insn, uint64_t pc) {
         if ((insn >> 15) & 1) /* LDAXR: keep the acquire (other CPUs' stores must be seen in order) */
             translate_mem(e, size << 30 | 0x08dffc00u | (uint32_t)rn << 5 | (uint32_t)rt, pc); /* ldar{b,h} rt, [rn] */
         else
-            translate_mem(e, size << 30 | 0x39400000u | (uint32_t)rn << 5 | (uint32_t)rt, pc); /* ldr{b,h} rt, [rn] */
+            translate_mem(e, size << 30 | 0x38bfc000u | (uint32_t)rn << 5 | (uint32_t)rt, pc); /* ldapr{b,h} rt, [rn]: an LDR would take a misaligned one */
         put_store_field(e, rt, HV_CPU_EXCL_VAL);
         return;
     }
