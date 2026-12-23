@@ -305,6 +305,18 @@ static void stack_windows(HvMachine *m) {
 #undef BOTH
 }
 
+/* The defaults, with no HV_ variable set, in each way a machine starts: the phone's app gives its own code memory. */
+static void range_default(void) {
+    static HvMachine a, b;
+    static uint8_t rx[1 << 16], rw[1 << 16];
+    const char *was = getenv("HV_RANGE_DROP");
+    if (was) return; /* asked for something else */
+    check_that(hv_machine_init(&a, 1 << 20) == 0 && hv_knob[HV_K_RANGEDROP] == 2048, "the Mac's start: ranges of up to 2048 pages are not dropped from the sender");
+    hv_machine_free(&a);
+    hv_knob[HV_K_RANGEDROP] = -1;
+    check_that(hv_machine_init_jit(&b, rx, rw, sizeof rx) == 0 && hv_knob[HV_K_RANGEDROP] == 2048, "the phone's start: ranges of up to 2048 pages are not dropped from the sender");
+}
+
 /* TLBIs by range that end where the address space does: va + len is 0. */
 static void top_of_memory(HvMachine *m, HvCpu *cpu) {
     hv_cpu_reset(cpu, m);
@@ -801,6 +813,7 @@ int main(void) {
     linux_remote(&m);
     stack_windows(&m);
     top_of_memory(&m, &cpu);
+    range_default();
     e0pd(&m, &cpu);
 
     printf("%d checks, %d failures\n", checks, failures);
