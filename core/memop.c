@@ -188,6 +188,7 @@ int hv_mem_decode(uint32_t insn, HvMemOp *op) {
         } else {
             op->size = opc ? 3 : 2;
         }
+        if (l && op->rt == op->rt2) return -1; /* CONSTRAINED UNPREDICTABLE: undefined on Apple's CPUs, and it would end the host's process */
         op->imm = sext((insn >> 15) & 0x7f, 7) << op->size;
         op->mode = mode == 1 ? HV_ADDR_POST : mode == 3 ? HV_ADDR_PRE : HV_ADDR_OFFSET;
         op->bytes = 2u << op->size;
