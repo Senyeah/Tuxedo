@@ -198,7 +198,7 @@ struct SettingsResetTests {
         // This file reaches nothing but UserDefaults.
         let own = try! String(contentsOf: root.appendingPathComponent("ios/Tuxedo/SettingsReset.swift"), encoding: .utf8)
         let code = own.split(separator: "\n", omittingEmptySubsequences: false).map { stripComment(String($0)) }.joined(separator: "\n")
-        for banned in ["FileManager", "Keychain", "SecItem", "MachinePaths", "Security", "Machines", "LinkKeyStore", "ScreenPeers", "removePersistentDomain", "resetStandardUserDefaults"] {
+        for banned in ["FileManager", "Keychain", "SecItem", "MachinePaths", "Security", "Machines", "LinkKeyStore", "ScreenPeers", "Vault", "removePersistentDomain", "resetStandardUserDefaults"] {
             check(!code.contains(banned), "SettingsReset.swift must not mention \(banned)")
         }
         check(code.contains("import Foundation") && !code.contains("import UIKit") && !code.contains("import SwiftUI"), "Foundation only")

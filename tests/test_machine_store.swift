@@ -361,7 +361,7 @@ struct MachineStoreTests {
         var full = machine("Full")
         full.onClose = .keepRunning; full.requireFaceID = .everyReturn; full.issue = MachineIssue(.lowStorage); full.osName = "x"; full.screenWidth = 1; full.screenHeight = 1
         full.screenFollowsExternal = true; full.lastExternalScreen = PixelSize(width: 1, height: 1); full.accel = true; full.video = true; full.encode = true; full.wholeScreen = true
-        full.showsConsole = true; full.additionsReport = AdditionsReport(n: 1); full.additionsPromptDismissed = true
+        full.sharesVault = false; full.showsConsole = true; full.additionsReport = AdditionsReport(n: 1); full.additionsPromptDismissed = true
         full.folders = [SharedFolder(name: "F", bookmark: Data([1]))]
         let keys = Set(((try? JSONSerialization.jsonObject(with: JSONEncoder().encode(full))) as? [String: Any])?.keys.map { $0 } ?? [])
         check("every written key is known", keys.subtracting(MachineListStore.knownKeys).isEmpty)

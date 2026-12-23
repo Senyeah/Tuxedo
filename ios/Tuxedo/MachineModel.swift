@@ -100,6 +100,8 @@ struct VirtualMachine: Identifiable, Codable, Hashable {
     var onClose: OnClose?
     /// How often Face ID is asked. Missing: once for each launch of the app.
     var requireFaceID: RequireFaceID?
+    /// The vault's entries show in this machine's Linux wallet (VaultExposure). Missing: they do.
+    var sharesVault: Bool?
     /// The problem this machine shows on its row until it is fixed or dismissed. Missing: none.
     var issue: MachineIssue?
     /// What the person chose in New Machine for the first start, with no password. Missing: a machine made before it, or added.
@@ -626,6 +628,7 @@ struct MachineFile: Codable, Equatable {
     var touchInput: Bool?
     var onClose: OnClose?
     var requireFaceID: RequireFaceID?
+    var sharesVault: Bool?
     var textScale: Double?
     var fullScreen: Bool?
     var forwards: [ExportedForward]?
@@ -652,6 +655,7 @@ struct MachineFile: Codable, Equatable {
         touchInput = c.lenient(Bool.self, .touchInput)
         onClose = c.lenient(OnClose.self, .onClose)
         requireFaceID = c.lenient(RequireFaceID.self, .requireFaceID)
+        sharesVault = c.lenient(Bool.self, .sharesVault)
         textScale = c.lenient(Double.self, .textScale)
         fullScreen = c.lenient(Bool.self, .fullScreen)
         forwards = c.lenientList(ExportedForward.self, .forwards)
@@ -677,6 +681,7 @@ struct MachineFile: Codable, Equatable {
         touchInput = machine.touchInput
         onClose = machine.onClose
         requireFaceID = machine.requireFaceID
+        sharesVault = machine.sharesVault
         textScale = machine.textScale
         fullScreen = machine.fullScreen
         forwards = machine.forwards.map { $0.map { ExportedForward(name: $0.name, phonePort: $0.phonePort, guestPort: $0.guestPort, enabled: $0.enabled) } }
@@ -700,10 +705,19 @@ struct MachineFile: Codable, Equatable {
         m.touchInput = touchInput
         m.onClose = onClose
         m.requireFaceID = requireFaceID
+        m.sharesVault = sharesVault
         m.textScale = textScale
         m.fullScreen = fullScreen
         m.forwards = forwards.flatMap { $0.isEmpty ? nil : $0.map { PortForward(name: $0.name, phonePort: $0.phonePort, guestPort: $0.guestPort, enabled: $0.enabled) } }
         m.folders = folders.flatMap { $0.isEmpty ? nil : $0.map { SharedFolder(name: $0.name, bookmark: Data(), mode: $0.mode, displayPath: $0.location, lost: true) } }
+        return m
+    }
+
+    /// A machine that a person adds from a folder. Its disk can come from someone else, and one Face ID check would give
+    /// it every shared password: the switch starts off, whatever the file says.
+    func added(diskBytes: Int64, fallbackName: String, fallbackRAMMB: Int) -> VirtualMachine {
+        var m = machine(diskBytes: diskBytes, fallbackName: fallbackName, fallbackRAMMB: fallbackRAMMB)
+        m.sharesVault = false
         return m
     }
 

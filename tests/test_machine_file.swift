@@ -94,6 +94,7 @@ struct MachineFileTests {
         machine.textScale = 2.5
         machine.fullScreen = true
         machine.requireFaceID = .eachLaunch
+        machine.sharesVault = true
         machine.screenWidth = 1920
         machine.screenHeight = 1080
         machine.screenFollowsExternal = false
@@ -101,7 +102,7 @@ struct MachineFileTests {
         let info = MachineFolder.exportInfo(machine)
         check("format 2", info["format"] as? Int == 2)
         for kept in ["name", "ramMB", "guestUser", "osName", "cpus", "screenWidth", "screenHeight", "screenFollowsExternal", "lastExternalScreen",
-                     "wholeScreen", "accel", "video", "encode", "touchInput", "onClose", "requireFaceID", "textScale", "fullScreen", "forwards", "folders"] {
+                     "wholeScreen", "accel", "video", "encode", "touchInput", "onClose", "requireFaceID", "sharesVault", "textScale", "fullScreen", "forwards", "folders"] {
             check("exports \(kept)", info[kept] != nil)
         }
         for left in ["id", "added", "lastUsed", "diskBytes", "additionsReport", "additionsPromptDismissed", "issue", "install", "bookmark"] {
@@ -115,6 +116,11 @@ struct MachineFileTests {
               && returned.accel == true && returned.video == true && returned.encode == false && returned.osName == "Debian 13" && returned.guestUser == "tux"
               && returned.textScale == 2.5 && returned.fullScreen == true && returned.onClose == .shutDown && returned.requireFaceID == .eachLaunch && returned.wholeScreen == true
               && returned.screenWidth == 1920 && returned.lastExternalScreen == m.lastExternalScreen && returned.diskBytes == 123)
+        // the vault: a machine from a folder waits for the person, whatever its file says
+        check("the switch comes back with a file of our own (a recovery, a copy)", returned.sharesVault == true)
+        check("an added machine does not see the vault", file.added(diskBytes: 1, fallbackName: "x", fallbackRAMMB: 1).sharesVault == false)
+        check("nor one with an old file", MachineFile().added(diskBytes: 1, fallbackName: "x", fallbackRAMMB: 1).sharesVault == false)
+        check("its other settings are the same", file.added(diskBytes: 123, fallbackName: "x", fallbackRAMMB: 1).requireFaceID == .eachLaunch)
         check("new id, no dates, no report", returned.id != m.id && returned.lastUsed == nil && returned.additionsReport == nil && returned.issue == nil)
         check("forwards come back with new ids", returned.forwards?.count == 1 && returned.forwards?[0].phonePort == 2222 && returned.forwards?[0].guestPort == 22
               && returned.forwards?[0].name == "SSH" && returned.forwards?[0].id != m.forwards?[0].id)

@@ -194,6 +194,10 @@ struct SessionGateTests {
         precondition(WalletScope.id(a) == "0d3a5f6e-1c2b-4e8f-9a7b-6c5d4e3f2a1b")
         precondition(WalletScope.service(a) == "nz.jackgreenhill.tuxedo.linux-wallet.v2.0d3a5f6e-1c2b-4e8f-9a7b-6c5d4e3f2a1b")
         precondition(WalletScope.service(a) != WalletScope.service(b))
+        // Deleting a machine deletes one service. The vault's name is not one that a machine can have.
+        let source = try! String(contentsOfFile: #filePath.replacingOccurrences(of: "tests/test_session_gate.swift", with: "ios/Tuxedo/VaultStore.swift"), encoding: .utf8)
+        let vault = source.components(separatedBy: "static let service = \"").last!.components(separatedBy: "\"").first!
+        precondition(vault == "nz.jackgreenhill.tuxedo.vault.v1" && !vault.hasPrefix(WalletScope.servicePrefix) && !WalletScope.servicePrefix.hasPrefix(vault))
         // The scope is a valid host/secrets.c id: [A-Za-z0-9._-], 1 to 64, not starting with '.'.
         let id = WalletScope.id(b)
         precondition(id.count <= 64 && !id.hasPrefix(".") && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) })

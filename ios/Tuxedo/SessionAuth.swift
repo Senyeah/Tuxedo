@@ -31,7 +31,17 @@ enum SessionAuth {
         passed = nil
     }
 
-    static func check(_ name: String, reason: String? = nil) async -> Outcome {
+    /// Face ID or a passcode is set up now.
+    static var available: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return LAContext().canEvaluatePolicy(policy, error: nil)
+        #endif
+    }
+
+    /// `keep` false: the pass is not for the first-start password read.
+    static func check(_ name: String, reason: String? = nil, keep: Bool = true) async -> Outcome {
         #if targetEnvironment(simulator)
         TuxLog.log("session", "face id: skipped in the simulator")
         return .passed
@@ -46,7 +56,7 @@ enum SessionAuth {
         do {
             try await context.evaluatePolicy(policy, localizedReason: reason ?? "Unlock \(name) and its saved passwords.")
             TuxLog.log("session", "face id: passed")
-            passed = (context, Date())
+            if keep { passed = (context, Date()) }
             return .passed
         } catch {
             TuxLog.log("session", "face id: refused (\((error as NSError).code))")

@@ -30,6 +30,7 @@ struct MachineDuplicateTests {
         m.lastUsed = Date(timeIntervalSinceReferenceDate: 785_000_000)
         m.onClose = .shutDown
         m.requireFaceID = .everyReturn
+        m.sharesVault = false
         m.additionsReport = AdditionsReport(n: 3, agent: "1.11.0", protocolVersion: 1)
         m.additionsPromptDismissed = true
         m.issue = MachineIssue(.restartForAdditions)
@@ -67,7 +68,7 @@ struct MachineDuplicateTests {
         check("the picture is not copied", !fm.fileExists(atPath: newDir.appendingPathComponent("preview.jpg").path))
         check("no last use, no report, no issue", copy.lastUsed == nil && copy.additionsReport == nil && copy.issue == nil && copy.install == nil)
         check("the settings copy", copy.ramMB == 6144 && copy.cpus == 4 && copy.touchInput == true && copy.accel == true && copy.guestUser == "tux" && copy.osName == "Debian 13"
-              && copy.onClose == .shutDown && copy.requireFaceID == .everyReturn && copy.diskBytes == 123)
+              && copy.onClose == .shutDown && copy.requireFaceID == .everyReturn && copy.sharesVault == false && copy.diskBytes == 123)
         check("folders and forwards copy as they are", copy.folders == source.folders && copy.forwards == source.forwards)
         check("Not now on the account prompt copies (the account is set up)", copy.additionsPromptDismissed == true)
         check("the original is untouched", read(dir.appendingPathComponent("disk.img")) == "ORIGINAL-DISK" && fm.fileExists(atPath: dir.appendingPathComponent("preview.jpg").path))

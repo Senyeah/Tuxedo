@@ -281,7 +281,7 @@ final class Machines: ObservableObject {
             }
             let missing = MachineFolder.required.filter { !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
             guard missing.isEmpty, Self.hasDisk(folder) else { throw message("The folder is missing \((missing + (Self.hasDisk(folder) ? [] : ["disk.img"])).joined(separator: ", ")).") }
-            var machine = info.machine(diskBytes: 0, fallbackName: folder.lastPathComponent, fallbackRAMMB: 2048)
+            var machine = info.added(diskBytes: 0, fallbackName: folder.lastPathComponent, fallbackRAMMB: 2048)
             importing = machine.name
             noticeID = notices.post(MachineNotice(kind: .adding, machine: machine.name, progress: 0))
             unpacked = 0

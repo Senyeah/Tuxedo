@@ -104,6 +104,7 @@ final class SessionOwner: ObservableObject {
     private var authTask: Task<Void, Never>?
     private var choiceKey: ScreenChoiceKey?
     private var gateRule: RequireFaceID?
+    private var vaultRule: Bool?
     /// Closes the screen that shows the session (the root's `running`); nil while the screen is away.
     private var screenClose: (() -> Void)?
 
@@ -207,6 +208,7 @@ final class SessionOwner: ObservableObject {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     if let now = self.current, now.requireFaceID != self.gateRule { self.gateRule = now.requireFaceID; self.gate.apply(now.requireFaceID) }
+                    if let now = self.current, now.sharesVault != self.vaultRule { self.syncVault() } // a running guest hears of the switch
                     guard let key = self.current.map(ScreenChoiceKey.init), key != self.choiceKey else { return }
                     self.choiceKey = key
                     self.screenChoiceChanged()
@@ -671,7 +673,7 @@ final class SessionOwner: ObservableObject {
         FolderSession.shared.start(current ?? machine)
         ForwardSession.shared.start(current ?? machine)
         KeychainStore.shared.attach(machine)
-        KeychainStore.shared.setUnlocked(gate.secretsUnlocked)
+        openWallet()
         DeviceStatus.shared.start { [display] in !display.isExternal }
         EngineTuning.apply()
         let saved = current ?? machine
@@ -977,6 +979,18 @@ final class SessionOwner: ObservableObject {
         KeychainStore.shared.setUnlocked(false)
     }
 
+    /// The machine's own items after the gate, and the vault's when the machine may have them.
+    private func openWallet() {
+        syncVault()
+        KeychainStore.shared.setUnlocked(gate.secretsUnlocked)
+    }
+
+    private func syncVault() {
+        let shares = (current ?? machine)?.sharesVault
+        KeychainStore.shared.setVault(VaultExposure.allowed(checked: gate.checked, deviceProtected: gate.checked && SessionAuth.available, shares: shares))
+        vaultRule = shares
+    }
+
     func askToOpen() {
         guard let machine else { return }
         switch gate.ask() {
@@ -986,7 +1000,7 @@ final class SessionOwner: ObservableObject {
             if gate.check == .skippedForTest {
                 TuxLog.log("session", "face id: skipped (TUX_AUTOPILOT); wallet \(gate.secretsUnlocked ? "unlocked by the test" : "locked")")
             }
-            KeychainStore.shared.setUnlocked(gate.secretsUnlocked)
+            openWallet()
             setBackground(false)
         case .check(let ticket):
             gateMessage = nil
@@ -999,7 +1013,7 @@ final class SessionOwner: ObservableObject {
                 case .passed:
                     self.gate.checked(ticket, passed: true)
                     guard self.gate.secretsUnlocked else { return } // the app left during the check
-                    KeychainStore.shared.setUnlocked(true)
+                    self.openWallet()
                     self.setBackground(false)
                 case .failed(let message):
                     self.gate.checked(ticket, passed: false)
