@@ -142,6 +142,9 @@ struct FirstStartTests {
         stopRace()
         reportRules()
         sheetsAndRetries()
+        sshStep()
+        stepTimes()
+        headlines()
         guestFields()
         oldJobs()
         mutations()
@@ -171,9 +174,9 @@ struct FirstStartTests {
         r.start()
         check("start saves, keeps the screen awake, clears the issue", r.awake == true && r.issue == .some(nil) && r.saved == r.runner.plan)
         check("start does not delete a secret the account still needs", r.deletes == 0)
-        check("rows: four, in order", r.runner.rows.map(\.title) == ["Starting Linux", "Preparing Tuxedo Additions", "Creating your account", "Naming the machine"])
+        check("rows: four, in order", r.runner.rows.map(\.title) == ["Start Linux", "Prepare Tuxedo Additions", "Create your account", "Name the machine"])
         check("counter at the start", r.runner.counter == "Step 1 of 4")
-        check("no time line for the console", r.runner.timeLine == nil)
+        check("no time line for the console", r.runner.subtitle == "Step 1 of 4.")
         r.report(report())
         check("first report: media goes in", r.inserts == 1 && r.runner.phase == .preparingTools)
         check("counter while preparing", r.runner.counter == "Step 2 of 4")
@@ -207,9 +210,9 @@ struct FirstStartTests {
         let r = Rig(plan(.plasma), name: "Debian Plasma")!
         r.toJob()
         check("a desktop plan has three steps in the job", ids(r.sent[0]) == ["user.setup", "hostname.set", "desktop.install"] && r.sent[0].steps[2] == .desktop("plasma"))
-        check("the desktop row says what installs", r.row("desktop.install")?.title == "Installing KDE Plasma")
-        check("desktop time line", r.runner.timeLine == "This can take 15 minutes or more.")
-        check("five rows", r.runner.rows.count == 5)
+        check("the desktop row says what installs", r.row("desktop.install")?.title == "Install KDE Plasma")
+        check("desktop time line", r.runner.subtitle.hasSuffix(". 15 minutes or more in total."))
+        check("six rows: the restart is the last one", r.runner.rows.count == 6 && r.runner.rows.last?.title == "Restart into Plasma")
         r.ack()
         for i in 0..<3 { r.step(i, .running); r.step(i, .ok) }
         r.done(reboot: true)
@@ -222,7 +225,7 @@ struct FirstStartTests {
         for i in 0..<3 { x.step(i, .running); x.step(i, .ok) }
         x.done(reboot: true)
         check("xfce title", x.runner.finishing?.title == "Restart \u{201C}Debian Xfce\u{201D} to use Xfce?")
-        check("xfce step title", x.row("desktop.install")?.title == "Installing Xfce")
+        check("xfce step title", x.row("desktop.install")?.title == "Install Xfce")
     }
 
     // MARK: Limits
@@ -342,7 +345,7 @@ struct FirstStartTests {
         check("sheet: account done line", sheet?.explanation == "The machine works, and Try Again runs the steps that are not done.")
         check("sheet: two attempts add the connection line", sheet?.extra == "Try again when you have a good connection.")
         check("sheet: try again, no change account", sheet?.canTryAgain == true && sheet?.canChangeAccount == false)
-        check("sheet rows have final states", sheet?.rows.map(\.state) == [.done, .done, .done, .done, .failed])
+        check("sheet rows have final states", sheet?.rows.map(\.state) == [.done, .done, .done, .done, .failed, .pending])
         r.apply(r.runner.retry(now: 1))
         check("manual Try Again sends the steps not done, not silent", r.sent.count == 3 && r.silent[2] == false && ids(r.sent[2]) == ["desktop.install"])
         check("manual: screen on and issue cleared", r.awake == true && r.issue == .some(nil))
@@ -598,7 +601,7 @@ struct FirstStartTests {
         check("no network: the automatic retry at the start", r.sent.count == 2)
         r.ack(); r.step(0, .running); r.step(0, .failed, code: "no_network"); r.done(ok: false)
         check("no network twice: sheet", r.runner.phase == .attention(.stepFailed))
-        check("no network: the reason names the internet", r.runner.sheet?.rows.last?.reason == "Linux cannot reach the internet.")
+        check("no network: the reason names the internet", r.runner.sheet?.rows.first { $0.id == "desktop.install" }?.reason == "Linux cannot reach the internet.")
         r.report(report(n: 3, network: false))
         check("a report with no network: no retry", r.sent.count == 2)
         r.report(report(n: 4, network: true))
@@ -726,7 +729,7 @@ struct FirstStartTests {
         var texts: [String] = []
         texts += r.runner.rows.flatMap { [$0.title, $0.line ?? "", $0.reason ?? ""] }
         texts += r.all.map(\.description)
-        texts += [r.runner.counter, r.runner.title, r.runner.timeLine ?? "", String(describing: r.runner.phase), String(describing: r.sent)]
+        texts += [r.runner.counter, r.runner.title, r.runner.subtitle, String(describing: r.runner.phase), String(describing: r.sent)]
         texts += r.runner.detailLines
         texts.append(String(decoding: (try? JSONEncoder().encode(r.runner.plan)) ?? Data(), as: UTF8.self))
         texts.append(String(decoding: (try? JSONEncoder().encode(r.saved)) ?? Data(), as: UTF8.self))
@@ -742,15 +745,15 @@ struct FirstStartTests {
         r.toJob(); r.ack()
         r.step(0, .running); r.step(0, .ok); r.step(1, .running); r.step(1, .ok)
         r.at(100)
-        r.step(2, .running, "Installing KDE Plasma", pct: 42)
+        r.step(2, .running, "Install KDE Plasma", pct: 42)
         check("percent line", r.row("desktop.install")?.line == "Installing, 42 percent.")
-        r.step(2, .running, "Installing KDE Plasma", pct: 150)
+        r.step(2, .running, "Install KDE Plasma", pct: 150)
         check("a percent over 100 is held at 100", r.row("desktop.install")?.line == "Installing, 100 percent.")
         let n = Rig(plan(.plasma))!
         n.toJob(); n.ack(); n.step(0, .running); n.step(0, .ok); n.step(1, .running); n.step(1, .ok)
         n.at(10); n.step(2, .running, "Installing")
         n.tick(10 + 4 * 60 + 5)
-        check("no percent: minutes", n.row("desktop.install")?.line == "Running for 4 minutes.")
+        check("no percent: the time counts, with no line", n.row("desktop.install")?.line == nil && n.row("desktop.install")?.seconds == 245)
         func fresh(_ t: TimeInterval) -> Rig {
             let q = Rig(plan(.plasma))!
             q.toJob(); q.ack(); q.step(0, .running); q.step(0, .ok); q.step(1, .running); q.step(1, .ok)
@@ -758,7 +761,7 @@ struct FirstStartTests {
             q.tick(10 + t)
             return q
         }
-        check("one minute is singular", fresh(61).row("desktop.install")?.line == "Running for 1 minute.")
+        check("just over a minute", fresh(61).row("desktop.install")?.seconds == 61 && FirstStartText.clock(61) == "1:01")
         check("under a minute: no line", fresh(30).row("desktop.install")?.line == nil)
         n.tick(10 + 601)
         check("no event for 10 minutes: slow line", n.row("desktop.install")?.line == "This step is slow but still running.")
@@ -791,7 +794,7 @@ struct FirstStartTests {
         let r = Rig(plan())!
         r.start(); r.report(old); r.agent(old)
         check("older tools: the first step updates them", ids(r.sent[0]) == ["additions.install", "user.setup", "hostname.set"])
-        check("tools row appears with its title", r.row("additions.install")?.title == "Updating Tuxedo Additions" && r.runner.rows.count == 5)
+        check("tools row appears with its title", r.row("additions.install")?.title == "Update Tuxedo Additions" && r.runner.rows.count == 5)
         check("counter includes the tools row", r.runner.counter == "Step 3 of 5")
         r.ack(); r.step(0, .running); r.step(0, .failed, "The media check failed")
         r.step(1, .skipped); r.step(2, .skipped)
@@ -849,11 +852,11 @@ struct FirstStartTests {
         check("host name step: 3 rows then", h.runner.rows.count == 4)
         // counters
         check("counter text", FirstStartText.counter(2, of: 4) == "Step 2 of 4")
-        check("title", Runner(plan: plan(), machineName: "Debian Plasma")?.title == "Setting Up \u{201C}Debian Plasma\u{201D}")
+        check("title", Runner(plan: plan(), machineName: "Debian Plasma")?.title == "Setting up Debian Plasma")
         // phases in flight
         check("active phases", Rig(plan())!.runner.isActive)
         // texts
-        check("keep open line", FirstStartText.keepOpen == "Keep Tuxedo open while this runs.")
+        check("keep open line", FirstStartText.keepOpen == "Keep Tuxedo open.")
         check("skipped events do not count an attempt", { () -> Bool in
             let s = Rig(plan())!
             s.toJob(); s.ack(); s.step(0, .skipped)
@@ -872,7 +875,7 @@ struct FirstStartTests {
         check("no prompt effect outside skip", !k.all.contains(.dismissAccountPrompt))
         // finished plan: start does nothing (no runner), already checked
         // row ordering is stable across states
-        check("row ids", Rig(plan(.plasma))!.runner.rows.map(\.id) == ["start", "prepare", "user.setup", "hostname.set", "desktop.install"])
+        check("row ids", Rig(plan(.plasma))!.runner.rows.map(\.id) == ["start", "prepare", "user.setup", "hostname.set", "desktop.install", "restart"])
         // a stalled starting state is not a phase change
         let s = Rig(plan())!
         s.start(); s.tick(155)
@@ -1066,7 +1069,7 @@ struct FirstStartTests {
         r.apply(r.runner.feed([.step(job: "j-1", index: 1, status: .skipped, message: "Skipped", code: nil, pct: nil, needs: "user.setup")], agentReady: true, now: 0))
         r.step(2, .skipped)
         r.done(ok: false)
-        check("a skipped step says which step it needs", r.row("hostname.set")?.line == "Needs \u{201C}Creating your account\u{201D} first.")
+        check("a skipped step says which step it needs", r.row("hostname.set")?.line == "Needs \u{201C}Create your account\u{201D} first.")
         check("an old guest's skipped step says nothing", r.row("desktop.install")?.line == nil)
         // code bounds
         let c = Rig(plan())!
@@ -1151,6 +1154,84 @@ struct FirstStartTests {
     }
 
     // MARK: Records
+
+    // MARK: Allow SSH
+
+    static func sshStep() {
+        let p = FirstStartPlan(userName: "tux", hostName: "h", desktop: .plasma, ssh: true)
+        check("ssh: after the account, before the desktop", p.steps.map(\.id) == ["user.setup", "hostname.set", "ssh.configure", "desktop.install"])
+        check("ssh: not there unless asked", !plan(.plasma).steps.contains { $0.id == "ssh.configure" })
+        let r = Rig(p)!
+        r.toJob()
+        check("ssh: the job has the step", ids(r.sent[0]) == ["user.setup", "hostname.set", "ssh.configure", "desktop.install"])
+        let job = r.sent[0].job(password: "pw")
+        check("ssh: port 22, password sign-in on, no root, no key", job.steps[2] == .sshConfigure(enabled: true, port: 22, passwordAuth: true, rootLogin: false, authorizedKey: nil))
+        check("ssh: row title", r.row("ssh.configure")?.title == "Set up SSH")
+        // SSH fails twice; the desktop still installed.
+        r.ack(); r.step(0, .running); r.step(0, .ok); r.step(1, .running); r.step(1, .ok)
+        r.step(2, .running); r.step(2, .failed, "x", code: "apt"); r.step(3, .running); r.step(3, .ok); r.done(ok: false)
+        check("ssh failed: the desktop is done", r.status("desktop.install") == .done)
+        check("ssh failed: one more try of it alone", ids(r.sent[1]) == ["ssh.configure"])
+        r.ack(); r.step(0, .running); r.step(0, .failed, "x", code: "apt"); r.done(ok: false)
+        let sheet = r.runner.sheet
+        check("ssh failed: says what works", sheet?.headline == "SSH is not set up" && sheet?.summary == "Linux and your account work. Only SSH is missing.")
+        check("ssh failed: not called terminal only", sheet?.skip.button == "Skip These Steps" && sheet?.skip.message == FirstStartText.skipDoneMessage)
+        r.apply(r.runner.skipAll(now: 1))
+        check("skip after a desktop: the restart is still offered", r.runner.phase == .finished(.restart) && !r.runner.plan.isOpen)
+        check("skip after a desktop: the restart is saved", r.issue == .some(.restartForSetup) && r.dismissed == 1)
+
+        // A plan saved before this step reads and runs as before.
+        let old = """
+        {"userName":"tux","hostName":"h","desktop":"plasma","steps":[{"id":"user.setup","status":"done","attempts":1},{"id":"hostname.set","status":"done","attempts":1},{"id":"desktop.install","status":"pending","attempts":0}]}
+        """
+        let read = try? JSONDecoder().decode(FirstStartPlan.self, from: Data(old.utf8))
+        check("an old plan reads", read?.steps.count == 3 && Rig(read)?.runner.rows.contains { $0.id == "ssh.configure" } == false)
+    }
+
+    // MARK: Times
+
+    static func stepTimes() {
+        let r = Rig(plan(.plasma))!
+        r.start()
+        r.at(12); r.report(report())
+        r.at(26); r.agent()
+        check("start and prepare have their times", r.row("start")?.seconds == 12 && r.row("prepare")?.seconds == 14)
+        r.ack(); r.step(0, .running)
+        r.at(29); r.tick(29)
+        check("the running step counts", r.row("user.setup")?.seconds == 3)
+        r.step(0, .ok)
+        check("a done step keeps its time", r.row("user.setup")?.seconds == 3)
+        r.step(1, .ok)
+        check("a step that never ran has no time", r.row("hostname.set")?.seconds == nil)
+        r.step(2, .running); r.step(2, .running, pct: 45)
+        r.tick(399)
+        check("percent and elapsed", r.row("desktop.install")?.percent == 45 && r.row("desktop.install")?.seconds == 370)
+        check("time texts", FirstStartText.took(3) == "3 s" && FirstStartText.took(370) == "6:10" && FirstStartText.clock(14) == "0:14")
+        check("the active step is the running one", Runner.split(r.runner.rows).active?.id == "desktop.install")
+        check("the others keep their order", Runner.split(r.runner.rows).rest.map(\.id) == ["start", "prepare", "user.setup", "hostname.set", "restart"])
+        r.step(2, .ok); r.done(reboot: true)
+        check("at the restart, the restart row is active", Runner.split(r.runner.rows).active?.id == "restart" && r.runner.counter == "Step 6 of 6")
+    }
+
+    // MARK: What the failed page says
+
+    static func headlines() {
+        var p = plan(.plasma)
+        p.steps[0].status = .done; p.steps[1].status = .done
+        p.steps[2].status = .failed; p.steps[2].code = "no_network"
+        let s = SetupSheet.saved(plan: p, machineName: "M", passwordMissing: false)!
+        check("desktop: headline", s.headline == "Plasma is not installed" && s.summary == "Linux and your account work. Only the desktop is missing.")
+        check("desktop: terminal only", s.skip.button == "Use the Terminal Only" && s.skip.confirm == "Use the Terminal Only")
+        check("desktop: rows end with the restart", s.rows.last?.id == "restart")
+        let fresh = SetupSheet.saved(plan: plan(.plasma), machineName: "M", passwordMissing: false)!
+        check("never ran: not a failure", fresh.headline == "Setup has not started")
+        var half = plan(.plasma)
+        half.steps[0].status = .done
+        let h = SetupSheet.saved(plan: half, machineName: "M", passwordMissing: false)!
+        check("stopped", h.headline == "Setup stopped" && h.summary == "Linux and your account work." && h.skip.button == "Skip These Steps")
+        let pw = SetupSheet.saved(plan: plan(), machineName: "M", passwordMissing: true)!
+        check("no password: the warning stays", pw.headline == "Setup is not finished" && pw.accountOpenNote != nil && pw.skip.message == FirstStartText.skipMessage)
+    }
 
     static func records() throws {
         let fm = FileManager.default
