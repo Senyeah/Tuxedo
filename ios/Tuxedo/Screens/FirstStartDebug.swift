@@ -154,17 +154,17 @@ private struct FakeSheetAnchor: View {
 
 struct FixtureSheet: View {
     let key: String
-    @Environment(\.dynamicTypeSize) private var type
-
-    private var detents: Set<PresentationDetent> {
-        if key == "restart" { return type.isAccessibilitySize ? [.large] : [.height(340)] }
-        if key.hasPrefix("fail") || key.hasPrefix("saved") || type.isAccessibilitySize { return [.large] }
-        return [.medium, .large]
-    }
 
     var body: some View {
-        content.presentationDetents(detents)
+        NavigationStack {
+            content.navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(key.hasPrefix("fail") || key.hasPrefix("saved") ? FirstStartText.close : FirstStartText.hide) {} } }
+        }
+        .presentationDetents([.large])
     }
+
+    static let log = ["$ apt-get install plasma-desktop", "Get:96 deb.debian.org trixie/main arm64 kio6", "Err:97 deb.debian.org trixie/main arm64 kio6",
+                      "  Could not connect to deb.debian.org:80", "E: Unable to fetch some archives"]
 
     @ViewBuilder private var content: some View {
         let desktop = FirstStartDebug.desktop
@@ -175,19 +175,20 @@ struct FixtureSheet: View {
             let plan = savedPlan(d, key: key)
             let reason = key == "saved-open" ? FirstStartText.toolsNotReady : nil
             if let sheet = SetupSheet.saved(plan: plan, machineName: "Debian Plasma", passwordMissing: key == "saved-pw", reason: reason, device: Device.name) {
-                SetupNotFinishedSheet(sheet: sheet, tryAgainLabel: FirstStartText.start)
+                SetupPage(content: SetupContent(title: sheet.headline, subtitle: sheet.summary, rows: sheet.rows, log: [], mode: .failed(sheet)),
+                          tryAgainLabel: FirstStartText.start)
             }
         } else if let runner = FirstStartDebug.runner(key, desktop: desktop) {
-            if key.hasPrefix("fail"), let sheet = runner.sheet {
-                SetupNotFinishedSheet(sheet: sheet, details: ["$ apt-get install plasma-desktop", "Reading package lists...", "E: Unable to locate package"])
-            } else if let f = runner.finishing, key == "restart" {
-                FirstStartRestartSheet(finishing: f, refused: FirstStartDebug.opens("refused"))
-            } else {
-                FirstStartChecklist(runner: runner)
-            }
+            SetupPage(content: page(runner))
         } else {
             ContentUnavailableView("No such state", systemImage: "questionmark")
         }
+    }
+
+    private func page(_ runner: FirstStartRunner) -> SetupContent {
+        var c = SetupContent.live(runner, restartRefused: FirstStartDebug.opens("refused"))
+        if key.hasPrefix("fail") { c.log = Self.log }
+        return c
     }
 
     private func savedPlan(_ d: FirstStartPlan.Desktop, key: String) -> FirstStartPlan {

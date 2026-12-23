@@ -20,14 +20,26 @@ enum NewMachineSystem: String, CaseIterable, Identifiable {
     /// The id of the desktop in actions.json.
     var actionID: String? { desktop == .none ? nil : desktop.rawValue }
 
+    /// The row's name under "Debian 13 with".
     var title: String {
         switch self {
-        case .tuxedoDesktop: return "Debian 13 with Tuxedo Desktop"
-        case .plasma: return "Debian 13 with KDE Plasma"
-        case .xfce: return "Debian 13 with Xfce"
-        case .terminal: return "Debian 13, Terminal Only"
+        case .tuxedoDesktop: return "Tuxedo Desktop"
+        case .plasma: return "KDE Plasma"
+        case .xfce: return "Xfce"
+        case .terminal: return "Terminal"
         }
     }
+
+    var about: String {
+        switch self {
+        case .tuxedoDesktop: return "Light, made for touch"
+        case .plasma: return "Full desktop, installs in Linux"
+        case .xfce: return "Small desktop, installs in Linux"
+        case .terminal: return "No desktop"
+        }
+    }
+
+    static let listOrder: [NewMachineSystem] = [.plasma, .xfce, .tuxedoDesktop, .terminal]
 
     var defaultName: String {
         switch self {
@@ -59,22 +71,14 @@ struct SystemOption: Equatable, Identifiable {
         switch availability {
         case .missing: return "Not available now"
         case .needsNewerApp: return "Needs a newer Tuxedo"
-        case .available: break
-        }
-        let n = (image?.downloadBytes ?? 0) / 1_000_000
-        switch system {
-        case .tuxedoDesktop: return "A light desktop for touch and pointer. Downloads \(n) MB."
-        case .terminal: return "No desktop, for commands and servers. Downloads \(n) MB."
-        case .plasma, .xfce:
-            let kind = system == .plasma ? "A full desktop" : "A small desktop"
-            guard let extraMB else { return "\(kind). Downloads \(n) MB, then more inside Linux." }
-            return "\(kind). Downloads \(n) MB, then \(extraMB) MB more inside Linux."
+        case .available: return system.about
         }
     }
 
-    var footer: String {
-        system.installsDesktop ? "The desktop installs at first start, 15 minutes or more. Keep Tuxedo open."
-                               : "Tuxedo sets up your account when the machine first starts."
+    /// The download, and what the desktop adds inside Linux when that is known.
+    var size: String? {
+        guard isAvailable, let image else { return nil }
+        return "\(image.downloadBytes / 1_000_000 + Int64(extraMB ?? 0)) MB"
     }
 }
 
@@ -121,7 +125,7 @@ struct NewMachineModel: Equatable {
     private(set) var nameEdited = false
     var userName = "tux"
     var password = ""
-    var confirm = ""
+    var allowSSH = false
     var cpus: Int
     var memoryText: String
     var diskGB: Int = 16
@@ -153,7 +157,7 @@ struct NewMachineModel: Equatable {
     // MARK: System page
 
     var options: [SystemOption] {
-        NewMachineSystem.allCases.map { system in
+        NewMachineSystem.listOrder.map { system in
             let image = images.first { $0.kind == system.imageKind }
             var availability = SystemOption.Availability.available
             if image == nil { availability = .missing } else if let min = image?.minBuild, min > appBuild { availability = .needsNewerApp }
@@ -163,7 +167,6 @@ struct NewMachineModel: Equatable {
 
     var selected: SystemOption { options.first { $0.system == system } ?? options[0] }
 
-    /// Continue needs a system that can be installed.
     var canContinue: Bool { selected.isAvailable }
 
     /// After the list changes: a selected row that cannot be installed gives way to the first one that can.
@@ -273,7 +276,6 @@ struct NewMachineModel: Equatable {
 
     var userNameProblem: String? { Self.userNameProblem(userName, image: selected.image) }
     var passwordProblem: String? { Self.passwordProblem(password) }
-    var confirmProblem: String? { Self.confirmProblem(password, confirm) }
 
     // MARK: Hardware
 
@@ -382,7 +384,7 @@ struct NewMachineModel: Equatable {
     /// Why Create cannot be tapped yet; nil when it can.
     func createBlocker(storage: Storage) -> String? {
         if !selected.isAvailable { return "Choose a system." }
-        if let p = nameProblem ?? userNameProblem ?? passwordProblem ?? confirmProblem ?? memoryProblem { return p }
+        if let p = nameProblem ?? userNameProblem ?? passwordProblem ?? memoryProblem { return p }
         if storage.isShort { return storage.text(device: "device") }
         return nil
     }
@@ -395,7 +397,7 @@ struct NewMachineModel: Equatable {
 
     /// What the first start needs. No password.
     func plan(now: Date = Date()) -> FirstStartPlan {
-        FirstStartPlan(userName: userName, hostName: hostName, desktop: system.desktop, created: now)
+        FirstStartPlan(userName: userName, hostName: hostName, desktop: system.desktop, ssh: allowSSH, created: now)
     }
 
     /// Sets the new machine's record from the choices (the installer calls it before it saves the record).
@@ -407,11 +409,13 @@ struct NewMachineModel: Equatable {
             machine.screenHeight = size.height
         }
         machine.folders = folders.isEmpty ? nil : folders
+        // A new machine has no forwards, so 2222 is free on it.
+        machine.forwards = allowSSH ? [PortForward(name: "SSH", phonePort: 2222, guestPort: 22)] : nil
         machine.firstStart = plan(now: now)
     }
 
-    /// Values for the summary lines of Set Up.
-    var hardwareSummary: (processors: String, memory: String, disk: String) {
-        ("\(cpus)", memoryMB.map { "\(MemoryAmount.text($0)) GB" } ?? "—", "\(effectiveDiskGB) GB")
+    /// "4 processors, 8 GB", for the Hardware row.
+    var hardwareSummary: String {
+        "\(cpus) processor\(cpus == 1 ? "" : "s")" + (memoryMB.map { ", \(MemoryAmount.text($0)) GB" } ?? "")
     }
 }

@@ -81,9 +81,9 @@ extension View {
     func walkthroughSheet(inSettings: Bool = false) -> some View { modifier(WalkthroughSheet(inSettings: inSettings)) }
 }
 
-struct SetUpLinuxSection: View {
+/// "Linux on This iPhone" and how ready it is. It opens the setup pages.
+struct LinuxStatusRow: View {
     @ObservedObject var readiness: Readiness
-    @Environment(\.dynamicTypeSize) private var type
 
     private enum Status { case ready, needsSetup, checking, unsupported }
 
@@ -98,153 +98,91 @@ struct SetUpLinuxSection: View {
     }
 
     var body: some View {
-        group("This \(Device.name)", footer: footer) {
-            switch status {
-            case .unsupported:
-                LabeledContent("Set Up Linux", value: "Not Supported")
-            default:
-                Button { JITCoordinator.shared.showSetup = true } label: {
-                    HStack(spacing: 8) {
-                        if type.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 4) { title; badge }
-                            Spacer(minLength: 0)
-                        } else {
-                            title
-                            Spacer(minLength: 8)
-                            badge
-                        }
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                }
-                .foregroundStyle(.primary)
-                .accessibilityValue(valueText)
+        if status == .unsupported {
+            VStack(alignment: .leading, spacing: 2) {
+                LabeledContent { Text("Not Supported") } label: { label }
+                Text(Device.chipTooOldText).font(.footnote).foregroundStyle(.secondary)
             }
+        } else {
+            Button { JITCoordinator.shared.showSetup = true } label: {
+                HStack(spacing: 8) {
+                    LabeledContent { badge } label: { label }
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(.primary)
         }
     }
 
-    private var title: some View { Text("Set Up Linux").fixedSize(horizontal: false, vertical: true) }
-
-    private var valueText: String {
-        switch status {
-        case .ready: return "Ready"
-        case .needsSetup: return "Needs Setup"
-        case .checking: return "Checking"
-        case .unsupported: return "Not Supported"
-        }
-    }
+    private var label: some View { Label { Text("Linux on This \(Device.name)") } icon: { Image(systemName: "bolt").foregroundStyle(.tint) } }
 
     @ViewBuilder private var badge: some View {
         switch status {
-        case .ready: tag("Ready", "checkmark", .green)
-        case .needsSetup: tag("Needs Setup", "exclamationmark.triangle.fill", .orange)
-        case .checking: Text("Checking…").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        case .ready: Text("Ready").foregroundStyle(.green)
+        case .needsSetup: Text("Needs Setup").foregroundStyle(.orange)
+        case .checking: Text("Checking…")
         case .unsupported: EmptyView()
         }
     }
-
-    /// The icon carries the colour; the words never break inside a word.
-    private func tag(_ text: String, _ symbol: String, _ color: Color) -> some View {
-        Label {
-            Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: symbol).foregroundStyle(color)
-        }
-    }
-
-    private var footer: String? {
-        switch status {
-        case .ready: return "Linux can run on this \(Device.name)."
-        case .needsSetup: return "Machines cannot start until you set up Linux on this \(Device.name)."
-        case .checking: return nil
-        case .unsupported: return Device.chipTooOldText
-        }
-    }
 }
 
-struct MemorySection: View {
-    var body: some View {
-        group("Memory", footer: Entitlements.increasedMemory ? nil : "Reinstall Tuxedo with extra memory to raise this limit.") {
-            LabeledContent("Extra Memory", value: Entitlements.increasedMemory ? "On" : "Off")
-            LabeledContent("Tuxedo's Limit", value: SizeText.reading(UInt64(max(Entitlements.memoryLimitAtLaunch, 0))))
-            LabeledContent("Free for Tuxedo", value: SizeText.reading(UInt64(max(tux_available_memory(), 0))))
-        }
-    }
-}
-
-struct ExternalDisplaySection: View {
-    @ObservedObject private var screen = ExternalScreenReport.shared
-
-    var body: some View {
-        group("External Display", footer: screen.facts == nil ? nil : "iOS does not tell apps the display's name or model.") {
-            if let f = screen.facts {
-                LabeledContent("Screen", value: "\(DisplayReportPolicy.size(f.mode)) px, \(f.hz) Hz")
-                if f.native != f.mode { LabeledContent("Panel", value: "\(DisplayReportPolicy.size(f.native)) px") }
-                if let range = DisplayReportPolicy.modeRange(f.modes) { LabeledContent("It Offers", value: range) }
-                if f.overscan != .zero { LabeledContent("Overscan", value: "The screen cuts off part of the picture") }
-                if let g = screen.guest {
-                    LabeledContent("Linux", value: "\(DisplayReportPolicy.size(g.mode)), scale \(Int(g.scale))")
-                    Text(DisplayReportPolicy.coverage(guest: g.mode, facts: f)).font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Text("No machine is running on it.").foregroundStyle(.secondary)
-                }
-            } else {
-                Text("No external display is connected.").foregroundStyle(.secondary)
-            }
-        }
-        .onAppear { screen.refresh() }
-    }
-}
-
-struct LookSection: View {
-    @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
-    @AppStorage("tux.matchScreenColors") private var matchScreenColors = true
-    @Environment(\.dynamicTypeSize) private var type
-
-    var body: some View {
-        group("Look", footer: "A running machine always uses a dark screen.") {
-            if type.isAccessibilitySize {
-                Picker("Appearance", selection: $appearance) { options }.pickerStyle(.menu)
-            } else {
-                Picker("Appearance", selection: $appearance) { options }.pickerStyle(.segmented)
-            }
-            Toggle(isOn: $matchScreenColors) { Captioned("Match Screen Colors", "Off uses the screen's own colors.") }
-        }
-    }
-
-    private var options: some View {
-        ForEach(DeskAppearance.allCases) { Text($0.title).tag($0) }
-    }
-}
-
-struct PhoneMouseSection: View {
-    @AppStorage(MouseScroll.swapKey) private var swapScrollAxes = false
-    @AppStorage(PhonePointerLock.offKey) private var phoneLockOff = false
-
-    var body: some View {
-        group("Mouse") {
-            Toggle(isOn: $swapScrollAxes) { Captioned("Swap Scroll Axes", "Applies at the next restart.") }
-            Toggle(isOn: Binding(get: { !phoneLockOff }, set: { phoneLockOff = !$0 })) {
-                Captioned("Capture an External Mouse", "Applies when Tuxedo next opens.")
-            }
-        }
-    }
-}
-
-struct PadMouseSection: View {
+/// Fingers, keys and mouse on one page. On iPad the mouse keeps the iPad's settings.
+struct InputSettingsScreen: View {
+    @AppStorage(KeyboardFollow.storageKey) private var keyboardFollows = true
+    @AppStorage(Sharing.PasteKeys.storageKey) private var pasteKeys = Sharing.PasteKeys.control.rawValue
+    @AppStorage(VolumeClicks.inputModeKey) private var inputMode = VolumeClicks.InputMode.touchscreen
+    @AppStorage(TrackpadFeel.hapticsKey) private var haptics = PadHaptics.Level.all
+    @AppStorage(TrackpadFeel.motionKey) private var motionFeel = PadTuning.Motion().style
     @AppStorage(HardwareMouse.speedKey) private var mouseSpeed = 1.0
     @AppStorage(HardwareMouse.reverseKey) private var reverseScrolling = false
     @AppStorage(HardwareMouse.scrollSpeedKey) private var scrollSpeed = 0.3
     @AppStorage(PhysicalMouseButtons.swapKey) private var swapMouseButtons = false
     @AppStorage(MouseScroll.swapKey) private var swapScrollAxes = false
+    @AppStorage(PhonePointerLock.offKey) private var phoneLockOff = false
 
     var body: some View {
-        group("Mouse and Trackpad") {
-            slider("Pointer Speed", "Applies when a machine next starts.", $mouseSpeed, 0.5...3,
-                   value: String(format: "%.1f times normal", mouseSpeed))
-            slider("Scroll Speed", nil, $scrollSpeed, 0.1...1.5, value: "\(Int(scrollSpeed / 1.5 * 100)) percent of the top speed")
-            Toggle("Reverse Scrolling", isOn: $reverseScrolling)
-            Toggle(isOn: $swapMouseButtons) { Captioned("Swap Right and Middle Buttons", "Applies at the next restart.") }
-            Toggle(isOn: $swapScrollAxes) { Captioned("Swap Scroll Axes", "Applies at the next restart.") }
+        Form {
+            group("Keyboard") {
+                Toggle("Open Keyboard for Text Fields", isOn: $keyboardFollows)
+                Picker("Paste With", selection: $pasteKeys) {
+                    Text("Ctrl+V").tag(Sharing.PasteKeys.control.rawValue)
+                    Text("Ctrl+Shift+V (terminals)").tag(Sharing.PasteKeys.controlShift.rawValue)
+                }
+                .pickerStyle(.navigationLink)
+            }
+            if !Device.isPad {
+                group("Trackpad") {
+                    NavigationLink(value: SettingsScreen.Route.clickWith) {
+                        LabeledContent("Click With", value: inputMode == .touchscreen ? "Screen" : "Volume Buttons")
+                    }
+                    NavigationLink(value: SettingsScreen.Route.vibration) { LabeledContent("Vibration", value: vibration) }
+                }
+            }
+            group("Mouse") {
+                if Device.isPad {
+                    slider("Pointer Speed", "After restart", $mouseSpeed, 0.5...3, value: String(format: "%.1f times normal", mouseSpeed))
+                }
+                slider("Scroll Speed", nil, $scrollSpeed, 0.1...1.5, value: "\(Int(scrollSpeed / 1.5 * 100)) percent of the top speed")
+                if Device.isPad {
+                    Toggle("Reverse Scrolling", isOn: $reverseScrolling)
+                    Toggle(isOn: $swapMouseButtons) { Captioned("Swap Right and Middle Buttons", "After restart") }
+                }
+                Toggle(isOn: $swapScrollAxes) { Captioned("Swap Scroll Directions", "After restart") }
+                if !Device.isPad {
+                    Toggle(isOn: Binding(get: { !phoneLockOff }, set: { phoneLockOff = !$0 })) { Captioned("Capture the Mouse", "After Tuxedo reopens") }
+                }
+            }
+        }
+        .readableWidth()
+        .navigationTitle("Input")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var vibration: String {
+        switch haptics {
+        case .all: return motionFeel == "none" ? "Clicks" : "Clicks and motion"
+        case .clicksOnly: return "Clicks"
+        case .off: return "Off"
         }
     }
 
@@ -258,14 +196,12 @@ struct PadMouseSection: View {
     }
 }
 
-struct TrackpadSections: View {
+struct ClickWithScreen: View {
     @AppStorage(VolumeClicks.inputModeKey) private var inputMode = VolumeClicks.InputMode.touchscreen
     @AppStorage(VolumeClicks.modeKey) private var volumeMode = VolumeClicks.Mode.delayHold
     @AppStorage(VolumeClicks.swapKey) private var swapButtons = false
-    @AppStorage(TrackpadFeel.hapticsKey) private var haptics = PadHaptics.Level.all
-    @AppStorage(TrackpadFeel.motionKey) private var motionFeel = PadTuning.Motion().style
 
-    private var inputFooter: String {
+    private var footer: String {
         if inputMode == .touchscreen { return "Tap to click, hold to drag, two-finger tap to right-click." }
         switch volumeMode {
         case .delayHold: return "Every click lasts about half a second."
@@ -275,48 +211,90 @@ struct TrackpadSections: View {
     }
 
     var body: some View {
-        group("Trackpad", footer: inputFooter) {
-            Picker("Input Mode", selection: $inputMode) {
-                Text("Touchscreen").tag(VolumeClicks.InputMode.touchscreen)
-                Text("Volume Buttons").tag(VolumeClicks.InputMode.volumeButtons)
-            }.adaptivePicker()
-            if inputMode == .volumeButtons {
-                Picker("Button Mode", selection: $volumeMode) {
-                    Text("Delay Hold").tag(VolumeClicks.Mode.delayHold)
-                    Text("Tap Then Drag").tag(VolumeClicks.Mode.tapThenDrag)
-                    Text("Camera Intercept").tag(VolumeClicks.Mode.intercept)
-                }.adaptivePicker()
-                Toggle("Swap Buttons", isOn: $swapButtons)
+        Form {
+            group(nil, footer: footer) {
+                Picker("Click With", selection: $inputMode) {
+                    Text("Screen").tag(VolumeClicks.InputMode.touchscreen)
+                    Text("Volume Buttons").tag(VolumeClicks.InputMode.volumeButtons)
+                }
+                .pickerStyle(.inline).labelsHidden()
+                if inputMode == .volumeButtons {
+                    Picker("Button Mode", selection: $volumeMode) {
+                        Text("Delay Hold").tag(VolumeClicks.Mode.delayHold)
+                        Text("Tap Then Drag").tag(VolumeClicks.Mode.tapThenDrag)
+                        Text("Camera Intercept").tag(VolumeClicks.Mode.intercept)
+                    }.adaptivePicker()
+                    Toggle("Swap Buttons", isOn: $swapButtons)
+                }
             }
         }
-        group(nil) {
-            Picker("Haptics", selection: $haptics) {
-                Text("All").tag(PadHaptics.Level.all)
-                Text("Clicks Only").tag(PadHaptics.Level.clicksOnly)
-                Text("Off").tag(PadHaptics.Level.off)
-            }.adaptivePicker()
-            if haptics == .all {
-                Picker("Motion Feel", selection: $motionFeel) {
-                    Text("Texture").tag("texture")
-                    Text("Ticks").tag("ticks")
-                    Text("Off").tag("none")
-                }.adaptivePicker()
-            }
-        }
+        .readableWidth()
+        .navigationTitle("Click With")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-struct KeyboardSection: View {
-    @AppStorage(KeyboardFollow.storageKey) private var keyboardFollows = true
-    @AppStorage(Sharing.PasteKeys.storageKey) private var pasteKeys = Sharing.PasteKeys.control.rawValue
+struct VibrationScreen: View {
+    @AppStorage(TrackpadFeel.hapticsKey) private var haptics = PadHaptics.Level.all
+    @AppStorage(TrackpadFeel.motionKey) private var motionFeel = PadTuning.Motion().style
 
     var body: some View {
-        group("Keyboard", footer: "Older programs may still need the keyboard button.") {
-            Toggle("Show the Keyboard When Linux Needs Text", isOn: $keyboardFollows)
-            Picker("Paste With", selection: $pasteKeys) {
-                Text("Ctrl+V").tag(Sharing.PasteKeys.control.rawValue)
-                Text("Ctrl+Shift+V (terminals)").tag(Sharing.PasteKeys.controlShift.rawValue)
-            }.adaptivePicker()
+        Form {
+            Section {
+                Picker("Haptics", selection: $haptics) {
+                    Text("All").tag(PadHaptics.Level.all)
+                    Text("Clicks Only").tag(PadHaptics.Level.clicksOnly)
+                    Text("Off").tag(PadHaptics.Level.off)
+                }.adaptivePicker()
+                if haptics == .all {
+                    Picker("Motion Feel", selection: $motionFeel) {
+                        Text("Texture").tag("texture")
+                        Text("Ticks").tag("ticks")
+                        Text("Off").tag("none")
+                    }.adaptivePicker()
+                }
+            }
         }
+        .readableWidth()
+        .navigationTitle("Vibration")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct AppearanceScreen: View {
+    @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
+    @AppStorage("tux.matchScreenColors") private var matchScreenColors = true
+
+    var body: some View {
+        Form {
+            group(nil, footer: "A running machine always uses a dark screen.") {
+                Picker("Appearance", selection: $appearance) { ForEach(DeskAppearance.allCases) { Text($0.title).tag($0) } }
+                    .pickerStyle(.inline).labelsHidden()
+            }
+            Section {
+                Toggle(isOn: $matchScreenColors) { Captioned("Match Screen Colors", "Off uses the screen's own colors.") }
+            }
+        }
+        .readableWidth()
+        .navigationTitle("Appearance")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct AboutScreen: View {
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Version", value: SettingsScreen.versionText)
+                if let v = SettingsScreen.additionsVersion { LabeledContent("Tuxedo Additions", value: v) }
+            }
+            Section {
+                NavigationLink("Open Source Licences", value: SettingsScreen.Route.licences)
+                NavigationLink("Get the Source Code", value: SettingsScreen.Route.source)
+            }
+        }
+        .readableWidth()
+        .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

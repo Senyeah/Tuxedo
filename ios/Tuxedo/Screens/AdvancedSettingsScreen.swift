@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 
-/// Advanced (pushed from Settings): the way Linux is allowed, speed, and diagnostics. No catalogue address field (the address is built in).
-struct AdvancedSettingsScreen: View {
+/// Engine (pushed from Settings): the live figures, the speed switches, and the way Linux is allowed.
+struct EngineScreen: View {
     @ObservedObject private var jit = JITCoordinator.shared
-    @AppStorage(JITCoordinator.autoEnableKey) private var jitAtLaunch = false
+    @ObservedObject private var screen = ExternalScreenReport.shared
     @AppStorage(EngineTuning.fastFlushKey) private var fastFlush = true
     @AppStorage(EngineTuning.wfiSpinKey) private var wfiSpin = false
     @AppStorage(EngineTuning.superblocksKey) private var superblocks = false
@@ -12,37 +12,66 @@ struct AdvancedSettingsScreen: View {
 
     var body: some View {
         Form {
-            Section {
-                Picker("Method", selection: $jit.method) {
-                    ForEach(JITMethod.allCases) { Text($0.title).tag($0) }
-                }.adaptivePicker()
-                Toggle(isOn: $jitAtLaunch) { Captioned("Allow Linux When Tuxedo Opens", "Asks the built-in helper at launch.") }
-                Button("Set Up Linux Again") { jit.showSetup = true }
-            } footer: {
-                Text(jit.method == .automatic ? jit.automaticDescription : "Tuxedo uses \(jit.method.title).")
+            now
+            externalDisplay
+            group("Speed", footer: "All three apply after restart.") {
+                Toggle(isOn: $fastFlush) { Captioned("Faster Disk Writes", "A power loss can lose recent writes") }
+                Toggle(isOn: $wfiSpin) { Captioned("Quicker Wake From Idle", "Uses more battery") }
+                Toggle(isOn: $superblocks) { Captioned("Faster Processing", "Experimental, can be unstable") }
             }
-            Section {
-                Toggle(isOn: $fastFlush) { Captioned("Faster Disk Writes", "Applies at the next start; a power loss can lose recent writes.") }
-                Toggle(isOn: $wfiSpin) { Captioned("Quicker Wake From Idle", "Applies at the next start; uses more battery.") }
-                Toggle(isOn: $superblocks) { Captioned("Faster Processing", "Experimental and may be less stable; applies at the next start.") }
-                Picker("Code Cache", selection: $codeCacheMB) {
-                    Text("1 GB").tag(1024)
-                    Text("1.5 GB").tag(1536)
-                }.adaptivePicker()
-                Text("Applies when Tuxedo next opens; 1 GB helps if Linux stops starting.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                LabeledContent("In Use", value: "\(MemoryAmount.text(Int(JITBootstrap.jitBytes >> 20))) GB")
-            } header: { Text("Speed").textCase(nil) }
-            Section {
-                ShareLink(item: TuxLog.logFileURL) { Label("Share Log", systemImage: "square.and.arrow.up") }
-                LabeledContent("Startup Overrides", value: "tux-env.txt in Files")
-            } header: { Text("Diagnostics").textCase(nil) }
-            footer: {
-                Text("The log has machine names, iPad names and file paths.")
+            group(nil, footer: jit.method == .automatic ? jit.automaticDescription : "Tuxedo uses \(Self.title(jit.method)).") {
+                Picker("How Linux Is Allowed", selection: $jit.method) {
+                    ForEach(JITMethod.allCases) { Text(Self.title($0)).tag($0) }
+                }
+                .pickerStyle(.navigationLink)
+                Button("Set Up Again") { jit.showSetup = true }
             }
+            Section { LabeledContent("Startup Overrides", value: "tux-env.txt in Files") }
         }
         .readableWidth()
-        .navigationTitle("Advanced")
+        .navigationTitle("Engine")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { screen.refresh() }
+    }
+
+    private static func title(_ method: JITMethod) -> String { method == .builtIn ? "Built-in helper" : method.title }
+
+    /// The size in use now differs from the choice until Tuxedo opens again.
+    private var cacheCaption: String {
+        let inUse = Int(JITBootstrap.jitBytes >> 20)
+        let note = "1 GB helps if Linux stops starting. After Tuxedo reopens"
+        return inUse == (codeCacheMB == 1536 ? 1536 : 1024) ? note : "\(note), now \(MemoryAmount.text(inUse)) GB"
+    }
+
+    private var now: some View {
+        group("Now", footer: Entitlements.increasedMemory ? nil : "Reinstall Tuxedo with extra memory to raise this limit.") {
+            Picker(selection: $codeCacheMB) {
+                Text("1 GB").tag(1024)
+                Text("1.5 GB").tag(1536)
+            } label: { Captioned("Code Cache", cacheCaption) }
+            .pickerStyle(.navigationLink)
+            LabeledContent("Extra Memory", value: Entitlements.increasedMemory ? "On" : "Off")
+            LabeledContent("Memory Limit", value: SizeText.reading(UInt64(max(Entitlements.memoryLimitAtLaunch, 0))))
+            LabeledContent("Free for Tuxedo", value: SizeText.reading(UInt64(max(tux_available_memory(), 0))))
+        }
+    }
+
+    private var externalDisplay: some View {
+        group("External Display", footer: screen.facts == nil ? nil : "iOS does not tell apps the display's name or model.") {
+            if let f = screen.facts {
+                LabeledContent("Screen", value: "\(DisplayReportPolicy.size(f.mode)) px, \(f.hz) Hz")
+                if f.native != f.mode { LabeledContent("Panel", value: "\(DisplayReportPolicy.size(f.native)) px") }
+                if let range = DisplayReportPolicy.modeRange(f.modes) { LabeledContent("It Offers", value: range) }
+                if f.overscan != .zero { LabeledContent("Overscan", value: "The screen cuts off part of the picture") }
+                if let g = screen.guest {
+                    LabeledContent("Linux", value: "\(DisplayReportPolicy.size(g.mode)), scale \(Int(g.scale))")
+                    Text(DisplayReportPolicy.coverage(guest: g.mode, facts: f)).font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Text("No machine is running on it.").foregroundStyle(.secondary)
+                }
+            } else {
+                Text("No external display is connected.").foregroundStyle(.secondary)
+            }
+        }
     }
 }

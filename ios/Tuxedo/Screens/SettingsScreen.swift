@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 
-/// App-wide settings, regrouped (design 3.20). A sheet on the iPhone and the detail column on the iPad: it holds its own `NavigationStack`.
-/// Every control keeps the key and the meaning it had in the old Settings.
+/// What is true for the device and for every machine, ten rows. A sheet on the iPhone and the detail column on the iPad: it holds
+/// its own `NavigationStack`. Every control keeps the key and the meaning it had before.
 struct SettingsScreen: View {
-    enum Route: Hashable { case storage, advanced, ipadScreens, licences, source }
+    enum Route: Hashable { case input, appearance, ipadScreens, storage, engine, about, licences, source, clickWith, vibration }
     /// A sheet shows Done and presents the walkthrough itself; a page (a detail column, a tab) has no Done and the root presents it.
     enum Presentation { case sheet, page }
 
     @ObservedObject private var readiness = Readiness.shared
     @ObservedObject private var peers = ScreenPeers.shared
     @StateObject private var storage = StorageModel()
+    @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
+    @AppStorage(JITCoordinator.autoEnableKey) private var connectAtLaunch = false
     @State private var path: [Route] = ScreensDebug.route
-    @State private var confirmWarnings = ScreensDebug.wants("reset-warnings")
-    @State private var confirmSettings = ScreensDebug.wants("reset-settings")
+    @State private var confirmReset = ScreensDebug.wants("reset-settings") || ScreensDebug.wants("reset-warnings")
     @State private var resetNote: String?
     private let presentation: Presentation
     @Environment(\.dismiss) private var dismiss
@@ -22,32 +23,32 @@ struct SettingsScreen: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollViewReader { proxy in
             Form {
-                SetUpLinuxSection(readiness: readiness)
-                MemorySection()
-                ExternalDisplaySection()
-                if !Device.isPad { iPadScreensLink }
-                LookSection().id("look")
-                if Device.isPad { PadMouseSection().id("mouse") } else { PhoneMouseSection().id("mouse"); TrackpadSections().id("trackpad") }
-                KeyboardSection().id("keyboard")
                 Section {
-                    NavigationLink(value: Route.storage) {
-                        LabeledContent("Storage") {
-                            if let r = storage.report { Text(r.unreadable ? "Unknown" : SizeText.string(r.total)) } else { ProgressView().accessibilityLabel("Counting storage") }
-                        }
+                    LinuxStatusRow(readiness: readiness)
+                    Toggle(isOn: $connectAtLaunch) { Captioned("Connect When Tuxedo Opens", "Start is quicker, but LocalDevVPN can open first") }
+                }
+                Section {
+                    link(.input, "Input", "computermouse", value: Device.isPad ? "Keyboard, mouse" : "Keyboard, mouse, pad")
+                    link(.appearance, "Appearance", "sun.max", value: appearance.title)
+                    if !Device.isPad {
+                        let paired = peers.pairedCount(override: .current)
+                        link(.ipadScreens, "iPad Screens", "ipad", value: paired == 0 ? "None" : "\(paired) paired")
                     }
-                    NavigationLink("Advanced", value: Route.advanced)
+                    NavigationLink(value: Route.storage) {
+                        LabeledContent {
+                            if let r = storage.report { Text(r.unreadable ? "Unknown" : SizeText.string(r.total)) } else { ProgressView().accessibilityLabel("Counting storage") }
+                        } label: { Label("Storage", systemImage: "internaldrive") }
+                    }
                 }
-                aboutSection.id("about")
-                resetSection.id("reset")
-            }
-            .task {
-                if let id = ScreensDebug.scroll {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    proxy.scrollTo(id, anchor: .top)
+                Section {
+                    NavigationLink(value: Route.engine) { Label("Engine", systemImage: "cpu") }
+                    ShareLink(item: TuxLog.logFileURL) { Label("Share Log", systemImage: "doc.text") }.foregroundStyle(.primary)
+                    link(.about, "About", "info.circle", value: Self.shortVersion)
+                } footer: {
+                    Text("The log has machine names, iPad names and file paths.")
                 }
-            }
+                resetSection
             }
             .readableWidth()
             .navigationTitle("Settings")
@@ -59,11 +60,16 @@ struct SettingsScreen: View {
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .storage: StorageScreen(model: storage)
-                case .advanced: AdvancedSettingsScreen()
+                case .input: InputSettingsScreen()
+                case .appearance: AppearanceScreen()
                 case .ipadScreens: IPadScreensScreen()
+                case .storage: StorageScreen(model: storage)
+                case .engine: EngineScreen()
+                case .about: AboutScreen()
                 case .licences: LicencesScreen()
                 case .source: SourceCodeScreen()
+                case .clickWith: ClickWithScreen()
+                case .vibration: VibrationScreen()
                 }
             }
             .task { storage.load() }
@@ -71,38 +77,21 @@ struct SettingsScreen: View {
         .modifier(SettingsPresenterMark(active: presentation == .sheet))
     }
 
-    private var iPadScreensLink: some View {
-        Section {
-            NavigationLink(value: Route.ipadScreens) {
-                LabeledContent("iPad Screens", value: peers.pairedCount(override: .current) == 0 ? "None" : "\(peers.pairedCount(override: .current))")
-            }
+    private func link(_ route: Route, _ title: String, _ symbol: String, value: String) -> some View {
+        NavigationLink(value: route) {
+            LabeledContent { Text(value) } label: { Label(title, systemImage: symbol) }
         }
-    }
-
-    private var aboutSection: some View {
-        Section {
-            LabeledContent("Version", value: Self.versionText)
-            NavigationLink("Open Source Licences", value: Route.licences)
-            NavigationLink("Get the Source Code", value: Route.source)
-            if let v = Self.additionsVersion { LabeledContent("Tuxedo Additions in This App", value: v) }
-        } header: { Text("About").textCase(nil) }
     }
 
     private var resetSection: some View {
         Section {
-            Button("Reset Warnings") { confirmWarnings = true }
-                .alert("Show all hints again?", isPresented: $confirmWarnings) {
+            Button("Reset Settings", role: .destructive) { confirmReset = true }
+                .alert("Reset All Settings?", isPresented: $confirmReset) {
+                    Button("Reset Settings", role: .destructive) { SettingsReset.resetSettings(); note("Settings reset.") }
                     Button("Reset Warnings") { SettingsReset.resetWarnings(); note("Warnings reset.") }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Tuxedo shows the trackpad and controls hints again.")
-                }
-            Button("Reset Settings", role: .destructive) { confirmSettings = true }
-                .alert("Reset All Settings?", isPresented: $confirmSettings) {
-                    Button("Reset Settings", role: .destructive) { SettingsReset.resetSettings(); note("Settings reset.") }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("Look, mouse, trackpad and keyboard settings go back to their defaults.")
+                    Text("Look, mouse, trackpad and keyboard settings go back to their defaults. Reset Warnings shows the hints again.")
                 }
         } footer: {
             if let resetNote { Text(resetNote) }
@@ -118,9 +107,10 @@ struct SettingsScreen: View {
         }
     }
 
+    static var shortVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
+
     static var versionText: String {
-        let info = Bundle.main.infoDictionary
-        return "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        "\(shortVersion) (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"))"
     }
 
     /// From versions.json on the bundled media; nil in a build with no media.
@@ -130,4 +120,3 @@ struct SettingsScreen: View {
         return v.additions
     }
 }
-

@@ -89,7 +89,7 @@ What differs from the device app: networking is a stub (`host/net_stub.c`, the g
 pairing is a stub (`TuxSim/sim_stubs.c`), and there is no JIT helper or StikJIT. The JIT region is
 made in-process the way `host/jit_region.c` does (RW map, alias, R-X): a simulator process is a macOS
 process, so no debugger is needed. Settings shows JIT "On" and `tux.log` has "self: PASS ... simulator memory".
-Launch with `simctl`, not under a debugger. Memory figures in Settings read zero in the simulator.
+Launch with `simctl`, not under a debugger. Memory figures in Settings, Engine read zero in the simulator.
 
 ## Graphics acceleration (Linux machines)
 

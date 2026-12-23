@@ -1,51 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 
-/// The Installing page of one machine, as a sheet (design 3.5 to 3.8). It follows the install queue.
+/// The install of one machine, as a sheet over the list. The machine's page shows the same body.
 struct NewMachineInstalling: View {
     let id: UUID
-    @ObservedObject private var installer = LinuxInstaller.shared
     @ObservedObject private var machines = Machines.shared
-    @ObservedObject private var c = MachinesController.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var confirmCancel = false
-
-    private var machine: VirtualMachine? { (machines.installing + machines.all).first { $0.id == id } }
-
-    private var facts: InstallingModel.Facts {
-        var f = InstallingModel.Facts()
-        let q = installer.queue
-        f.row = q.row(id) ?? (machine?.install == nil && machine != nil ? .ready : nil)
-        f.phase = q.phase(id)
-        f.checking = q.job(for: id)?.phase == .checking
-        f.received = q.received(id)
-        f.total = q.entries[id]?.state.image.downloadBytes ?? machine?.install?.image.downloadBytes ?? 0
-        f.fraction = q.fraction(id)
-        f.name = machine?.name ?? ""
-        f.otherName = { other in machines.installing.first { $0.id == other }?.name }
-        f.device = Device.name
-        return f
-    }
 
     var body: some View {
         NavigationStack {
-            if let machine {
-                let lines = InstallingModel.lines(facts)
-                NewMachineInstallingBody(
-                    name: machine.name, lines: lines,
-                    desktop: machine.firstStart?.desktop != nil && machine.firstStart?.desktop != FirstStartPlan.Desktop.none,
-                    savedPassword: lines.ready && machine.firstStart?.isOpen == true && FirstBootSecret.exists(machine.id),
-                    mobileData: Binding(get: { installer.queue.mobileOK.contains(id) }, set: { installer.setMobileData(id, $0) }), offered: installer.cancelInfo(id)?.offered ?? false,
-                    pause: { installer.pause(id) }, resume: { installer.resume(id) }, retry: { _ = installer.retry(id) },
-                    freeUp: { c.openStorage() }, cancel: { confirmCancel = true },
-                    start: { if machine.firstStart?.isOpen != true { SetupHint.request(machine.id) }; dismiss(); c.start(machine) })
-                .navigationTitle(machine.name)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Hide") { dismiss() } } }
-                .modifier(CancelInstallAlert(name: machine.name, info: installer.cancelInfo(id), isPresented: $confirmCancel) { deleteFile in
-                    installer.cancel(id, deleteFile: deleteFile)
-                    dismiss()
-                })
+            if let machine = (machines.installing + machines.all).first(where: { $0.id == id }) {
+                MachineInstallBody(machine: machine, rows: false, left: { dismiss() })
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Hide") { dismiss() } } }
             } else {
                 ContentUnavailableView("Machine Removed", systemImage: "trash")
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
@@ -55,77 +22,112 @@ struct NewMachineInstalling: View {
     }
 }
 
+/// The values of the rows under a download.
+struct InstallRows: Equatable {
+    var hardware: String
+    var folders: String
+    var network: String
+}
+
 /// The page without the queue, so each state has a preview and a screenshot.
 struct NewMachineInstallingBody: View {
     let name: String
     let lines: InstallingLines
-    var desktop = false
     var savedPassword = false
     @Binding var mobileData: Bool
     var offered = true
+    var secondsLeft: Int?
+    /// "Wi-Fi" while bytes move.
+    var network: String?
+    var rows: InstallRows?
     var pause: () -> Void = {}
     var resume: () -> Void = {}
     var retry: () -> Void = {}
     var freeUp: () -> Void = {}
     var cancel: () -> Void = {}
     var start: () -> Void = {}
+    @Environment(\.dynamicTypeSize) private var type
 
-    private var hasButtons: Bool { lines.action != .none || lines.freeUpSpace || (offered && !lines.ready && !lines.stopping) }
+    private var cancels: Bool { offered && !lines.ready && !lines.stopping }
+    /// Bytes go on the stage's line; any other detail has its own.
+    private var headline: String {
+        guard lines.action == .pause || lines.action == .resume, let detail = lines.detail else { return lines.stage }
+        return "\(lines.stage), \(detail)"
+    }
 
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(lines.stage).font(.title3.weight(.semibold))
-                    if !lines.ready {
-                        ProgressView(value: min(max(lines.fraction, 0), 1))
-                            .accessibilityLabel("Installation progress")
-                            .accessibilityValue("\(Int(lines.fraction * 100)) percent")
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(name).font(.title.weight(.bold)).accessibilityAddTraits(.isHeader)
+                        Text(headline).monospacedDigit().foregroundStyle(.secondary)
+                        if headline == lines.stage, let detail = lines.detail { Text(detail).foregroundStyle(.secondary) }
+                        if let reason = lines.reason { Text(reason).foregroundStyle(.secondary) }
+                        if savedPassword { Text("Face ID protects the saved password.").font(.footnote).foregroundStyle(.secondary) }
                     }
-                    if let detail = lines.detail { Text(detail).monospacedDigit().foregroundStyle(.secondary) }
-                    if let reason = lines.reason { Text(reason).foregroundStyle(.secondary) }
+                    .accessibilityElement(children: .combine)
                     if let failure = lines.failure {
                         Label { Text(failure) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                     }
+                    if !lines.ready {
+                        VStack(spacing: 6) {
+                            ProgressView(value: min(max(lines.fraction, 0), 1))
+                                .accessibilityLabel("Installation progress")
+                                .accessibilityValue("\(Int(lines.fraction * 100)) percent")
+                            if secondsLeft != nil || network != nil {
+                                HStack {
+                                    Text(secondsLeft.map(TransferRate.text) ?? "")
+                                    Spacer(minLength: 8)
+                                    Text(network ?? "")
+                                }
+                                .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                    }
+                    buttons
                 }
-                .padding(.vertical, 4)
-                .accessibilityElement(children: .combine)
-            } footer: {
-                if lines.ready { if savedPassword { Text("Face ID protects the saved password.") } } else { Text(InstallingModel.firstStartLine(desktop: desktop)) }
+                .fixedSize(horizontal: false, vertical: true)
             }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
 
             if !lines.ready && !lines.stopping {
-                Section {
-                    Toggle("Allow Mobile Data", isOn: $mobileData)
-                } footer: {
-                    Text("Downloads wait for Wi-Fi unless this is on.")
-                }
+                Section { Toggle("Use Mobile Data", isOn: $mobileData) }
             }
 
-            if hasButtons { Section {
-                switch lines.action {
-                case .pause: Button("Pause", action: pause)
-                case .resume: Button("Resume", action: resume)
-                case .retry(let label): Button(label, action: retry)
-                case .none: EmptyView()
+            if let rows {
+                Section {
+                    row("Hardware", rows.hardware, "cpu", .hardware)
+                    row("Folders", rows.folders, "folder", .folders)
+                    row("Network", rows.network, "globe", .network)
                 }
-                if lines.freeUpSpace { Button(MachineText.freeUp, action: freeUp) }
-                if offered, !lines.ready, !lines.stopping {
-                    Button("Cancel Installation", role: .destructive, action: cancel)
-                }
-            } }
+            }
         }
         .safeAreaInset(edge: .bottom) {
-            if lines.ready {
-                Button(action: start) { Text("Start").frame(maxWidth: .infinity) }
-                    .tuxProminent()
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                    .controlSize(.large)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity)
-                    .background(.bar, ignoresSafeAreaEdges: .bottom)
+            if lines.ready { ActionBar { WideButton("Start", symbol: "bolt.fill", action: start) } }
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        if lines.action != .none || cancels {
+            layout {
+                switch lines.action {
+                case .pause: WideButton("Pause", kind: .plain, action: pause)
+                case .resume: WideButton("Resume", kind: .plain, action: resume)
+                case .retry(let label): WideButton(label, kind: .plain, action: retry)
+                case .none: EmptyView()
+                }
+                if cancels { WideButton("Cancel", kind: .destructive, action: cancel) }
             }
+        }
+        if lines.freeUpSpace { WideButton(MachineText.freeUp, kind: .plain, action: freeUp) }
+    }
+
+    private func row(_ title: String, _ value: String, _ symbol: String, _ route: MachineRoute) -> some View {
+        NavigationLink(value: route) {
+            LabeledContent { Text(value) } label: { Label(title, systemImage: symbol) }
         }
     }
 }
