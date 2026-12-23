@@ -305,6 +305,10 @@ that are not here changed by less than 5%, except `wake`, which was 5% faster in
 
 Computation in registers and in memory copies runs as before. The gains are in the kernel's work and in short programs.
 
+The table is from before the review (findings 11 to 22). With the review's corrections, the least of 6 rounds in 2 boots is
+33% less for `jit`, 14% less for `smp_shoot` and 4% less for `smp_fault`. The other tests take up to 6% longer, most of them 1
+to 2%: `memcpy` 6%, `smp_calls` 5%, `interp` and `mprotect` 4%, `syscall` 3%.
+
 ## Measured and left alone
 
 | Setting or idea | Result | Decision |
