@@ -30,6 +30,9 @@
 #define HV_VGPU_MAX_CAPSETS 8
 #define HV_VGPU_MAX_CAPSET_SIZE (64u << 10)
 #define HV_VGPU_RES3D_BUCKETS 1024
+#ifdef HV_VENUS
+#define HV_VGPU_WINDOW (256ull << 20) /* the largest naturally aligned BAR that the board's 32-bit PCI window has room for */
+#endif
 
 /* Formats (enum virtio_gpu_formats); every one is 4 bytes a pixel. */
 #define HV_VGPU_B8G8R8A8 1
@@ -71,6 +74,12 @@ typedef struct HvVgpuRes3d {
     uint32_t id;
     uint32_t target, format, bind, width, height, depth, array_size, last_level, nr_samples, flags;
     int has_backing;
+#ifdef HV_VENUS
+    int blob;                 /* made by RESOURCE_CREATE_BLOB: no shape, only a size */
+    uint64_t blob_size;
+    int mapped;
+    uint64_t map_off;         /* in the window */
+#endif
     uint32_t npieces;
     uint64_t backing_len;
     HvVgpuPiece *pieces;      /* the backing's guest addresses, for hv_dma_written */
@@ -122,6 +131,10 @@ typedef struct HvVirtioGpu {
     uint64_t pend_bytes;
     int kick;                                      /* a request finished since the last poll */
     uint64_t sent3d, done3d;
+#ifdef HV_VENUS
+    uint8_t *win;                                  /* the host window: anonymous pages, or a blob's while one is mapped */
+    HvRam *win_ram;                                /* the same as guest RAM, at the BAR's address from the first map on */
+#endif
     int drain_ms;                                  /* how long a reset waits for the renderer; 0: 5 s */
     void (*on_cursor)(void *opaque); /* a cursor update or move arrived; same rules as on_flush. NULL: on_flush is called */
     void (*on_flush)(void *opaque); /* wakes the presenter; called without mu held. Clear it only with the CPUs stopped. */

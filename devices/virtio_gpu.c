@@ -45,6 +45,22 @@
 #define RESP_ERR_INVALID_PARAMETER 0x1205
 
 #define F_VIRGL 1ull
+#ifdef HV_VENUS
+#define CMD_RESOURCE_CREATE_BLOB 0x10c
+#define CMD_SET_SCANOUT_BLOB 0x10d
+#define CMD_RESOURCE_MAP_BLOB 0x208
+#define CMD_RESOURCE_UNMAP_BLOB 0x209
+#define RESP_OK_MAP_INFO 0x1106
+#define F_BLOB (1ull << 3)
+#define F_CONTEXT_INIT (1ull << 4)
+#define FLAG_RING_IDX 2
+#define MAX_RINGS 64
+#define WIN_BAR 2
+#define WIN_SHM_ID 1              /* VIRTIO_GPU_SHM_ID_HOST_VISIBLE */
+#define WIN_PAGE (1u << HV_TLB_PAGE_BITS)
+#define WIN_PA_NONE (1ull << 52)  /* no guest address reaches it: the window before its BAR is known */
+#define MAX_BLOB (1ull << 30)
+#endif
 #define CFG_NUM_CAPSETS 12
 #define QUEUED 0                  /* internal: the command went to the renderer, the answer comes later */
 #define DEFERRED UINT32_MAX       /* internal: control() wrote no answer */
@@ -304,13 +320,24 @@ struct HvVgpuPend {
     HvGpu3dRange *ranges;
     uint8_t *data;
     uint32_t nwritten;             /* ranges in ranges[] a TRANSFER_FROM_HOST may write (gpa and len only) */
-    uint32_t order;                /* the header's context: answers on one context go out in order */
+    uint64_t order;                /* the header's context (and ring, in the high half): answers with one key go out in order */
+#ifdef HV_VENUS
+    uint32_t map_info;
+#endif
     uint32_t resp;                 /* RESP_* once done */
     uint32_t bytes;                /* counted against HV_VGPU_MAX_PEND_BYTES */
     uint64_t gen;                  /* of the table entry a create or attach made: a rollback must not hit a later one */
     int done, orphan, sent;        /* sent: the renderer has it (a request answered by us alone is not) */
     HvVgpuPend *next, *prev;
 };
+
+/* On the global fence timeline: not a fence on a context's own ring. */
+static int global_fence(const HvGpu3dReq *q) {
+#ifdef HV_VENUS
+    if (q->ring) return 0;
+#endif
+    return q->fenced != 0;
+}
 
 static int virgl_active(const HvVirtioGpu *g) { return g->ops3d && (g->vio.driver_features & F_VIRGL); }
 
@@ -350,7 +377,13 @@ static HvVgpuPend *pend_new(HvVirtioGpu *g, const uint8_t *hdr, const HvVirtqEle
         memcpy(p->hdr, hdr, HDR_LEN);
         p->req.fenced = (get32(hdr + 4) & FLAG_FENCE) != 0;
         p->req.fence_id = get64(hdr + 8);
-        p->req.ctx_id = p->order = get32(hdr + 16);
+        p->order = p->req.ctx_id = get32(hdr + 16);
+#ifdef HV_VENUS
+        if (p->req.fenced && (get32(hdr + 4) & FLAG_RING_IDX) && (g->vio.driver_features & F_CONTEXT_INIT) && hdr[20] < MAX_RINGS) {
+            p->req.ring = hdr[20] + 1u;
+            p->order |= (uint64_t)p->req.ring << 32;
+        }
+#endif
     }
     return p;
 }
@@ -487,6 +520,9 @@ static uint32_t cmd_ctx_create(HvVirtioGpu *g, const HvVirtqElem *e, const uint8
     }
     memcpy(p->data, req + 32, nlen);
     p->req.data = p->data, p->req.len = nlen;
+#ifdef HV_VENUS
+    if (g->vio.driver_features & F_CONTEXT_INIT) p->req.ctx_init = get32(req + 28) & 0xff;
+#endif
     for (int i = 0; i < HV_VGPU_MAX_CTX; i++)
         if (!g->ctx[i]) {
             g->ctx[i] = id;
@@ -556,6 +592,9 @@ static uint32_t queue_transfer(HvVirtioGpu *g, const HvVirtqElem *e, const uint8
                                HvGpu3dBox b, uint64_t offset, uint32_t level, uint32_t stride, uint32_t layer_stride,
                                HvVgpuPend **out) {
     if (!r3->has_backing) return RESP_ERR_UNSPEC;
+#ifdef HV_VENUS
+    if (r3->blob) return RESP_ERR_UNSPEC; /* shared memory: nothing to copy */
+#endif
     if (!box_ok(r3, &b, level)) return RESP_ERR_INVALID_PARAMETER;
     if (offset > r3->backing_len) return RESP_ERR_INVALID_PARAMETER;
     if (b.w && b.h && b.d) { /* the first byte of the last row must be in the backing; the renderer checks the rest */
@@ -645,11 +684,122 @@ static uint32_t attach_3d(HvVirtioGpu *g, const HvVirtqElem *e, const uint8_t *r
     return QUEUED;
 }
 
+#ifdef HV_VENUS
+static int blobs_active(const HvVirtioGpu *g) { return virgl_active(g) && (g->vio.driver_features & F_BLOB); }
+
+/* Host memory (or guest pages) named by a context's own id; the size is all the device knows of it. */
+static uint32_t cmd_create_blob(HvVirtioGpu *g, const HvVirtqElem *e, const uint8_t *req, HvVgpuPend **out) {
+    uint32_t ctx = get32(req + 16), id = get32(req + 24), mem = get32(req + 28), flags = get32(req + 32), n = get32(req + 36);
+    uint64_t blob_id = get64(req + 40), size = get64(req + 48), total = 0;
+    if (!ctx_or_none(g, ctx)) return RESP_ERR_INVALID_CONTEXT_ID;
+    if (!id || hv_virtio_gpu_resource(g, id) || hv_virtio_gpu_res3d(g, id)) return RESP_ERR_INVALID_RESOURCE_ID;
+    if (!size || size > MAX_BLOB || mem < 1 || mem > 3 || n > HV_VGPU_MAX_ENTRIES || (mem != 2) != (n != 0)) return RESP_ERR_INVALID_PARAMETER;
+    if (g->nres3d >= HV_VGPU_MAX_RES3D || n > HV_VGPU_MAX_BACKING3D - g->backing3d) return RESP_ERR_OUT_OF_MEMORY;
+    if (readable_len(e) < 56 + (uint64_t)n * 16) return RESP_ERR_UNSPEC;
+    HvVgpuRes3d *r = calloc(1, sizeof *r);
+    HvVgpuPend *p = r ? pend_new(g, req, e, HV_GPU3D_CREATE_BLOB, (uint64_t)n * sizeof(HvGpu3dRange), 0) : NULL;
+    uint8_t *list = n ? malloc((size_t)n * 16) : NULL;
+    uint32_t status = p && (!n || list) ? RESP_OK_NODATA : RESP_ERR_OUT_OF_MEMORY;
+    if (status == RESP_OK_NODATA && n) {
+        p->ranges = calloc(n, sizeof *p->ranges);
+        r->pieces = calloc(n, sizeof *r->pieces);
+        if (!p->ranges || !r->pieces) status = RESP_ERR_OUT_OF_MEMORY;
+        else if (hv_virtq_read(&g->vio, e, 56, list, n * 16) != n * 16) status = RESP_ERR_UNSPEC;
+    }
+    for (uint32_t i = 0; status == RESP_OK_NODATA && i < n; i++) {
+        uint64_t addr = get64(list + 16 * i);
+        uint32_t len = get32(list + 16 * i + 8);
+        void *ptr = len && addr <= UINT64_MAX - len ? hv_phys_ptr(g->vio.m, addr, len) : NULL;
+        HvRam *ram = ptr ? hv_ram_lookup(g->vio.m, addr) : NULL;
+        if (!ram || ram->readonly || ram == g->win_ram) status = RESP_ERR_UNSPEC; /* the window's pages change under a user */
+        else p->ranges[i] = (HvGpu3dRange){ptr, len, addr}, r->pieces[i] = (HvVgpuPiece){addr, total, len}, total += len;
+    }
+    if (status == RESP_OK_NODATA && n && total < size) status = RESP_ERR_INVALID_PARAMETER;
+    free(list);
+    if (status != RESP_OK_NODATA) {
+        if (r) free(r->pieces);
+        free(r);
+        if (p) pend_free(p);
+        return status;
+    }
+    p->req.res_id = id, p->req.blob_mem = mem, p->req.blob_flags = flags, p->req.blob_id = blob_id, p->req.blob_size = size;
+    p->req.ranges = p->ranges, p->req.nranges = n;
+    p->gen = ++g->gen3d;
+    r->gen = r->attach_gen = p->gen, r->id = id, r->target = T_BUFFER;
+    r->blob = 1, r->blob_size = size, r->has_backing = n != 0, r->npieces = n, r->backing_len = total;
+    g->backing3d += n;
+    HvVgpuRes3d **head = &g->res3d[(id * 2654435761u) >> 22];
+    r->next = *head;
+    *head = r;
+    g->nres3d++;
+    *out = p;
+    return QUEUED;
+}
+
+static uint32_t cmd_map_blob(HvVirtioGpu *g, const HvVirtqElem *e, const uint8_t *req, HvVgpuPend **out) {
+    HvVgpuRes3d *r = hv_virtio_gpu_res3d(g, get32(req + 24));
+    uint64_t off = get64(req + 32), base = hv_pci_bar_addr(&g->vio.pci, WIN_BAR);
+    if (!r || !r->blob) return RESP_ERR_INVALID_RESOURCE_ID;
+    if (r->mapped || !base || base % HV_VGPU_WINDOW) return RESP_ERR_UNSPEC;
+    if (off % WIN_PAGE || off > HV_VGPU_WINDOW || r->blob_size > HV_VGPU_WINDOW - off) return RESP_ERR_INVALID_PARAMETER;
+    HvVgpuPend *p = pend_new(g, req, e, HV_GPU3D_MAP_BLOB, 0, 0);
+    if (!p) return RESP_ERR_OUT_OF_MEMORY;
+    /* The guest placed the BAR before its driver bound, and touches the window only after this answer. */
+    __atomic_store_n(&g->win_ram->pa, base, __ATOMIC_RELEASE);
+    p->req.res_id = r->id, p->req.ctx_id = 0, p->req.blob_size = r->blob_size, p->req.map_at = g->win + off, p->req.map_info = &p->map_info;
+    p->gen = r->gen;
+    r->mapped = 1, r->map_off = off;
+    *out = p;
+    return QUEUED;
+}
+
+static uint32_t cmd_unmap_blob(HvVirtioGpu *g, const HvVirtqElem *e, const uint8_t *req, HvVgpuPend **out) {
+    HvVgpuRes3d *r = hv_virtio_gpu_res3d(g, get32(req + 24));
+    if (!r || !r->blob) return RESP_ERR_INVALID_RESOURCE_ID;
+    if (!r->mapped) return RESP_ERR_UNSPEC;
+    HvVgpuPend *p = pend_new(g, req, e, HV_GPU3D_UNMAP_BLOB, 0, 0);
+    if (!p) return RESP_ERR_OUT_OF_MEMORY;
+    p->req.res_id = r->id, p->req.ctx_id = 0;
+    r->mapped = 0;
+    *out = p;
+    return QUEUED;
+}
+
+/* A blob as the scanout: the command brings the shape that the resource lacks. */
+static uint32_t cmd_scanout_blob(HvVirtioGpu *g, const HvVirtqElem *e, const uint8_t *req, int *wake, HvVgpuPend **out) {
+    HvVgpuRect rect = get_rect(req + 24);
+    uint32_t id = get32(req + 44), w = get32(req + 48), h = get32(req + 52), format = get32(req + 56);
+    uint32_t stride = get32(req + 64), offset = get32(req + 80);
+    if (get32(req + 40) != 0) return RESP_ERR_INVALID_SCANOUT_ID;
+    HvVgpuRes3d *r = hv_virtio_gpu_res3d(g, id);
+    if (!r || !r->blob) return RESP_ERR_INVALID_RESOURCE_ID;
+    if (!format_ok(format) || !w || !h || w > HV_VGPU_MAX_DIM || h > HV_VGPU_MAX_DIM || !rect_inside(rect, w, h) || rect.width < 16 ||
+        rect.height < 16 || stride < (uint64_t)w * 4 || offset + (uint64_t)stride * (h - 1) + (uint64_t)w * 4 > r->blob_size)
+        return RESP_ERR_INVALID_PARAMETER;
+    HvVgpuPend *p = pend_new(g, req, e, HV_GPU3D_SCANOUT_BLOB, 0, 0);
+    if (!p) return RESP_ERR_OUT_OF_MEMORY;
+    p->req.res_id = id, p->req.ctx_id = 0, p->req.width = w, p->req.height = h, p->req.format = format, p->req.stride = stride, p->req.offset = offset;
+    r->width = w, r->height = h, r->format = format;
+    g->scanout_res = 0;
+    g->scanout3d_res = id, g->scanout3d = rect;
+    scanout_all_dirty(g);
+    *wake = 1;
+    *out = p;
+    return QUEUED;
+}
+#endif
+
 /* The commands that are 3D or name a 3D resource. 1 if handled: status is QUEUED (*out is set) or an error. */
 static int try_3d(HvVirtioGpu *g, const HvVirtqElem *e, const uint8_t *req, uint32_t type, uint32_t *status, int *wake,
                   HvVgpuPend **out) {
     HvVgpuRes3d *r;
     switch (type) {
+#ifdef HV_VENUS
+    case CMD_RESOURCE_CREATE_BLOB: *status = cmd_create_blob(g, e, req, out); return 1;
+    case CMD_RESOURCE_MAP_BLOB: *status = cmd_map_blob(g, e, req, out); return 1;
+    case CMD_RESOURCE_UNMAP_BLOB: *status = cmd_unmap_blob(g, e, req, out); return 1;
+    case CMD_SET_SCANOUT_BLOB: *status = cmd_scanout_blob(g, e, req, wake, out); return 1;
+#endif
     case CMD_CTX_CREATE: *status = cmd_ctx_create(g, e, req, out); return 1;
     case CMD_CTX_DESTROY: *status = cmd_ctx_destroy(g, e, req, out); return 1;
     case CMD_CTX_ATTACH:
@@ -723,7 +873,7 @@ static int try_3d(HvVirtioGpu *g, const HvVirtqElem *e, const uint8_t *req, uint
 static int answer_must_wait(HvVirtioGpu *g, uint32_t ctx, int fenced) {
     pthread_mutex_lock(&g->cmu);
     int any = 0;
-    for (HvVgpuPend *p = g->phead; p && !any; p = p->next) any = p->order == ctx || (fenced && p->req.fenced);
+    for (HvVgpuPend *p = g->phead; p && !any; p = p->next) any = p->order == ctx || (fenced && global_fence(&p->req));
     pthread_mutex_unlock(&g->cmu);
     return any;
 }
@@ -740,14 +890,14 @@ static void complete_3d(HvVirtioGpu *g) {
     pthread_mutex_lock(&g->cmu);
     for (HvVgpuPend *p = g->phead, *nx; p; p = nx) {
         nx = p->next;
-        uint32_t h = (p->order * 2654435761u) % HOLD_SLOTS;
-        while (held[h] && held[h] != (uint64_t)p->order + 1) h = (h + 1) % HOLD_SLOTS;
+        uint32_t h = (((uint32_t)p->order ^ (uint32_t)(p->order >> 32) * 31) * 2654435761u) % HOLD_SLOTS;
+        while (held[h] && held[h] != p->order + 1) h = (h + 1) % HOLD_SLOTS;
         int ctx_held = held[h] != 0;
         if (!ctx_held && nheld >= HOLD_SLOTS - 1) { /* table full: keep the rest in order for the next tick */
             full = 1;
             break;
         }
-        if (p->done && !ctx_held && !(p->req.fenced && fence_held)) {
+        if (p->done && !ctx_held && !(global_fence(&p->req) && fence_held)) {
             if (p->prev) p->prev->next = p->next;
             else g->phead = p->next;
             if (p->next) p->next->prev = p->prev;
@@ -760,8 +910,8 @@ static void complete_3d(HvVirtioGpu *g) {
             g->pend_bytes -= p->bytes;
         } else {
             if (!held[h]) nheld++;
-            held[h] = (uint64_t)p->order + 1;
-            if (p->req.fenced) fence_held = 1;
+            held[h] = p->order + 1;
+            if (global_fence(&p->req)) fence_held = 1;
         }
     }
     if (full) __atomic_store_n(&g->kick, 1, __ATOMIC_RELEASE);
@@ -783,18 +933,30 @@ static void complete_3d(HvVirtioGpu *g) {
                 HvVgpuRes3d *r = hv_virtio_gpu_res3d(g, p->req.res_id);
                 if (r && r->attach_gen == p->gen && r->has_backing) res3d_drop_backing(g, r);
             }
+#ifdef HV_VENUS
+            else if (p->req.type == HV_GPU3D_CREATE_BLOB || p->req.type == HV_GPU3D_MAP_BLOB) {
+                HvVgpuRes3d *r = hv_virtio_gpu_res3d(g, p->req.res_id);
+                if (r && r->gen == p->gen && p->req.type == HV_GPU3D_MAP_BLOB) r->mapped = 0;
+                else if (r && r->gen == p->gen) res3d_remove(g, p->req.res_id);
+            }
+#endif
             pthread_mutex_unlock(&g->mu);
         }
         if (p->nwritten && p->resp == RESP_OK_NODATA)
             for (uint32_t i = 0; i < p->nwritten; i++) hv_dma_written(g->vio.m, p->ranges[i].gpa, p->ranges[i].len);
         if (p->e) {
-            uint8_t resp[HDR_LEN] = {0};
+            uint8_t resp[HDR_LEN + 8] = {0};
+            uint32_t len = HDR_LEN;
             put32(resp, p->resp);
             if (p->req.fenced) {
                 put32(resp + 4, FLAG_FENCE);
                 memcpy(resp + 8, p->hdr + 8, 12);
             }
-            uint32_t written = hv_virtq_write(&g->vio, p->e, 0, resp, HDR_LEN);
+#ifdef HV_VENUS
+            if (p->req.ring) put32(resp + 4, FLAG_FENCE | FLAG_RING_IDX), resp[20] = p->hdr[20];
+            if (p->req.type == HV_GPU3D_MAP_BLOB && p->resp == RESP_OK_NODATA) put32(resp, RESP_OK_MAP_INFO), put32(resp + HDR_LEN, p->map_info), len += 8;
+#endif
+            uint32_t written = hv_virtq_write(&g->vio, p->e, 0, resp, len);
             hv_virtq_push(&g->vio, CTRLQ, p->e, written);
             pushed = 1;
         }
@@ -884,11 +1046,28 @@ int hv_virtio_gpu_set_3d(HvVirtioGpu *g, const HvGpu3dOps *ops, void *renderer) 
     g->vio.features &= ~F_VIRGL;
     g->vio.driver_features &= g->vio.features;
     put32(g->vio.config + CFG_NUM_CAPSETS, 0);
+#ifdef HV_VENUS
+    g->vio.features &= ~(F_BLOB | F_CONTEXT_INIT);
+#endif
     if (!ops) return 0;
+#ifdef HV_VENUS
+    if (ops->blobs && !g->win) { /* once a machine: a RAM region cannot be taken back */
+        void *win = mmap(NULL, HV_VGPU_WINDOW, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+        if (win == MAP_FAILED) return -1;
+        if (hv_machine_add_ram(g->vio.m, WIN_PA_NONE, HV_VGPU_WINDOW, win, 0) != 0) {
+            munmap(win, HV_VGPU_WINDOW);
+            return -1;
+        }
+        g->win = win;
+        g->win_ram = hv_ram_lookup(g->vio.m, WIN_PA_NONE);
+        hv_virtio_add_shm(&g->vio, WIN_SHM_ID, WIN_BAR, HV_VGPU_WINDOW);
+    }
+    if (ops->blobs) g->vio.features |= F_BLOB | F_CONTEXT_INIT;
+#endif
     for (uint32_t i = 0; i < HV_VGPU_MAX_CAPSETS; i++) {
         uint32_t id, version, size;
         if (ops->capset_info(renderer, i, &id, &version, &size)) break;
-        if (!id || !version || !size || size > HV_VGPU_MAX_CAPSET_SIZE) return -1;
+        if (!id || (!version && id <= 2) || !size || size > HV_VGPU_MAX_CAPSET_SIZE) return -1;
         g->caps[g->ncaps].id = id, g->caps[g->ncaps].version = version, g->caps[g->ncaps].size = size;
         g->ncaps++;
     }
@@ -924,6 +1103,12 @@ static uint32_t request_len(const HvVirtioGpu *g, uint32_t type) {
     case CMD_TRANSFER_TO_HOST_3D: return 72;
     case CMD_TRANSFER_FROM_HOST_3D: return 72;
     case CMD_SUBMIT_3D: return 32;
+#ifdef HV_VENUS
+    case CMD_RESOURCE_CREATE_BLOB: return blobs_active(g) ? 56 : 0;
+    case CMD_SET_SCANOUT_BLOB: return blobs_active(g) ? 96 : 0;
+    case CMD_RESOURCE_MAP_BLOB: return blobs_active(g) ? 40 : 0;
+    case CMD_RESOURCE_UNMAP_BLOB: return blobs_active(g) ? 32 : 0;
+#endif
     default: return 0;
     }
 }
@@ -1168,6 +1353,9 @@ int hv_virtio_gpu_destroy(HvVirtioGpu *g) {
     pthread_mutex_destroy(&g->mu);
     pthread_mutex_destroy(&g->cmu);
     pthread_cond_destroy(&g->ccv);
+#ifdef HV_VENUS
+    if (g->win) munmap(g->win, HV_VGPU_WINDOW); /* no CPU runs any more */
+#endif
     free(g);
     return 1;
 }

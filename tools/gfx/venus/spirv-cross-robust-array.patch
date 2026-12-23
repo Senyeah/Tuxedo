@@ -1,0 +1,48 @@
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index 2b291113..f3c38861 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -10197,9 +10197,43 @@ void CompilerMSL::access_chain_internal_append_index(std::string &expr, uint32_t
+ 			bool is_runtime_array = is_runtime_size_array(*type);
+ 			bool is_fixed_array = is_array(*type) && !is_runtime_array;
+ 
++			// An index into an array of buffers picks a descriptor: the size of a buffer does not bound it.
++			// After it, the size "reference" of the variable is a pointer, so it takes the same index.
++			string size_index;
++			auto *var_type = &get_variable_data_type(*var);
++			if (is_array(*var_type) && !is_var_runtime_size_array(*var))
++			{
++				for (auto *t = var_type; is_array(*t); t = &get<SPIRType>(t->parent_type))
++				{
++					if (t->self == type->self)
++					{
++						CompilerGLSL::access_chain_internal_append_index(expr, base, type, flags, access_chain_is_arrayed, index);
++						return;
++					}
++				}
++				auto open = expr.find_first_of('[');
++				for (size_t i = open, depth = 0; i < expr.size(); i++)
++				{
++					if (expr[i] == '[')
++						depth++;
++					else if (expr[i] == ']' && --depth == 0)
++					{
++						size_index = expr.substr(open, i - open + 1);
++						break;
++					}
++				}
++			}
++
+ 			if (is_runtime_array || (is_fixed_array && !index_is_literal))
+ 			{
+ 				string count_expr = get_robust_buffer_array_length(*type, var->self);
++				if (!size_index.empty())
++				{
++					string size_expr = to_buffer_size_expression(var->self);
++					auto at = count_expr.find(size_expr);
++					if (at != string::npos)
++						count_expr.insert(at + size_expr.size(), size_index);
++				}
+ 				string idx_expr = to_unpacked_expression(index, register_expression_read);
+ 
+ 				// Create clamped index: min(idx, max(count - 1, 0))

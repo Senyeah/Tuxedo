@@ -70,5 +70,9 @@ void hv_virtio_config_changed(HvVirtio *v);
 uint32_t hv_virtq_read(HvVirtio *v, const HvVirtqElem *e, uint32_t off, void *buf, uint32_t len);
 uint32_t hv_virtq_write(HvVirtio *v, const HvVirtqElem *e, uint32_t off, const void *buf, uint32_t len);
 uint32_t hv_virtq_writable(const HvVirtqElem *e);
+#ifdef HV_VENUS
+/* A shared memory region (virtio 1.2, 4.1.4.7) that fills BAR `bar`, a 64-bit one. One per device. */
+void hv_virtio_add_shm(HvVirtio *v, uint8_t id, int bar, uint64_t size);
+#endif
 
 #endif

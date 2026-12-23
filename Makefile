@@ -9,6 +9,13 @@ GFX ?=
 ifndef GFX_ROOT
 GFX_ROOT := $(or $(patsubst %/.git,%,$(shell git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)),$(CURDIR))/build/gfx
 endif
+# VENUS=1 (with GFX=1): the Vulkan prototype, off by default. Its virglrenderer comes from tools/gfx/build-venus.sh; see tools/gfx/venus.
+VENUS ?=
+ifneq ($(VENUS),)
+VENUS_ROOT ?= $(CURDIR)/build/gfx-vk
+GFX_DIR ?= $(VENUS_ROOT)/macos
+CFLAGS += -DHV_VENUS=1
+endif
 GFX_DIR ?= $(GFX_ROOT)/macos
 ANGLE_COMMIT := $(shell sed -n 's/^ANGLE_COMMIT=//p' tools/gfx/versions.env)
 GFX_LIBS = $(addprefix $(GFX_DIR)/lib/,libvirglrenderer.a libepoxy.a libEGL.a libGLESv2.a)
@@ -79,7 +86,7 @@ $(B)/mmu.o: core/mmu.c core/*.h host/*.h $(B)/.gfx-stamp | $(B)
 	$(CC) $(CFLAGS) -mgeneral-regs-only -c $< -o $@
 # -DHV_GFX changes host/vm.o: every object follows GFX through a stamp, so a GFX and a plain build never mix in one B or IB.
 $(B)/.gfx-stamp: FORCE | $(B)
-	@echo 'GFX=$(GFX)' | cmp -s - $@ || echo 'GFX=$(GFX)' > $@
+	@echo 'GFX=$(GFX)$(if $(VENUS), VENUS=$(VENUS))' | cmp -s - $@ || echo 'GFX=$(GFX)$(if $(VENUS), VENUS=$(VENUS))' > $@
 .PHONY: FORCE
 FORCE:
 $(B)/%.o: core/%.c core/*.h host/*.h $(B)/.gfx-stamp | $(B)
@@ -521,9 +528,9 @@ IOS_SDK = $(shell xcrun --sdk iphoneos --show-sdk-path)
 IOS_CC = xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isysroot $(IOS_SDK)
 # ios/deps/include/slirp first when it holds libslirp's headers (they are all the engine takes from there).
 IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/deps,$(HOME)/Documents/Coding/Husk/build/ios-arm64/sysroot)
-IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp $(if $(GFX),-DHV_GFX=1)
+IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp $(if $(GFX),-DHV_GFX=1) $(if $(VENUS),-DHV_VENUS=1)
 IB = build/ios
-IOS_GFX_DIR ?= $(GFX_ROOT)/ios
+IOS_GFX_DIR ?= $(if $(VENUS),$(VENUS_ROOT),$(GFX_ROOT))/ios
 IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/hoststat.c host/insights.c host/jit_region.c host/disk.c host/vm.c host/linux_boot.c host/status.c host/sound.c $(IOS_NET) host/net_forward.c host/dns_proxy.c host/share.c host/additions.c host/safe_path.c host/fs_server.c host/secrets.c host/audio_mac.c host/hvsparse.c \
           $(wildcard devices/*.c)
 # hvcodec, for a machine's Video encode setting. The app links VideoToolbox for it (ios/project.yml).
@@ -532,7 +539,7 @@ IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/
 
 $(IB)/.gfx-stamp: FORCE
 	@mkdir -p $(IB)
-	@echo 'GFX=$(GFX)' | cmp -s - $@ || echo 'GFX=$(GFX)' > $@
+	@echo 'GFX=$(GFX)$(if $(VENUS), VENUS=$(VENUS))' | cmp -s - $@ || echo 'GFX=$(GFX)$(if $(VENUS), VENUS=$(VENUS))' > $@
 $(IB)/core/mmu.o: core/mmu.c core/*.h host/*.h devices/*.h $(IB)/.gfx-stamp
 	@mkdir -p $(dir $@)
 	$(IOS_CC) $(IOS_CFLAGS) -mgeneral-regs-only -c $< -o $@

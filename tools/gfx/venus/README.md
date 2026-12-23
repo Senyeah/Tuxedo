@@ -1,0 +1,58 @@
+# Vulkan prototype
+
+A Linux guest gets Vulkan through Venus, and desktop OpenGL through Zink on top of it. The results, the design and the plan are in [docs/gl4-vulkan-research.md](../../../docs/gl4-vulkan-research.md). The app does not use any of this, and a build without `VENUS=1` contains none of it.
+
+## Run it on the Mac
+
+It needs the libraries of `tools/gfx/build-deps.sh` (read only) and Xcode.
+
+```sh
+tools/gfx/build-venus.sh macos                                  # MoltenVK and virglrenderer into build/gfx-vk, about 3 minutes
+make GFX=1 VENUS=1 B=build/venus build/venus/tuxvm
+/bin/cp -c "$MAIN/build/linux/debian-desktop.img" my.img        # a clone: the guest installs packages
+tools/gfx/venus/run-guest.py my.img                             # vulkaninfo, a checked Vulkan triangle, checked OpenGL drawings
+```
+
+`MAIN` is the main checkout. `run-guest.py` needs a network for its first run, because the image has no `mesa-vulkan-drivers`.
+
+Two environment variables control the `VENUS=1` tool when it runs with `--gpu-accel`:
+
+| Variable | Effect |
+|---|---|
+| `HV_GPU_VENUS=1` | Offers Venus to the guest next to virgl. Without it the tool behaves as a `GFX=1` build |
+| `VKR_VULKAN_LIBRARY=PATH` | The host's Vulkan driver, a `.dylib`. Without it the renderer looks for `libvulkan.dylib`, then `libMoltenVK.dylib` |
+
+`HV_VIRGL_VERBOSE=1` also prints the messages of the Venus server.
+
+In the guest, one program uses Zink with `MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink`. For a whole desktop, export both from a file in `/etc/profile.d` and write `gles2` to `/etc/tux/renderer`. KWin also needs Mesa 26.1.6 from `trixie-backports`.
+
+## iOS
+
+```sh
+tools/gfx/build-venus.sh ios
+make ios-lib GFX=1 VENUS=1 IB=build/ios-venus IOS_DEPS=/opt/homebrew
+```
+
+The result links into one arm64 binary with MoltenVK and the render server inside. It has not run on a device.
+
+## Files
+
+| File | Content |
+|---|---|
+| `../build-venus.sh` | Builds both libraries at the commits in `../versions.env` |
+| `moltenvk-zink.patch` | `VK_EXT_depth_clip_enable`, the geometry shader limits, and logic operations on mesh pipelines |
+| `spirv-cross-robust-array.patch` | Buffer bounds checks for an array of storage buffers, which Zink uses for every one |
+| `virglrenderer-venus.patch` | Import of a shared resource as device memory, which every compositor needs, and a driver chosen by path or used without the Vulkan loader |
+| `run-guest.py`, `guest/` | The check and its programs |
+
+## KosmicKrisp
+
+Nothing here builds it. This is what was done by hand on 24/12/2026:
+
+1. Clone Mesa at `MESA_KK_COMMIT` and apply the diffs of merge requests 44221 and 44928.
+2. Give Meson an LLVM 22 with libclc and the SPIR-V translator (conda-forge has all of them). They build Mesa's shader tools only, and the driver does not link LLVM.
+3. Configure with `-Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dllvm=enabled -Dmesa-clc=enabled -Dinstall-mesa-clc=true -Dprecomp-compiler=enabled -Dinstall-precomp-compiler=true` and a minimum system of macOS 26.
+4. Run `ninja src/compiler/spirv/vtn_asm.y.c` before the full build. Without it a parallel build stops, because a dependency on that file is missing.
+5. For iOS, apply UTM's patch and configure a second build with `-Dllvm=disabled -Dmesa-clc=system -Dprecomp-compiler=system`, with the tools of the first build on the path.
+
+Point `VKR_VULKAN_LIBRARY` at `libvulkan_kosmickrisp.dylib`. `MESA_KK_EXPERIMENTAL=custom_border` turns on border colours.

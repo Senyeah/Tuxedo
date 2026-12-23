@@ -350,3 +350,20 @@ uint32_t hv_virtq_writable(const HvVirtqElem *e) {
         if (e->seg[s].write) n += e->seg[s].len;
     return n;
 }
+
+#ifdef HV_VENUS
+void hv_virtio_add_shm(HvVirtio *v, uint8_t id, int bar, uint64_t size) {
+    uint32_t len = (uint32_t)size, hi = (uint32_t)(size >> 32);
+    uint8_t *c = v->pci.config + 0x90; /* after the notify capability at 0x70 */
+    memset(c, 0, 24);
+    c[0] = 0x09;
+    c[2] = 24;
+    c[3] = 8;
+    c[4] = (uint8_t)bar;
+    c[5] = id;
+    memcpy(c + 12, &len, 4);
+    memcpy(c + 20, &hi, 4);
+    v->pci.config[0x71] = 0x90;
+    hv_pci_add_bar(&v->pci, bar, size, 1);
+}
+#endif
