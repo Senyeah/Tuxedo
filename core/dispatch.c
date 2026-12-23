@@ -472,7 +472,11 @@ static int wait_for_interrupt(HvCpu *cpu) {
     if (!m->tick) return -1; /* nothing could ever wake us */
     uint64_t now = mach_absolute_time();
     uint64_t cap = wfi_cap(cpu);
-    uint64_t wait_ticks = deadline && deadline > now ? deadline - now : cap; /* the counter runs at 24 MHz */
+    if (deadline && deadline <= now) { /* it came between the tick and here: a sleep would run to the cap */
+        m->tick(m, cpu);
+        return 0;
+    }
+    uint64_t wait_ticks = deadline ? deadline - now : cap; /* the counter runs at 24 MHz */
     if (wait_ticks > cap) wait_ticks = cap;
     uint64_t t0 = mach_absolute_time();
     /* Sleep until the next timer event or until a device thread has work for us. */

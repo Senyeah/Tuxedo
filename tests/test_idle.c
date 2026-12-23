@@ -2,6 +2,7 @@
 #include "dispatch.h"
 #include "machine.h"
 
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -18,9 +19,11 @@ static void check(const char *what, int ok) {
     if (!ok) { fprintf(stderr, "FAIL: %s\n", what); failures++; }
 }
 
+static _Atomic int late; /* CPU 1's timer is due as the tick returns: a few counts later it is in the past */
+
 static uint64_t tick(HvMachine *m, HvCpu *cpu) {
-    (void)m, (void)cpu;
-    return 0; /* no timer is armed */
+    (void)m;
+    return cpu->index == 1 && atomic_load(&late) ? mach_absolute_time() : 0; /* 0: no timer is armed */
 }
 
 static void *run_cpu(void *arg) { return (void *)(intptr_t)hv_run(arg); }
@@ -78,6 +81,14 @@ int main(void) {
         check("a wake-up ends a long sleep", n < 200);
         usleep((useconds_t)(i * 370));
     }
+
+    atomic_store(&late, 1);
+    hv_cpu_wake(&cpus[1]);
+    usleep(20000);
+    uint64_t c1 = __atomic_load_n(&cpus[1].icount, __ATOMIC_RELAXED);
+    usleep(50000);
+    check("a timer that comes due on the way to sleep is not slept through", __atomic_load_n(&cpus[1].icount, __ATOMIC_RELAXED) - c1 > 100);
+    atomic_store(&late, 0);
 
     n0 = naps(0);
     hv_machine_wake(&machine);
