@@ -33,7 +33,7 @@ class Steps(unittest.TestCase):
         with mock.patch.object(tp, "say", lambda s: did.append(s)), \
                 mock.patch.object(tp, "log_out", lambda: did.append("log_out")), \
                 mock.patch.object(tp, "run", lambda cmd, t, **k: (did.append(" ".join(cmd)), (rc, ""))[1]), \
-                mock.patch.object(tp, "sysrq", lambda: did.append("sysrq")), \
+                mock.patch.object(tp.os, "sync", lambda: None), mock.patch.object(tp, "sysrq", lambda: did.append("sysrq")), \
                 mock.patch.object(tp.time, "sleep", lambda s: did.append(s)):
             tp.turn_off()
         return did
@@ -41,10 +41,12 @@ class Steps(unittest.TestCase):
     def test_every_step_in_order(self):
         self.assertEqual(self.turn_off(), [
             "asked", "logout", "log_out", "stopping", "systemctl --no-block --no-wall --ignore-inhibitors poweroff", tp.STOP_S,
-            "forced", "systemctl --no-wall --force poweroff", tp.FORCE_S, "sysrq"])
+            "forced", "systemctl kill --signal=KILL user.slice system.slice", "systemctl --no-wall --force poweroff", tp.FORCE_S, "sysrq"])
 
-    def test_a_refused_power_off_is_forced_with_no_wait(self):
-        self.assertNotIn(tp.STOP_S, self.turn_off(rc=1))
+    def test_a_refusal_by_logind_goes_to_systemd_and_units_keep_their_time(self):
+        did = self.turn_off(rc=1)
+        i = did.index("systemctl --no-block --job-mode=replace-irreversibly start poweroff.target")
+        self.assertEqual(did[i + 1:i + 3], [tp.STOP_S, "forced"])
 
     def test_a_systemctl_that_hangs_is_forced(self):
         self.assertIn("systemctl --no-wall --force poweroff", self.turn_off(rc=None))

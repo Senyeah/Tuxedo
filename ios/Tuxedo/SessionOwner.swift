@@ -905,6 +905,7 @@ final class SessionOwner: ObservableObject {
         }
         MachinePreview.saveNow(for: m)
         typing = false
+        HardwareKeys.releaseAll() // a held key would spoil the engine's Ctrl-Alt-Del
         tux_vm_shutdown()
         core.send(.askShutdown(now: ProcessInfo.processInfo.systemUptime))
         shutdownOverdue = false

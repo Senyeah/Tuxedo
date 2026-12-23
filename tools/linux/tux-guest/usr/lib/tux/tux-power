@@ -16,7 +16,7 @@ PORT = int(os.environ.get("TUX_POWER_PORT", "80"))
 BUSES = "/run/user/*/bus"
 LOGOUT_S = 6
 STOP_S = 15
-FORCE_S = 30
+FORCE_S = 10
 
 
 def log(*a):
@@ -45,6 +45,8 @@ def run(cmd, timeout, **kw):
     """The exit status and the output; None for a program that did not end in time or did not start."""
     try:
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=max(timeout, 0.1), **kw)
+        if r.returncode:
+            log(f"{cmd[0]}: {r.stderr.strip()}")
         return r.returncode, r.stdout
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         log(f"{cmd[0]}: {e}")
@@ -97,10 +99,14 @@ def turn_off():
     say("logout")
     log_out()
     say("stopping")
-    rc, _ = run(["systemctl", "--no-block", "--no-wall", "--ignore-inhibitors", "poweroff"], 5)
-    if rc == 0:
-        time.sleep(STOP_S)
+    if run(["systemctl", "--no-block", "--no-wall", "--ignore-inhibitors", "poweroff"], 5)[0] != 0:
+        # logind can refuse root too (an inhibitor, a shutdown already on its way); systemd itself does not
+        run(["systemctl", "--no-block", "--job-mode=replace-irreversibly", "start", "poweroff.target"], 5)
+    time.sleep(STOP_S)
     say("forced")
+    os.sync()
+    # systemd-shutdown waits up to 90 s for a process that ignores SIGTERM. This service is in neither slice.
+    run(["systemctl", "kill", "--signal=KILL", "user.slice", "system.slice"], 5)
     run(["systemctl", "--no-wall", "--force", "poweroff"], 10)
     time.sleep(FORCE_S)
     log("power: sysrq")

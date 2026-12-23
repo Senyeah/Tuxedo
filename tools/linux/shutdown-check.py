@@ -13,7 +13,8 @@ system must need no journal recovery. The image needs KDE Plasma for the Plasma 
 
   plasma    the desktop is up                    locked    the screen is locked
   inhibit   a program blocks shutdown            hung      KWin, plasmashell and ksmserver are stopped (SIGSTOP)
-  slowunit  a service that never ends its stop   console   right after the console login
+  slowunit  a service that never ends its stop   stubborn  the same, and it ignores SIGTERM to the end
+  console   right after the console login
   bootN     N seconds after the start (boot0: at once)
 """
 import argparse
@@ -35,6 +36,8 @@ STATES = {
     "inhibit": "sudo systemd-run -q --unit=tux-inhibit systemd-inhibit --what=shutdown:handle-power-key --mode=block sleep 9999",
     "hung": "sudo pkill -STOP kwin_wayland; sudo pkill -STOP plasmashell; sudo pkill -STOP ksmserver",
     "slowunit": "sudo systemd-run -q --unit=tux-slow -p KillSignal=SIGCONT -p TimeoutStopSec=600 sleep 9999",
+    "stubborn": "sudo systemd-run -q --unit=tux-stubborn -p KillSignal=SIGCONT -p TimeoutStopSec=600 "
+                "sh -c 'trap \"\" TERM HUP INT; while :; do sleep 1; done'",
     "console": "true",
 }
 
@@ -119,10 +122,11 @@ def one(args, state, run, work, share):
         g = Guest(args, disk, log + "-after", share)
         try:
             g.login()
-            n = g.sh("sudo dmesg | grep -c 'EXT4-fs.*recovery'").split()[-1]
         finally:
             g.stop()
-        good, note = n == "0", ", file system clean" if n == "0" else ", FILE SYSTEM NEEDED RECOVERY"
+        boot = open(log + "-after.console", errors="replace").read()  # the initrd's fsck repairs before the kernel's mount can say so
+        good = ": clean," in boot and "recovering journal" not in boot
+        note = ", file system clean" if good else ", FILE SYSTEM NEEDED RECOVERY"
     os.remove(disk)
     print(f"{'ok  ' if good else 'FAIL'} {state} {run + 1}: {f'off in {took:.1f} s' if took else f'still on after {args.limit} s'}, "
           f"{why}{note} ({steps})", flush=True)
@@ -132,7 +136,7 @@ def one(args, state, run, work, share):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--image", required=True, help="a disk image with Plasma; the run uses a clone")
-    ap.add_argument("--states", default="plasma,locked,inhibit,hung,slowunit,console,boot0,boot3,boot6")
+    ap.add_argument("--states", default="plasma,locked,inhibit,hung,slowunit,stubborn,console,boot0,boot3,boot6")
     ap.add_argument("--runs", type=int, default=1, help="runs of each state")
     ap.add_argument("--limit", type=int, default=75, help="seconds until Linux must be off")
     ap.add_argument("--recovery", action="store_true", help="boot again and look for a journal recovery")

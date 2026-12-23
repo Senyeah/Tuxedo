@@ -12,8 +12,8 @@ at once and does these steps, each with a time limit:
 | Step | What it does | Limit |
 | --- | --- | --- |
 | `logout` | Plasma saves its session and closes its windows (`org.kde.Shutdown.logout`) | 6 s |
-| `stopping` | `systemctl --ignore-inhibitors poweroff` | 15 s |
-| `forced` | `systemctl --force poweroff`: no unit is waited for, processes end, file systems are unmounted | 30 s |
+| `stopping` | `systemctl --ignore-inhibitors poweroff`. If logind refuses, systemd itself starts `poweroff.target` | 15 s |
+| `forced` | sync, SIGKILL to what is left, `systemctl --force poweroff`: no unit is waited for, file systems are unmounted | 10 s |
 | | the kernel's SysRq: sync, remount read only, power off | |
 
 It reports each step with `POST /.tux/power`. It has no `Conflicts=shutdown.target`, so it lives through the shutdown that it
@@ -25,7 +25,13 @@ watches. No step cuts the power while a file system is mounted for writing.
 | --- | --- | --- |
 | 0 s and 5 s | the power key | logind turns off a guest with no desktop. The second press reaches logind when the desktop took the first and then ended. |
 | 10 s | SysRq-R, then Ctrl-Alt-Del | SysRq-R gives the keyboard back to the kernel, also when the desktop hangs. systemd starts a clean restart. It does not ask logind, so an inhibitor cannot refuse it. |
-| 26 s, then each 16 s | the same with ten presses | More than seven in 2 s is systemd's forced restart (`CtrlAltDelBurstAction`). It still unmounts the file systems. |
+| 26 s | the same with eight presses | More than seven in 2 s is systemd's forced restart (`CtrlAltDelBurstAction`). It still unmounts the file systems. |
+| 42 s, then each 16 s | SysRq-S, SysRq-U, SysRq-B | The kernel writes everything, makes the file systems read only, and restarts. |
+
+The forced form is sent once, with no press too many. After systemd has handed over to `systemd-shutdown`, the kernel restarts
+at once on Ctrl-Alt-Del, with the file systems still mounted. For the same reason each Ctrl-Alt-Del comes after a SysRq-S.
+
+If the helper answered and the machine is still on 45 s later, the host goes straight to the last row.
 
 The host does not start a guest that restarts after Shut Down: `hv_power_requested` makes the restart count as off.
 
@@ -128,7 +134,7 @@ make test-linux-shutdown SHUTDOWN_ARGS="--image FILE --recovery"  # a real guest
 
 `tools/linux/shutdown-check.py` triggers each shutdown the way the app does, in these states: Plasma, locked, inhibited, a
 desktop that hangs, a service that never stops, the console only, and three points of the boot. With `--recovery` it boots the
-disk again and fails if the file system needed its journal.
+disk again and fails if `fsck` in the initrd had to replay the journal.
 
 ## Validation
 

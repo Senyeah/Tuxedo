@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The app's Shut Down (host/power.c): a guest whose helper waits gets no key; any other guest gets the key twice, then
-   Ctrl-Alt-Del, then its forced form until it is off; a helper that goes quiet loses its turn. */
+   Ctrl-Alt-Del, then its forced form once, then the kernel's restart; a helper that goes quiet loses its turn. */
 #include "power.h"
 
 #include <pthread.h>
@@ -23,7 +23,7 @@ static void run(int ms) {
     last_at = -1;
     for (int t = 0; t < ms; t += 500) {
         HvPowerAct a = hv_power_tick(500);
-        if (a != HV_POWER_NONE) pressed[n++] = a == HV_POWER_KEY ? 'k' : a == HV_POWER_CHORD ? 'c' : 'f', last_at = t + 500;
+        if (a != HV_POWER_NONE) pressed[n++] = a == HV_POWER_KEY ? 'k' : a == HV_POWER_CHORD ? 'c' : a == HV_POWER_BURST ? 'f' : 'l', last_at = t + 500;
     }
     pressed[n] = 0;
 }
@@ -54,7 +54,7 @@ int main(void) {
     check("then the key again and Ctrl-Alt-Del", strcmp(pressed, "kc"), 0);
     check("Ctrl-Alt-Del at 10 s", last_at, 10000);
     run(48000);
-    check("then the forced form, each 16 s", strcmp(pressed, "fff"), 0);
+    check("then the forced form once and the last step", strcmp(pressed, "fll"), 0);
 
     hv_power_reset();
     check("a new machine has no request", hv_power_requested(), 0);
@@ -68,14 +68,14 @@ int main(void) {
     run(4500);
     check("no key while the helper has its time", (long)strlen(pressed), 0);
     check("asked", post("asked\n"), 0);
-    run(59500);
+    run(44500);
     check("no key while the helper works", (long)strlen(pressed), 0);
     check("stopping", post("stopping"), 0);
     check("the stage", hv_power_stage(), HV_POWER_STOPPING);
     post("asked");
     check("the stage does not go back", hv_power_stage(), HV_POWER_STOPPING);
     run(1000);
-    check("a helper that did not finish: the key", strcmp(pressed, "k"), 0);
+    check("a helper that did not finish: the last step", strcmp(pressed, "l"), 0);
 
     hv_power_reset();
     hv_power_wait(0, 0, &seq);
@@ -90,7 +90,7 @@ int main(void) {
     hv_power_request();
     run(500);
     post("asked"); /* a helper that came up during the boot */
-    run(59000);
+    run(44000);
     check("a late helper stops the keys", (long)strlen(pressed), 0);
 
     check("an unknown word is refused", post("reboot"), -1);

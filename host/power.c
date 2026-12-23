@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The policy behind the app's Shut Down (power.h). A guest with tux-power is asked over the share server. Any other
    guest gets the power key, twice: a desktop takes the first for a prompt, and the second reaches logind when the desktop
-   has ended. Then comes Ctrl-Alt-Del, which systemd obeys whatever a desktop or an inhibitor says, and last its forced form. */
+   has ended. Then comes Ctrl-Alt-Del, which systemd obeys whatever a desktop or an inhibitor says, then once its
+   forced form, and last the kernel's own restart after a remount read only. A helper that failed goes to that last step. */
 #include "power.h"
 
 #include <pthread.h>
@@ -56,10 +57,10 @@ HvPowerAct hv_power_tick(int ms) {
     HvPowerAct act = HV_POWER_NONE;
     pthread_mutex_lock(&mu);
     if (requested && (left -= ms) <= 0) {
-        static const HvPowerAct plan[] = {HV_POWER_KEY, HV_POWER_KEY, HV_POWER_CHORD, HV_POWER_BURST};
+        static const HvPowerAct plan[] = {HV_POWER_KEY, HV_POWER_KEY, HV_POWER_CHORD, HV_POWER_BURST, HV_POWER_LAST};
         act = plan[step];
         left = act == HV_POWER_KEY ? HV_POWER_STEP_MS : HV_POWER_STOP_MS;
-        if (step < 3) step++;
+        if (step < 4) step++;
     }
     pthread_mutex_unlock(&mu);
     return act;
@@ -86,7 +87,7 @@ int hv_power_guest_post(const char *text, size_t len) {
         if (strlen(names[i]) != len || memcmp(names[i], text, len) != 0) continue;
         pthread_mutex_lock(&mu);
         if (requested && (int)stage < i) {
-            if (stage == HV_POWER_IDLE) left = HV_POWER_HELPER_MS;
+            if (stage == HV_POWER_IDLE) left = HV_POWER_HELPER_MS, step = 4;
             stage = (HvPowerStage)i;
         }
         pthread_mutex_unlock(&mu);

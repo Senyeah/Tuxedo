@@ -998,26 +998,41 @@ static void hid_key(uint8_t usage, int down) {
     usleep(30000);
 }
 
-/* SysRq-R first: it takes the keyboard back from a desktop, also from one that hangs. More than seven presses in 2 s
-   are systemd's forced restart (CtrlAltDelBurstAction), which still unmounts the file systems. */
+/* The kernel's own keys (Debian's kernel.sysrq permits these): they work whatever a desktop does with the keyboard. */
+enum { SYSRQ_B = 0x05, SYSRQ_R = 0x15, SYSRQ_S = 0x16, SYSRQ_U = 0x18 };
+static void sysrq(uint8_t letter) {
+    enum { ALT = 0xe2, PRINT = 0x46 };
+    hid_key(ALT, 1), hid_key(PRINT, 1), hid_key(letter, 1);
+    hid_key(letter, 0), hid_key(PRINT, 0), hid_key(ALT, 0);
+}
+
+/* R takes the keyboard back from a desktop. S comes first because the kernel restarts at once on this key when
+   systemd has handed over to systemd-shutdown. */
 static void press_ctrl_alt_del(int times) {
-    enum { R = 0x15, SYSRQ = 0x46, DEL = 0x4c, CTRL = 0xe0, ALT = 0xe2 };
-    static const uint8_t unraw[] = {ALT, SYSRQ, R};
-    for (int i = 0; i < 3; i++) hid_key(unraw[i], 1);
-    for (int i = 3; i-- > 0;) hid_key(unraw[i], 0);
+    enum { DEL = 0x4c, CTRL = 0xe0, ALT = 0xe2 };
+    sysrq(SYSRQ_R), sysrq(SYSRQ_S);
+    usleep(500000);
     hid_key(CTRL, 1), hid_key(ALT, 1);
     while (times--) hid_key(DEL, 1), hid_key(DEL, 0);
     hid_key(ALT, 0), hid_key(CTRL, 0);
+}
+
+static void press_last(void) {
+    sysrq(SYSRQ_S), usleep(1000000);
+    sysrq(SYSRQ_U), usleep(3000000); /* read only from here: the restart cannot cut a write */
+    if (!atomic_load(&input_stopping)) sysrq(SYSRQ_B);
 }
 
 #define POWER_TICK_MS 500
 static void power_tick(void *gen) {
     if (atomic_load(&input_stopping) || (uintptr_t)gen != atomic_load(&power_gen)) return;
     HvPowerAct act = hv_vm_paused() ? HV_POWER_NONE : hv_power_tick(POWER_TICK_MS);
-    if (act != HV_POWER_NONE) fprintf(stderr, "tuxvm: power: %s\n", act == HV_POWER_KEY ? "power key" : act == HV_POWER_CHORD ? "Ctrl-Alt-Del" : "Ctrl-Alt-Del, forced");
+    static const char *const names[] = {NULL, "power key", "Ctrl-Alt-Del", "Ctrl-Alt-Del, forced", "sync, read only, restart"};
+    if (act != HV_POWER_NONE) fprintf(stderr, "tuxvm: power: %s\n", names[act]);
     if (act == HV_POWER_KEY) power_now(NULL);
     if (act == HV_POWER_CHORD) press_ctrl_alt_del(1);
-    if (act == HV_POWER_BURST) press_ctrl_alt_del(10);
+    if (act == HV_POWER_BURST) press_ctrl_alt_del(8); /* the eighth in 2 s is systemd's forced restart; a ninth would reach the kernel */
+    if (act == HV_POWER_LAST) press_last();
     dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, POWER_TICK_MS * (int64_t)NSEC_PER_MSEC), pointer_queue(), gen, power_tick);
 }
 

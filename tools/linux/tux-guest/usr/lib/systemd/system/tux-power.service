@@ -10,6 +10,7 @@ ExecStart=/usr/lib/tux/tux-power
 Restart=always
 RestartSec=2
 OOMScoreAdjust=-900
+Slice=-.slice
 
 [Install]
 WantedBy=sysinit.target

@@ -8,12 +8,12 @@
    GET /.tux/power?since=N (long poll, 120 s): "off 0" or "off 1", for tux-power in the guest.
    POST /.tux/power: the helper's stage, one word of hv_power_stage_name. */
 
-typedef enum { HV_POWER_NONE, HV_POWER_KEY, HV_POWER_CHORD, HV_POWER_BURST } HvPowerAct;
+typedef enum { HV_POWER_NONE, HV_POWER_KEY, HV_POWER_CHORD, HV_POWER_BURST, HV_POWER_LAST } HvPowerAct;
 typedef enum { HV_POWER_IDLE, HV_POWER_ASKED, HV_POWER_LOGOUT, HV_POWER_STOPPING, HV_POWER_FORCED } HvPowerStage;
 
 /* Milliseconds of running time (a paused machine does not count). */
 #define HV_POWER_ANSWER_MS 5000 /* a helper that waits for news answers by then */
-#define HV_POWER_HELPER_MS 60000 /* and a helper that answered has the machine off by then */
+#define HV_POWER_HELPER_MS 45000 /* and a helper that answered has the machine off by then */
 #define HV_POWER_STEP_MS 5000   /* after a key, for a guest with no helper */
 #define HV_POWER_STOP_MS 16000  /* after Ctrl-Alt-Del: systemd stops its units */
 
