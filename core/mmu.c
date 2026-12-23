@@ -481,8 +481,9 @@ static void ijc_clear_page(HvCpu *cpu, uint64_t page, int kernel, uint64_t salt,
 /* The page may hold cached branch targets even if its TLB entry is gone: forget
    them, if the filters say it has any. */
 /* remote: another CPU doing it (hv_tlbi_drop_remote_va): returns 0 instead of
-   starting the user half over, which only cpu itself may do. */
-static int ijc_drop_va(HvCpu *cpu, uint64_t va, int asid, int remote) {
+   starting the user half over, which only cpu itself may do, and sets *ran if cpu
+   may be running code from the page (its fetch entry can be gone while a loop chained in the page runs). */
+static int ijc_drop_va(HvCpu *cpu, uint64_t va, int asid, int remote, int *ran) {
     int kernel = (va >> 55) & 1;
     HvMachine *m = cpu->m;
     HvPerCpu *p = cpu->pc_state;
@@ -512,6 +513,7 @@ static int ijc_drop_va(HvCpu *cpu, uint64_t va, int asid, int remote) {
         }
         if (drop) {
             if (remote && !kernel && asid < 0) return 0;
+            if (ran && (kernel || asid == current_asid(cpu))) *ran = 1;
             m->stats.reset_why[kernel ? 3 : 2]++;
             uint64_t page = va & ~((1ull << HV_TLB_PAGE_BITS) - 1);
             if (kernel) ijc_clear_page(cpu, page, 1, cpu->ijc_salt[1], !remote);
@@ -523,7 +525,7 @@ static int ijc_drop_va(HvCpu *cpu, uint64_t va, int asid, int remote) {
 }
 
 void hv_ijc_drop_va(HvCpu *cpu, uint64_t va, int asid) {
-    ijc_drop_va(cpu, va, asid, 0);
+    ijc_drop_va(cpu, va, asid, 0, NULL);
 }
 
 static void stash_drop_va(HvPerCpu *p, uint64_t va, int asid);
@@ -767,7 +769,7 @@ int hv_tlbi_drop_remote_va(HvCpu *target, uint64_t va, int asid) {
     /* Its cached branch targets in the page too: a cache fill checks the TLB
        entry first (hv_ijc_fill_checked), so one after this sees it gone, and one
        during it changed ijc_seq. */
-    if (!ijc_drop_va(target, va, asid, 1)) return -1; /* only target can do it: no use trying again */
+    if (!ijc_drop_va(target, va, asid, 1, &fetched)) return -1; /* only target can do it: no use trying again */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     int ok = walks_elsewhere(target, s1, __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST), va, 1) && /* no fill of it in between */
              __atomic_load_n(&p->ijc_seq, __ATOMIC_SEQ_CST) == c1;
@@ -810,7 +812,7 @@ int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int a
     }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     for (uint64_t i = 0; i < npages; i++)
-        if (!ijc_drop_va(target, va + (i << HV_TLB_PAGE_BITS), asid, 1)) return -1;
+        if (!ijc_drop_va(target, va + (i << HV_TLB_PAGE_BITS), asid, 1, &fetched)) return -1;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     int ok = walks_elsewhere(target, s1, __atomic_load_n(&p->walk_seq, __ATOMIC_SEQ_CST), va, npages) &&
              __atomic_load_n(&p->ijc_seq, __ATOMIC_SEQ_CST) == c1;
