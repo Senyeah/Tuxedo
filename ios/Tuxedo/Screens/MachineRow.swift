@@ -11,7 +11,7 @@ struct MachinePicture: View {
         ZStack {
             Rectangle().fill(.quaternary)
             if allowed, let image = ThumbnailCache.shared.image(at: MachinePreview.file(for: machine)) {
-                Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+                Color.clear.overlay(alignment: .top) { Image(uiImage: image).resizable().aspectRatio(contentMode: .fill) }.clipped()
             } else {
                 Image(systemName: "terminal").font(.system(size: glyphSize)).foregroundStyle(.secondary)
             }

@@ -148,7 +148,7 @@ private struct FakeSheetAnchor: View {
         Color.clear.sheet(isPresented: Binding(get: { session.panelShown }, set: { _ in })) {
             FirstStartPanel(session: session)
         }
-        .overlay(alignment: .bottom) { FirstStartReopen(session: session) }
+        .overlay(alignment: .top) { FirstStartReopen(session: session) }
     }
 }
 

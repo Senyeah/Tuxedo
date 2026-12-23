@@ -66,6 +66,11 @@ final class ThumbnailCache {
         cache.setObject(Entry(image, Date()), forKey: key)
         return image
     }
+
+    func forget(_ url: URL) {
+        let key = url.path as NSString
+        cache.removeObject(forKey: key)
+    }
 }
 
 /// What Start asks Readiness. The real one reads Readiness; a debug build can stand in for a slow or failing connect.

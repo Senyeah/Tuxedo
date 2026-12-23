@@ -182,6 +182,7 @@ enum MachinePreview {
     private static func write(to url: URL, height: Int) {
         guard let image = capture(width: 640, height: height), let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.8) else { return }
         try? data.write(to: url, options: .atomic)
+        ThumbnailCache.shared.forget(url)
     }
 }
 

@@ -30,7 +30,7 @@ struct RowDisplay: Equatable {
         case .settingUp: text = "Setting up"; spinner = true
         case .updatingAdditions: text = "Updating Tuxedo Additions"; spinner = true
         case .locked: text = "Locked"; symbol = "lock.fill"; tone = .warn
-        case .stoppedUnexpectedly: text = "Stopped unexpectedly"; symbol = "exclamationmark.triangle.fill"; tone = .warn
+        case .stoppedUnexpectedly: text = "Stopped by itself"; symbol = "exclamationmark.triangle.fill"; tone = .warn
         case .waitingWiFi: text = "Waiting for Wi-Fi"
         case .waitingInternet: text = "Waiting for the internet"
         case .waitingStorage: text = "Waiting for storage space"

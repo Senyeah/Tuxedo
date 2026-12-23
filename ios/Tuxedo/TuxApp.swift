@@ -53,10 +53,12 @@ struct RootView: View {
     var body: some View {
         ZStack {
             MachinesScreen()
+                .accessibilityHidden(running != nil || start.progress != nil)
             if let running {
                 SessionView(machine: running) { controller.running = nil }
                     .id(running.id) // another machine is another screen
                     .environment(\.colorScheme, .dark) // still dark while it fades out over a light page
+                    .accessibilityHidden(start.progress != nil)
                     .transition(.opacity)
                     .zIndex(1)
             }

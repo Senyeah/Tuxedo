@@ -45,7 +45,8 @@ struct HomeCard: View {
         return ZStack {
             Rectangle().fill(.quaternary)
             if let picture {
-                Color.clear.overlay { Image(uiImage: picture).resizable().scaledToFill() }.clipped()
+                // A tall phone screen: its top says more than its middle
+                Color.clear.overlay(alignment: .top) { Image(uiImage: picture).resizable().scaledToFill() }.clipped()
                     .accessibilityElement()
                     .accessibilityLabel("Last picture of \(machine.name)")
             } else {

@@ -31,16 +31,22 @@ struct MachinePageSheet: View {
     let id: UUID
     @Environment(\.dynamicTypeSize) private var type
     @State private var fit: CGFloat = 640
+    @State private var span: PageFitKey.Span?
+    @State private var pageUp = true
     @State private var detent = PresentationDetent.height(640)
 
     var body: some View {
         NavigationStack {
             MachinePage(id: id, context: .session)
+                .onAppear { pageUp = true }
+                .onDisappear { pageUp = false }
         }
-        .onPreferenceChange(PageFitKey.self) { span in
+        .onPreferenceChange(PageFitKey.self) { span = $0 }
+        .task(id: span) { // once it stands still: a page that moves away measures wrong
             guard let span, span.bottom > span.top else { return }
+            try? await Task.sleep(nanoseconds: 250_000_000)
             let height = (span.bottom - span.top + 44).rounded()
-            guard abs(height - fit) > 1 else { return }
+            guard !Task.isCancelled, pageUp, abs(height - fit) > 1 else { return }
             if detent != .large { detent = .height(height) }
             fit = height
         }

@@ -359,13 +359,16 @@ struct SessionView: View {
     }
 
     @ViewBuilder private func notices(full: CGSize, top: CGFloat) -> some View {
+        // At the top: the bar's controls and a prompt line are at the bottom
+        FirstStartReopen(session: owner.firstStart)
+            .position(x: full.width / 2, y: top + 24)
         if pointerRefused {
             toast("Make Tuxedo full screen to use the trackpad or mouse as the machine's", "cursorarrow.rays", full: full)
-                .position(x: full.width / 2, y: top + 40)
+                .position(x: full.width / 2, y: top + (owner.firstStart.canReopen ? 84 : 40))
         }
         if let folderNotice, !hidesGuest {
             toast(folderNotice, "folder", full: full)
-                .position(x: full.width / 2, y: top + (pointerRefused ? 110 : 56))
+                .position(x: full.width / 2, y: top + (pointerRefused ? 110 : 56) + (owner.firstStart.canReopen ? 44 : 0))
         }
     }
 
@@ -422,7 +425,7 @@ struct SessionView: View {
 
     /// The whole screen, small, with where the zoomed view is on it.
     private func zoomMap(_ z: (screen: CGRect, visible: CGRect)) -> some View {
-        let width: CGFloat = 112, height = width / layoutAspect
+        let width = min(112, 112 * layoutAspect), height = width / layoutAspect // 112 on the longer side
         let part = shownPart(z)
         let left = (z.visible.minX - z.screen.minX) / z.screen.width * width
         let top = (z.visible.minY - z.screen.minY) / z.screen.height * height

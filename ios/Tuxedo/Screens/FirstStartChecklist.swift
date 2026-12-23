@@ -201,9 +201,11 @@ struct SetupPage: View {
         return StageRow(title: row.title, state: state, note: note.isEmpty ? nil : note, time: time)
     }
 
-    private var copyButton: some View {
-        WideButton(FirstStartText.copy, symbol: "doc.on.doc", kind: .plain) { UIPasteboard.general.string = content.log.joined(separator: "\n") }
-            .disabled(content.log.isEmpty)
+    /// Absent with no log: a disabled one turns black on a glass sheet.
+    @ViewBuilder private var copyButton: some View {
+        if !content.log.isEmpty {
+            WideButton(FirstStartText.copy, symbol: "doc.on.doc", kind: .plain) { UIPasteboard.general.string = content.log.joined(separator: "\n") }
+        }
     }
 
     // MARK: Buttons
@@ -322,7 +324,7 @@ struct FirstStartPanel: View {
     }
 }
 
-/// The sheet of first-start setup over the session screen, and a small control to open it again after Close.
+/// The sheet of first-start setup over the session screen.
 struct FirstStartHost: ViewModifier {
     @ObservedObject var owner: SessionOwner
     @ObservedObject var session: FirstStartSession
@@ -338,7 +340,6 @@ struct FirstStartHost: ViewModifier {
                 FirstStartPanel(session: session, showConsole: { owner.consoleChoice = .console }, forceStop: { owner.forceStop() },
                                 restart: { Self.restartGuest(owner) })
             }
-            .overlay(alignment: .bottom) { FirstStartReopen(session: session) }
     }
 
     /// The same shut down and start again as the machine list's: the machine asks Linux to shut down, then starts.
@@ -359,8 +360,7 @@ struct FirstStartReopen: View {
                 Text(runner.panel == .failure ? FirstStartText.sheetTitle : runner.counter).padding(.horizontal, 6)
             }
             .tuxGlass()
-            .controlSize(.large)
-            .padding(.bottom, 12)
+            .controlSize(.regular)
         }
     }
 }
