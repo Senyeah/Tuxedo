@@ -645,6 +645,35 @@ static void pred_stat(HvCpu *cpu, const HvMemOp *op, uint64_t va, uint64_t pc, i
     }
 }
 
+/* A misaligned LDAPUR or STLUR: one access if it lies in 16 bytes (LSE2), else the alignment fault. */
+static int do_misaligned_ordered(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_t pc) {
+    if ((va & 15) + op->bytes > 16) return alignment_fault(cpu, va, op->store, pc);
+    uint64_t pa, v = op->store ? gpr(cpu, op->rt) : 0;
+    uint32_t fsc = hv_mmu_access(cpu, va, op->store ? HV_ACC_WRITE : HV_ACC_READ, el, &pa);
+    if (fsc) {
+        hv_raise_abort(cpu, 0, va, fsc, op->store, fsc >= 0x14 && fsc <= 0x17, pc);
+        return 1;
+    }
+    HvRam *ram = hv_ram_lookup(cpu->m, pa);
+    void *host = hv_phys_ptr(cpu->m, pa, op->bytes);
+    if (!host) return alignment_fault(cpu, va, op->store, pc); /* Device memory */
+    if (op->store && ram->readonly) return 0;
+    if (op->store) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (op->bytes == 8) __asm__ volatile("str %0, [%1]" ::"r"(v), "r"(host) : "memory");
+        else if (op->bytes == 4) __asm__ volatile("str %w0, [%1]" ::"r"(v), "r"(host) : "memory");
+        else __asm__ volatile("strh %w0, [%1]" ::"r"(v), "r"(host) : "memory");
+        hv_dma_written(cpu->m, pa, op->bytes);
+        return 0;
+    }
+    if (op->bytes == 8) __asm__ volatile("ldr %0, [%1]" : "=r"(v) : "r"(host) : "memory");
+    else if (op->bytes == 4) __asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(host) : "memory");
+    else __asm__ volatile("ldrh %w0, [%1]" : "=r"(v) : "r"(host) : "memory");
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    set_gpr(cpu, op->rt, extend(v, op));
+    return 0;
+}
+
 int hv_mem_emulate(HvCpu *cpu, uint32_t insn, uint64_t pc) {
     if (cpu->pc_state) cpu->pc_state->st.access_pc = pc;
     HvMemOp op;
@@ -694,6 +723,7 @@ int hv_mem_emulate(HvCpu *cpu, uint32_t insn, uint64_t pc) {
         break;
     default: {
         if (op.align && (va & (op.bytes - 1))) return alignment_fault(cpu, va, op.store, pc);
+        if (op.kind == HV_MEM_ORDERED && (va & (op.bytes - 1))) return do_misaligned_ordered(cpu, &op, va, el, pc);
         int pair = op.kind == HV_MEM_PAIR;
         uint32_t esize = 1u << op.size;
         uint8_t buf[32] = {0};

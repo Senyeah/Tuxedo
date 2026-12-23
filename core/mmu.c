@@ -913,6 +913,8 @@ int hv_tlb_refill(HvCpu *cpu, uint64_t va, uint32_t flags) {
     HvWalk w;
     HvTlbEntry *e = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
     const uint64_t want = (va & ~(uint64_t)PAGE_MASK) - HV_TLB_ADJ;
+    /* There already: the check failed for its alignment, and would for ever. The helper raises the fault. */
+    if (!(flags & HV_REFILL_SP) && (write ? e->write_tag : e->read_tag) == want) return 1;
     walk_begin(cpu, va); /* around the copy as well: another CPU's TLBI of the page sees that it raced either */
     int have = (flags & HV_REFILL_SP) && (write ? e->write_tag : e->read_tag) == want;
     if (!have) {

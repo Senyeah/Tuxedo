@@ -31,6 +31,7 @@
 #include "audio_mac.h"
 #include "sound.h"
 #include "dispatch.h"
+#include "probe.h"
 #include "net_slirp.h"
 #include "status.h"
 
@@ -227,6 +228,7 @@ static int fail(char *err, size_t n, const char *msg) {
    there, for a crash report cannot. */
 static struct sigaction prior_ill, prior_bus, prior_segv;
 static void on_ill(int sig, siginfo_t *info, void *ctx) {
+    if (hv_probe_signal(sig, ctx)) return; /* the engine asked the CPU about a word */
     ucontext_t *uc = ctx;
     uint64_t pc = uc->uc_mcontext->__ss.__pc, rx = (uint64_t)(uintptr_t)m.jit.base, size = (uint64_t)m.jit.capacity * 4;
     uint64_t used = (uint64_t)m.jit.used * 4;
@@ -510,6 +512,7 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
         sigaction(SIGBUS, &ill, &prior_bus);
         sigaction(SIGSEGV, &ill, &prior_segv);
         signals_installed = 1;
+        hv_probe_enable(on_ill);
     }
     signal(SIGPIPE, SIG_IGN); /* a guest connection closing at the far end must not end the machine */
     if (c->disk && hv_disk_open(&disk, c->disk, 0, 0) != 0) return fail(err, errlen, "Cannot open the disk image.");

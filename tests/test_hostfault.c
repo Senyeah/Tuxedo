@@ -172,6 +172,15 @@ int main(void) {
             else check(cpu.esr_el1 == 0xdead && (store ? mem == 0x1122334455667788ull : cpu.x[2] == want_x), "LDAPUR or STLUR inside 16 bytes", insn);
         }
 
+    /* LDAR and STLR of a misaligned address: the alignment fault. */
+    for (int store = 0; store < 2; store++) {
+        const uint32_t code[] = {store ? 0xc89ffc22u : 0xc8dffc22u, 0x58000050, 0xd61f0200, (uint32_t)END, 0}; /* x2, [x1] */
+        reset();
+        cpu.x[1] = DATA + 0x1004;
+        run(code, 5);
+        check(cpu.esr_el1 == (0x24u << 26 | 1u << 25 | (uint32_t)store << 6 | 0x21) && cpu.far_el1 == DATA + 0x1004 && cpu.elr_el1 == CODE, "misaligned LDAR or STLR", code[0]);
+    }
+
     /* Random words of the kinds that are copied, or run on the host's copy of memory. */
     static uint32_t w[N];
     static uint8_t refused[N];

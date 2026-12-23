@@ -134,7 +134,7 @@ int hv_insn_runs(HvMachine *m, uint32_t insn) {
     static uint64_t kept[1u << 16];
     uint64_t *k = &kept[insn * 2654435761u >> 16], v = __atomic_load_n(k, __ATOMIC_RELAXED);
     if (v >> 2 == insn && v & 2) return (int)(v & 1);
-    if (m->jit.capacity <= HV_JIT_RESERVED || !ready()) return 1;
+    if (!HV_JIT_HAS_RESERVED(&m->jit) || !ready()) return 1;
     int runs = ask(m, insn);
     __atomic_store_n(k, (uint64_t)insn << 2 | 2 | (uint64_t)runs, __ATOMIC_RELAXED);
     return runs;

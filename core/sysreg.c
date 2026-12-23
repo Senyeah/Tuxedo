@@ -160,7 +160,7 @@ static int write_reg(HvCpu *cpu, uint32_t reg, uint64_t v) {
     case R(3, 0, 4, 2, 4): cpu->pstate_extra = (cpu->pstate_extra & ~(1ull << 23)) | (v & (1u << 23)); return 0;
     case R(3, 3, 4, 2, 5): cpu->pstate_extra = (cpu->pstate_extra & ~(1ull << 24)) | (v & (1u << 24)); return 0;
     case R(3, 3, 4, 2, 6): cpu->pstate_extra = (cpu->pstate_extra & ~(1ull << 12)) | (v & (1u << 12)); return 0;
-    case R(3, 3, 4, 4, 0): v &= 0x07ff9f00; __asm__ volatile("msr fpcr, %0" ::"r"(v)); return 0;
+    case R(3, 3, 4, 4, 0): v &= 0x07ff9f00 & ~(uint64_t)HV_FPCR_TRAPS; __asm__ volatile("msr fpcr, %0" ::"r"(v)); return 0;
     case R(3, 3, 4, 4, 1): v &= 0xf800009f; __asm__ volatile("msr fpsr, %0" ::"r"(v)); return 0;
     case R(3, 0, 4, 1, 0):
         if (!cpu->spsel) return -1; /* SP_EL0 is not accessible as a sysreg while it is the SP */

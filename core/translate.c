@@ -8,6 +8,7 @@
 #include "memop.h"
 #include "mmu.h"
 #include "operands.h"
+#include "probe.h"
 #include "sysreg.h"
 
 /* A block has two parts. The hot part is the code that runs every time: the translated
@@ -1024,7 +1025,7 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
         put_helper(e, pc, insn, HV_OP_MEM);
         return;
     }
-    if (casp) op.align = 1; /* a misaligned one goes to the helper, which raises the alignment fault */
+    if (casp || (op.kind == HV_MEM_ORDERED && op.mode == HV_ADDR_OFFSET)) op.align = 1; /* a misaligned one goes to the helper, which raises the alignment fault if there is one */
     int literal = op.mode == HV_ADDR_LITERAL;
     int vec_kind = op.kind == HV_MEM_VEC_MULTI || op.kind == HV_MEM_VEC_SINGLE;
     int pair = op.kind == HV_MEM_PAIR;
@@ -1586,6 +1587,13 @@ static int translate_sysreg_inline(Emit *e, uint32_t insn, uint64_t pc) {
     case SR(3, 3, 4, 4, 0): /* FPCR */
     case SR(3, 3, 4, 4, 1): /* FPSR */
         if (!fp_ok) return 0; /* traps: leave it to the helper */
+        if (!read && reg == SR(3, 3, 4, 4, 0) && rt != 31) { /* no trap enables: a trapped exception would be the host's */
+            if (is_stolen(rt)) put(e, LDR_X(6, 28, slot_of(rt)));
+            put(e, 0xd2800007u | HV_FPCR_TRAPS << 5);                                     /* movz x7, #traps */
+            put(e, 0x8a200000u | 7 << 16 | (uint32_t)(is_stolen(rt) ? 6 : rt) << 5 | 6); /* bic x6, rt, x7 */
+            put(e, (insn & ~0x1fu) | 6);
+            return 1;
+        }
         put_native_sysreg(e, insn, read);
         return 1;
     case SR(3, 3, 13, 0, 2): /* TPIDR_EL0 */
@@ -1671,6 +1679,12 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
     HvInsnKind kind = hv_classify(insn);
     if ((e->flags & HV_BLOCK_FPOFF) && kind != HV_INSN_UNDEFINED && is_fp_insn(insn)) {
         put_helper(e, pc, insn, HV_OP_FPTRAP);
+        return 1;
+    }
+    /* These run as they are, or on the host's copy of memory: a word the host refuses would end its process. */
+    if ((kind == HV_INSN_COPY || kind == HV_INSN_MEMORY || kind == HV_INSN_BARRIER) && !hv_insn_runs(e->m, insn)) {
+        put_helper(e, pc, insn, HV_OP_UNDEF);
+        put_exit(e, pc + 4);
         return 1;
     }
     switch (kind) {
@@ -1809,6 +1823,7 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
             /* Writes that change how blocks are translated already left. What is
                left to synchronise is code invalidation, which sets exit_req: the
                chainable exit checks it. */
+            put(e, 0xd50339bfu); /* dmb ishld: a flag read before it, and the exit request that came before the flag */
             if (e->no_ijc) put_exit(e, pc + 4);
             else put_branch_exit(e, pc + 4, 0);
             return 1;
