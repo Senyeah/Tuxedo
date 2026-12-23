@@ -469,9 +469,14 @@ static int wait_for_interrupt(HvCpu *cpu) {
         __asm__ volatile("clrex" ::: "memory");
     }
     pthread_mutex_lock(&p->wake_mu);
-    if (!p->wake_pending) {
-        struct timespec ts = {(time_t)(wait_ticks / 24000000), (long)(wait_ticks % 24000000) * 1000 / 24};
+    /* The host may end a sleep a quarter of its length late, 5 ms at most: a long one to a timer ends early, then a short one. */
+    uint64_t early = deadline && deadline - now <= cap && wait_ticks > 240000 ? 144000 : 0, w = wait_ticks - early;
+    while (!p->wake_pending) {
+        struct timespec ts = {(time_t)(w / 24000000), (long)(w % 24000000) * 1000 / 24};
         pthread_cond_timedwait_relative_np(&p->wake_cv, &p->wake_mu, &ts);
+        uint64_t t = mach_absolute_time();
+        if (!early || t >= deadline) break;
+        early = 0, w = deadline - t;
     }
     p->wake_pending = 0;
     pthread_mutex_unlock(&p->wake_mu);
