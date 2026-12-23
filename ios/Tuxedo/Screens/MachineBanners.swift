@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 
-/// The rows above the machines: Linux setup, chip, storage, and the notices of jobs (2-control-centre 3.1 and 3.3).
+/// The lines above the machines: chip, Linux setup and storage, one line each. The notices of jobs go below the machines.
 struct MachineBanners: View {
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var readiness = Readiness.shared
@@ -25,8 +25,6 @@ struct MachineBanners: View {
         #endif
         return c.free
     }
-    private var notices: [MachineNotice] { Self.current(machines) }
-
     /// The notices to show; a debug build can put made-up ones in their place.
     static func current(_ machines: Machines) -> [MachineNotice] {
         #if DEBUG
@@ -35,17 +33,47 @@ struct MachineBanners: View {
         return machines.notices.items
     }
 
+    private var any: Bool { Device.chipTooOld || showSetup || showLow }
+
     var body: some View {
-        if Device.chipTooOld { BannerRow(text: Device.chipTooOldText, symbol: "exclamationmark.triangle.fill", warn: true) }
-        if showSetup {
-            BannerRow(text: MachineText.setupBanner, symbol: "exclamationmark.triangle.fill", warn: true,
-                      button: MachineText.setupButton, action: { JITCoordinator.shared.showSetup = true })
+        if any {
+            Section {
+                if Device.chipTooOld { BannerRow(text: Device.chipTooOldText, symbol: "exclamationmark.triangle.fill", warn: true) }
+                if showSetup {
+                    CompactNotice(text: "Linux is not set up.", symbol: "exclamationmark.triangle.fill", button: MachineText.setupButton) {
+                        JITCoordinator.shared.showSetup = true
+                    }
+                }
+                if showLow {
+                    CompactNotice(text: "Starting needs 3 GB free. \(MachineSize.string(shownFree)) is free.", symbol: "internaldrive", button: MachineText.freeUp) {
+                        c.openStorage()
+                    }
+                }
+            }
         }
-        NoticeStack(notices: notices)
-        if showLow {
-            BannerRow(text: MachineText.lowStorage(free: shownFree), symbol: "internaldrive", warn: true,
-                      button: MachineText.freeUp, action: { c.openStorage() })
+    }
+}
+
+/// One line with its one action.
+struct CompactNotice: View {
+    let text: String
+    let symbol: String
+    let button: String
+    var action: () -> Void
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            Label {
+                Text(text).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(.orange)
+            }
+            if !type.isAccessibilitySize { Spacer(minLength: 4) }
+            Button(button, action: action).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).frame(minHeight: 44)
         }
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -89,7 +117,7 @@ struct BannerRow: View {
     }
 }
 
-/// At most two notices above the list (errors, then jobs, then successes); the rest behind one row.
+/// At most two notices below the machines (errors, then jobs, then successes); the rest behind one row.
 struct NoticeStack: View {
     let notices: [MachineNotice]
     @ObservedObject private var c = MachinesController.shared

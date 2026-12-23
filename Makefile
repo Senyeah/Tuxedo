@@ -899,6 +899,21 @@ test-list-row: $(B)/test_list_row
 	$<
 .PHONY: test-list-row
 
+# The home screen and the start screen.
+$(B)/test_home: ios/Tuxedo/MachineModel.swift ios/Tuxedo/SessionPhase.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/MachineGuard.swift ios/Tuxedo/ListRow.swift ios/Tuxedo/Screens/Home/HomeLogic.swift tests/test_home.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-home: $(B)/test_home
+	$<
+.PHONY: test-home
+
+$(B)/test_start_progress: ios/Tuxedo/SessionPhase.swift ios/Tuxedo/ReadinessMachine.swift ios/Tuxedo/JIT/JITNetworkAdvice.swift ios/Tuxedo/Screens/Home/StartProgress.swift tests/test_start_progress.swift | $(B)
+	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
+
+test-start-progress: $(B)/test_start_progress
+	$<
+.PHONY: test-start-progress
+
 $(B)/test_machine_guard: ios/Tuxedo/MachineModel.swift ios/Tuxedo/SessionPhase.swift ios/Tuxedo/MachineGuard.swift tests/test_machine_guard.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
@@ -948,7 +963,7 @@ test-list-access: $(B)/test_list_access
 	$<
 .PHONY: test-list-access
 
-test-machines-model: test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-live test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
+test-machines-model: test-home test-start-progress test-list-access test-launch-cleanup test-path-safety test-machine-model test-machine-file test-machine-live test-machine-store test-list-row test-machine-guard test-guest-memory-rule test-machine-removal test-machine-duplicate test-session-gate test-folder-policy
 .PHONY: test-machines-model
 
 # I7: the Linux catalogue, hashes, space and build checks, and the download bookkeeping.

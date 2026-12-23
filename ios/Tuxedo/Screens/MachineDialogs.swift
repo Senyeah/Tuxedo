@@ -71,9 +71,6 @@ struct MachineDialogs: ViewModifier {
             .sheet(isPresented: $c.showStorage) { StorageEntry() }
             .sheet(isPresented: $c.showNotices) { NoticesSheet() }
             .walkthroughSheet() // Settings shows it instead while it is up as a sheet
-            .sheet(item: Binding(get: { c.configure.flatMap(c.machine) }, set: { if $0 == nil { c.configure = nil } })) { m in
-                NavigationStack { MachineSettingsView(machine: m) }
-            }
             .fileImporter(isPresented: $c.showAddExisting, allowedContentTypes: [.folder]) { result in
                 if case .success(let url) = result { Machines.shared.importFolder(url) }
             }
