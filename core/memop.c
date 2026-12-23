@@ -422,6 +422,12 @@ static int rmw_target(HvCpu *cpu, uint64_t va, uint32_t bytes, int el, uint64_t 
     return 0;
 }
 
+/* After it: another CPU may have translated the old bytes again meanwhile (as hv_phys_write). */
+static void rmw_done(HvCpu *cpu, const void *host, uint64_t pa) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (host) hv_dma_written(cpu->m, pa, 1);
+}
+
 static int cas_host(void *p, int size, uint64_t *expected, uint64_t desired) {
     switch (size) {
     case 0: { uint8_t e = (uint8_t)*expected; int ok = __atomic_compare_exchange_n((uint8_t *)p, &e, (uint8_t)desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); *expected = e; return ok; }
@@ -478,6 +484,7 @@ static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_
             if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
             if (old == (s & mask) && hv_phys_write(cpu->m, pa, &desired, bytes)) goto external;
         }
+        rmw_done(cpu, host, pa);
         set_gpr(cpu, op->rs, old);
         return 0;
     }
@@ -491,6 +498,7 @@ static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_
         uint64_t n = atomic_result(op->atomic_op, size, old, s);
         if (hv_phys_write(cpu->m, pa, &n, bytes)) goto external;
     }
+    rmw_done(cpu, host, pa);
     set_gpr(cpu, op->rt, old & mask);
     return 0;
 external:
@@ -528,6 +536,7 @@ static int do_casp(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_t 
             if (hv_phys_write(cpu->m, pa, &n0, esize) || hv_phys_write(cpu->m, pa + esize, &n1, esize)) goto external;
         }
     }
+    rmw_done(cpu, host, pa);
     set_gpr(cpu, op->rs, o0);
     set_gpr(cpu, op->rs + 1, o1);
     return 0;
@@ -573,6 +582,7 @@ static int do_exclusive(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint
                                              __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
         }
     }
+    rmw_done(cpu, host, pa);
     cpu->excl_addr = ~0ull;
     set_gpr(cpu, op->rs, ok ? 0 : 1);
     return 0;
