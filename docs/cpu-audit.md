@@ -91,9 +91,15 @@ Ranked by value against risk. "Off" names the setting that brings the old way ba
 
 - **Where:** the ID registers in `devices/virt.c`.
 - **Evidence:** a protection change of 256 pages took 9 times as long as native, and each page's TLBI walked every other CPU.
-- **Fix:** the guest is offered TLBI by range. The engine handled the range forms already.
+- **Fix:** the guest is offered TLBI by range. The engine handled the range forms already, but it queued a range of more than
+  32 pages for each other CPU and waited for all of them. With 6 guest CPUs on 4 slow cores, each such range waited for a
+  CPU's thread to get a core, and `smp_shoot` took 95 s against 2.8 s before. `HV_RANGE_DROP` is now 2048: the sender drops
+  a range of up to 2048 pages itself, and queues it only for a CPU that sleeps, which it does not wait for.
 - **Result (measured):** protection changes 939 to 281 ms, and 238 to 68 ms with three other CPUs of the process running.
-- **Risk:** low. **Off:** `HV_NO_TLBI_RANGE=1`.
+  `smp_shoot` with 6 CPUs on 4 slow cores: 2.9 s before, 2.2 s after.
+- **Risk:** low.
+- **Off:** `HV_NO_TLBI_RANGE=1`, for a diagnosis only. It is not a safe way back for an engine without finding 11: there,
+  freed huge pages stayed readable and writable.
 
 ### 5. An idle guest kept the host awake
 
@@ -145,6 +151,49 @@ Ranked by value against risk. "Off" names the setting that brings the old way ba
 `knobs_init` ran only on the phone's path, so `HV_GROUPS`, `HV_NO_RAS`, `HV_SYNC_WAIT` and `HV_RANGE_DROP` did nothing on the
 Mac. Every switch is now read there too.
 
+### 11. A freed huge page stayed readable and writable
+
+- **Where:** `hv_tlbi_apply` in `core/sysreg.c`, `hv_tlbi_drop_remote_va` in `core/mmu.c`.
+- **Evidence:** a TLBI by address of a 32 MB block dropped one 16 KB page of it. Debian gives a program huge pages without
+  being asked, and without ranges it sends one TLBI for each. In a guest, about 24,000 of 24,576 pages still showed the old
+  memory after `MADV_DONTNEED`, and as many after `munmap`. A write there lands in memory that belongs to something else.
+- **Fix:** each CPU notes the blocks its TLB was filled from. A TLBI of an address or a range that touches one takes all of it,
+  unless the level hint says that it is a page.
+- **Result (measured):** 0 stale pages, with ranges and without. No cost with ranges, and up to 7% of `mprotect` without.
+- **Risk:** low. `tests/test_tlbfuzz.c` compares random page-table changes and every form of TLBI with a model without a TLB.
+
+### 12. An access could use a page just after another CPU's TLBI of it
+
+- **Where:** `hv_sysreg_sys` in `core/sysreg.c`.
+- **Evidence:** the sender dropped another CPU's entries and did not wait. If the host stopped that CPU's thread between its
+  check and its access, the access came later. With 6 CPUs on 4 slow cores, 1178 of 857,441 page protections were followed by
+  a write that should not have been possible. Upstream has the same design.
+- **Fix:** the sender waits for a CPU that had an entry for data in the page.
+- **Result (measured):** 0 late writes. No cost above the noise on fast cores. On slow cores `mprotect` took 1571 ms and not
+  1240, in a noisy run.
+- **Risk:** low. `tests/test_tlbi_late.c` stops a CPU's thread at random places. **Off:** `HV_TLBI_NOWAIT=1`.
+
+### 13. A guest program could end or stop the machine
+
+- **Where:** the TLB's check, the stack window, the branch cache and the return tables in `core/translate.c`, and
+  `hv_tlb_refill` in `core/mmu.c`.
+- **Evidence:** three kinds, each seen in a guest or a test. A load from `0x8080808080808080`, the mark of an empty entry,
+  passed the check, and the host faulted. So did a branch to an address with a process id in bits 63 to 48. An unaligned `LDAR`
+  was tried again for ever, and no interrupt could stop it.
+- **Fix:** an empty entry's mark is half the TLB away from its slot, so no address that is looked up there is near it. An empty
+  stack window has a bit in its addend that the check looks at. A branch target outside its half is not looked up. An access
+  that must be aligned is not refilled when it is not. `LDAPUR` and `STLUR` must be aligned, and `CAS` and `CASP` with reserved
+  bits are undefined.
+- **Result (measured):** the guest program gets SIGSEGV or SIGBUS. 1 to 2% more host instructions, no change in time.
+- **Risk:** low to medium: it touches each fast path. `tests/test_memfuzz.c` runs each kind of access and branch at 160 such
+  addresses.
+
+### 14. A range that ends at the top of memory was ignored
+
+- **Where:** `hv_tlbi_apply` in `core/sysreg.c`.
+- **Fix:** the loop counts from the start of the range, because its end is 0. No Linux mapping there is known.
+- **Risk:** low.
+
 ## Before and after
 
 All the changes together, measured with `engine-bench.py --ref`: 4 CPUs, the least of 6 rounds in 2 boots, in ms. The tests
@@ -182,21 +231,19 @@ Computation in registers and in memory copies runs as before. The gains are in t
 | Setting or idea | Result | Decision |
 | --- | --- | --- |
 | Long blocks (`HV_SUPERBLOCKS=1`) | 0 to 2% faster, 23% more code | Stays off |
-| Grouped accesses (`HV_GROUPS=1`) | 5 to 24% faster in some tests, `memcpy` 49% slower, 15% more code | Stays off; it also holds a checked address for longer (see the first proposal) |
+| Grouped accesses (`HV_GROUPS=1`) | 5 to 24% faster in some tests, `memcpy` 49% slower, 15% more code | Stays off; it also holds a checked address for longer |
 | Constants in registers (`HV_MOVIMM=1`) | no change | Stays off |
 | No return table (`HV_NO_RAS=1`) | program starts 8 to 11% slower | The table stays |
-| Remote range drops in one pass (`HV_RANGE_DROP=1024`) | no clear change | Stays off |
 | A copy of the TLB entry for each instruction | tight loops 21 to 37% faster, `qsort` 3%, string work 0%, and every invalidation much dearer | Not kept |
 | Two separate loads in the return path | no change | Not kept |
 
 ## Proposals
 
-1. **An access can use a page just after another CPU's TLBI of it.** `hv_tlbi_drop_remote_va` drops another CPU's TLB
-   entries without waiting for it. If the host stops that CPU's thread between its check and its access, the access happens
-   later, on a page that Linux may have given to something else. The window is a few instructions, so it is very
-   unlikely, but it would corrupt memory. Upstream has the same design. A fix must wait until the other CPU has left its
-   block, at least when its thread is off a core. That costs time at each unmap, and only a phone, where threads often lose
-   their core, can say how much.
+1. **Instructions that the host refuses.** The translator copies data processing, SIMD and floating point as they are. If the
+   host's CPU has no such instruction, it raises SIGILL and the machine ends. One unallocated word in a guest program does it,
+   and so does a jump into data. In a scan of random words, about 70% of those in the copied groups were refused. A fix must
+   check each word when it is translated, or turn the host's signal into the guest's abort. `ERET` at EL0 must also be
+   undefined; today it goes to where the last exception return went.
 2. **Waiting CPUs that sleep (`HV_SYNC_WAIT=1`).** It makes no difference on ten fast cores. With six guest CPUs on two it
    may. It needs a comparison on the phone.
 3. **Guest memory through the host's page tables.** The guest and the host both use 16 KB pages, so user memory could be
@@ -212,6 +259,9 @@ Computation in registers and in memory copies runs as before. The gains are in t
    not show it.
 7. **Fewer locks in the interrupt controller.** Each interrupt takes the GIC's lock four or five times and looks at every
    CPU each time. At 250 interrupts a second that is under 0.5% of the CPU's time (measured).
+8. **A store under way when its page becomes code.** A CPU's store that was checked before another CPU translated the page for
+   the first time lands after it, and nothing drops the translation. `tests/test_code_late.c` shows that the old instruction
+   stays in use. `lookup` must wait for each CPU that could write the page.
 
 ## Upstream
 
