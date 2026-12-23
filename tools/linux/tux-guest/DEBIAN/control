@@ -19,3 +19,4 @@ Description: Tuxedo guest tools
  the device's app, and signs in at the console as root until an account is set up. Plugs the device's
  iPad and display sound outputs in and out and keeps the default sound output in step with the device.
  Lets 1Password unlock with no password while the device's vault is open to this machine.
+ Turns Linux off when the device asks, also when a desktop or a program holds the power key.

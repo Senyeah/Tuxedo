@@ -186,6 +186,10 @@ struct SessionView: View {
                     notices(full: full, top: insets.top)
                 }
                 if hidesGuest { lockCover(layout, full) }
+                if owner.phase == .shuttingDown || owner.phase == .forceStopped {
+                    ShutdownCover(machine: machine, stopping: owner.phase == .forceStopped, close: close)
+                        .frame(width: full.width, height: full.height)
+                }
                 CameraSideProbe(left: $cameraLeft).frame(width: 0, height: 0)
                 KeyboardCatcher(active: $owner.typing, suspended: consoleShown).frame(width: 0, height: 0)
                 if state == 1 && !consoleShown && !display.isExternal {

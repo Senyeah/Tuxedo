@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "share.h"
 #include "additions.h"
+#include "power.h"
 #include "secrets.h"
 #include "sound.h"
 #include "net_slirp.h"
@@ -490,6 +491,7 @@ static const char *tempstr(int cdeg, char *buf) {
    Remote screen USB devices: rplug 0|1, rts SLOT PHASE X Y, rtsframe, rtscancel, rmouse DX DY BUTTONS WHEEL120 PAN120.
    Files folders: folder add NAME PATH ro|cow|rw, folder remove NAME, folder offline NAME, folder online NAME, folders;
    folder touch NAME (the original changed), folder export NAME and folder discard NAME (asks to the guest's helper).
+   shutdown: what the app's Shut Down does (power.h).
    Tuxedo Additions: additions DIR, additions - (eject), additions-nudge, additions-job FILE, additions-cancel; each guest event prints as "additions-event: JSON".
    --screenshot still writes the --display size, so read the size from the guest after a mode line. */
 static int virt_input(const char *line) {
@@ -538,6 +540,8 @@ static int virt_input(const char *line) {
         sound_line(line);
     } else if (!strncmp(line, "additions", 9)) {
         additions_line(line);
+    } else if (!strcmp(line, "shutdown")) {
+        hv_vm_shutdown();
     } else if (!strcmp(line, "vgpustats")) {
         HvVmGpuCounts c = hv_vm_gpu_cursor_counts();
         fprintf(stderr, "tuxvm: vgpustats cursor_updates=%llu cursor_images=%llu flushes=%llu presents=%llu\n",
@@ -958,6 +962,7 @@ static void *stdin_thread(void *unused) {
 static int stop_status(int r, int halted, const char **why) {
     if (quit_req || interrupted) return *why = quit_req ? "quit" : "interrupted", 0;
     if (halted == HV_HALT_SHUTDOWN) return *why = "guest shutdown", 0;
+    if (halted == HV_HALT_RESET && hv_power_requested()) return *why = "guest shutdown (by a restart)", 0;
     if (halted == HV_HALT_RESET) return *why = "guest restart", EXIT_RESTART;
     if (r != HV_EXIT_HALT) return *why = reason_name(r), EXIT_FAULT;
     return *why = "halted", 0;
@@ -1004,7 +1009,7 @@ static void virt_exit(int r) {
     int halted = c0 ? c0->halted : HV_HALT_NONE;
     const char *why;
     int status = stop_status(r, halted, &why);
-    if (halted == HV_HALT_RESET && !no_reboot && !quit_req && !interrupted) {
+    if (halted == HV_HALT_RESET && !hv_power_requested() && !no_reboot && !quit_req && !interrupted) {
         fprintf(stderr, "tuxvm: guest restart: building the machine again\n");
         pthread_t t;
         if (pthread_create(&t, NULL, rebuild_thread, NULL) != 0) finish("cannot rebuild the machine", EXIT_FAULT);

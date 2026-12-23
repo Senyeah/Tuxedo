@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+"""Turns Linux off when the device asks (host/power.h, /.tux/power; docs/guest-shutdown.md).
+The power key is not enough: Plasma takes it for a prompt, and logind refuses a power-off that a program inhibits.
+Each step has a time limit, and the next one needs less of the system: log out of Plasma, systemctl poweroff,
+systemctl --force poweroff (no unit is waited for; file systems are still unmounted), then the kernel's SysRq."""
+import glob
+import http.client
+import os
+import pwd
+import subprocess
+import sys
+import time
+
+HOST = os.environ.get("TUX_POWER_HOST", "10.0.2.4")
+PORT = int(os.environ.get("TUX_POWER_PORT", "80"))
+BUSES = "/run/user/*/bus"
+LOGOUT_S = 6
+STOP_S = 15
+FORCE_S = 10
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def ask(method, path, timeout, body=None):
+    c = http.client.HTTPConnection(HOST, PORT, timeout=timeout)
+    try:
+        c.request(method, path, body=body)
+        r = c.getresponse()
+        return r.status, int(r.getheader("X-Tux-Seq") or 0), r.read().decode(errors="replace")
+    finally:
+        c.close()
+
+
+def say(stage):
+    log(f"power: {stage}")
+    try:
+        ask("POST", "/.tux/power", 2, stage.encode())
+    except (OSError, http.client.HTTPException):
+        pass  # the network can be down already
+
+
+def run(cmd, timeout, **kw):
+    """The exit status and the output; None for a program that did not end in time or did not start."""
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=max(timeout, 0.1), **kw)
+        if r.returncode:
+            log(f"{cmd[0]}: {r.stderr.strip()}")
+        return r.returncode, r.stdout
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log(f"{cmd[0]}: {e}")
+        return None, ""
+
+
+def user_bus(bus, args, deadline):
+    uid = os.stat(bus).st_uid
+    user = pwd.getpwuid(uid)
+    return run(["busctl", "--user", "--timeout=3", "call", *args], deadline - time.monotonic(), user=uid, group=user.pw_gid,
+               extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": user.pw_dir, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}"})
+
+
+def has(bus, name, deadline):
+    return "true" in user_bus(bus, ["org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", name],
+                              deadline)[1]
+
+
+def log_out(limit=LOGOUT_S):
+    """Plasma saves its session and closes the windows. A desktop that hangs or waits for an answer loses its turn."""
+    deadline = time.monotonic() + limit
+    open_buses = []
+    for bus in glob.glob(BUSES):
+        try:
+            if has(bus, "org.kde.ksmserver", deadline):
+                user_bus(bus, ["org.kde.Shutdown", "/Shutdown", "org.kde.Shutdown", "logout"], deadline)
+                open_buses.append(bus)
+        except (OSError, KeyError) as e:
+            log(f"{bus}: {e}")
+    while open_buses and time.monotonic() < deadline:
+        try:
+            open_buses = [b for b in open_buses if has(b, "org.kde.KWin", deadline)]
+        except (OSError, KeyError):
+            return
+        time.sleep(0.2)
+
+
+def sysrq():
+    for key, wait in (("s", 3), ("u", 3), ("o", 5)):
+        try:
+            with open("/proc/sysrq-trigger", "w") as f:
+                f.write(key)
+        except OSError as e:
+            log(f"sysrq {key}: {e}")
+        time.sleep(wait)
+
+
+def turn_off():
+    say("asked")
+    say("logout")
+    log_out()
+    say("stopping")
+    if run(["systemctl", "--no-block", "--no-wall", "--ignore-inhibitors", "poweroff"], 5)[0] != 0:
+        # logind can refuse root too (an inhibitor, a shutdown already on its way); systemd itself does not
+        run(["systemctl", "--no-block", "--job-mode=replace-irreversibly", "start", "poweroff.target"], 5)
+    time.sleep(STOP_S)
+    say("forced")
+    os.sync()
+    # systemd-shutdown waits up to 90 s for a process that ignores SIGTERM. This service is in neither slice.
+    run(["systemctl", "kill", "--signal=KILL", "user.slice", "system.slice"], 5)
+    run(["systemctl", "--no-wall", "--force", "poweroff"], 10)
+    time.sleep(FORCE_S)
+    log("power: sysrq")
+    sysrq()
+
+
+def main():
+    seq = 0
+    while True:
+        try:
+            status, now, body = ask("GET", f"/.tux/power?since={seq}", 130)
+        except (OSError, http.client.HTTPException):
+            time.sleep(1)  # the network is not up yet, or the device closed the connection
+            continue
+        if status != 200:
+            time.sleep(600)  # a Tuxedo without this endpoint: it sends the power key
+            continue
+        seq = now
+        if body.startswith("off 1"):
+            turn_off()
+
+
+if __name__ == "__main__":
+    main()

@@ -861,6 +861,16 @@ static void test_plug_before_run(void) {
     wr32(bar + OP, 0);
 }
 
+/* Shut Down's last resort on an old guest is Ctrl-Alt-Del (host/vm.c). */
+static void test_ctrl_alt_del(void) {
+    static const uint16_t codes[] = {29, 56, 111};
+    for (int i = 0; i < 3; i++) hv_xhci_key_linux(b.usb, codes[i], 1);
+    check("Ctrl and Alt in the report", b.usb->state[0], 0x05);
+    check("Delete in the report", b.usb->state[2], 0x4c);
+    for (int i = 0; i < 3; i++) hv_xhci_key_linux(b.usb, codes[i], 0);
+    check("all let go", b.usb->state[0] | b.usb->state[2], 0);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     alarm(60);
@@ -885,6 +895,7 @@ int main(void) {
     test_touch_and_mouse();
     test_plug_before_run();
     test_repeat();
+    test_ctrl_alt_del();
     hv_virt_destroy(&b);
     hv_machine_free(&m);
     hv_disk_close(&root);

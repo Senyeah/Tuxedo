@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "hoststat.h"
 #include "tux-vm.h"
 #include "tux-ios-jit.h"
 #include "jit_region.h"
@@ -225,6 +226,7 @@ int main(void) {
     if (hv_vm_create(&virt, error, sizeof error) != 0) fprintf(stderr, "virt warm-up: %s\n", error);
     hv_vm_destroy();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{}); /* the power key's release timer runs there */
+    hv_hoststat_cpu(HV_HOSTSTAT_CPUS); /* no CPU: starts the stall watch, which stays for the process */
     usleep(100000);
     int initial_fds = fds();
     initial_threads = threads();
@@ -247,6 +249,7 @@ int main(void) {
             {"reset", FW_RESET, 0, TUX_VM_OUTCOME_RESTART, "TUX RESET\n"},
             {"host stop", FW_SPIN, 0, TUX_VM_OUTCOME_HOST_STOP, "TUX SPIN\n"},
             {"power key", FW_OFF, 1, TUX_VM_OUTCOME_SHUTDOWN, "KEY\n"},
+            {"shut down that ends in a reset", FW_RESET, 2, TUX_VM_OUTCOME_SHUTDOWN, "KEY\n"},
         };
         check("the background policy: silent pauses, sound keeps a plain machine running, acceleration always pauses",
               hv_vm_background_pauses(0, 0) && !hv_vm_background_pauses(0, 1) && hv_vm_background_pauses(1, 0) &&
@@ -300,7 +303,8 @@ int main(void) {
                     check("foreground resumes", !tux_vm_paused());
                     usleep(100000);
                     check("the key text is not out before the key", tux_vm_console_read((uint8_t *)text, sizeof text) == 0);
-                    tux_vm_power_button();
+                    if (cases[i].key == 2) tux_vm_shutdown();
+                    else tux_vm_power_button();
                     n = drain(text, sizeof text, NULL, 1, 3000);
                 } else {
                     n = drain(text, sizeof text, NULL, 1, 3000);
@@ -406,6 +410,6 @@ int main(void) {
     unlink(rom); unlink(disk); rmdir(dir);
     printf("VM lifecycle: %u threads and %u named tux-* at the start; at most %u workqueue threads after a machine (not counted)\n",
            initial_threads, initial_tux_threads, most_workqueue);
-    printf("VM lifecycle: the virt board (4 endings twice, a flood, video encode), %d failures\n", failures);
+    printf("VM lifecycle: the virt board (5 endings twice, a flood, video encode), %d failures\n", failures);
     return failures != 0;
 }

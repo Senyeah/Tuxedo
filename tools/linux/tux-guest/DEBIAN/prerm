@@ -13,7 +13,7 @@ fi
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     # An upgrade keeps it: the agent can be the one that runs the upgrade
     systemctl stop 'tux-additions-agent@*' >/dev/null 2>&1 || true
-    deb-systemd-invoke stop tux-vault-ask.socket tux-sound-bus.service tux-status.service home-tux-Tux.automount home-tux-Tux.mount tux-grow.service tux-firstboot.service tux-secrets-firewall.service tux-files.service >/dev/null || true
+    deb-systemd-invoke stop tux-vault-ask.socket tux-power.service tux-sound-bus.service tux-status.service home-tux-Tux.automount home-tux-Tux.mount tux-grow.service tux-firstboot.service tux-secrets-firewall.service tux-files.service >/dev/null || true
 fi
 if [ "$1" = remove ]; then
     /usr/lib/tux/tux-secrets-firewall remove # stopping the unit keeps the rule

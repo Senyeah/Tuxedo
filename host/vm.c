@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "additions.h"
+#include "power.h"
 #include "hoststat.h"
 #include "insights.h"
 #include "audio_mac.h"
@@ -430,6 +431,7 @@ static int create_virt(const HvVmConfig *c, uint64_t ram_size, char *err, size_t
     static const uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56}; /* QEMU's default */
     set_folders(c);
     hv_additions_reset(); /* a new machine has no media, job or events */
+    hv_power_reset();
     if (hv_virt_create(&virt, &m, cpus, ncpus, ram_size, c->disk ? &disk : NULL, mac, c->nfolders > 0 || c->fs_always) != 0)
         return fail(err, errlen, "Cannot build the machine (not enough memory for the guest's RAM?).");
     /* Before the tree: it holds the backlight's level at boot. */
@@ -972,6 +974,8 @@ void hv_vm_mouse_button(int button, int down) {
     dispatch_async_f(pointer_queue(), (void *)(intptr_t)(button << 1 | !!down), button_now);
 }
 
+static _Atomic uintptr_t power_gen; /* a tick left from an older machine ends */
+
 static void power_now(void *ctx) {
     (void)ctx;
     if (atomic_load(&input_stopping) || !devs.gpio) return;
@@ -988,6 +992,56 @@ static void power_now(void *ctx) {
 int hv_vm_power_button(void) {
     if (!machine_created || atomic_load(&input_stopping)) return 0;
     dispatch_async_f(pointer_queue(), NULL, power_now);
+    return 1;
+}
+
+static void hid_key(uint8_t usage, int down) {
+    hv_vm_key_hid(usage, down);
+    usleep(30000);
+}
+
+/* The kernel's own keys (Debian's kernel.sysrq permits these): they work whatever a desktop does with the keyboard. */
+enum { SYSRQ_B = 0x05, SYSRQ_R = 0x15, SYSRQ_S = 0x16, SYSRQ_U = 0x18 };
+static void sysrq(uint8_t letter) {
+    enum { ALT = 0xe2, PRINT = 0x46 };
+    hid_key(ALT, 1), hid_key(PRINT, 1), hid_key(letter, 1);
+    hid_key(letter, 0), hid_key(PRINT, 0), hid_key(ALT, 0);
+}
+
+/* R takes the keyboard back from a desktop. S comes first because the kernel restarts at once on this key when
+   systemd has handed over to systemd-shutdown. */
+static void press_ctrl_alt_del(int times) {
+    enum { DEL = 0x4c, CTRL = 0xe0, ALT = 0xe2 };
+    sysrq(SYSRQ_R), sysrq(SYSRQ_S);
+    usleep(500000);
+    hid_key(CTRL, 1), hid_key(ALT, 1);
+    while (times--) hid_key(DEL, 1), hid_key(DEL, 0);
+    hid_key(ALT, 0), hid_key(CTRL, 0);
+}
+
+static void press_last(void) {
+    sysrq(SYSRQ_S), usleep(1000000);
+    sysrq(SYSRQ_U), usleep(3000000); /* read only from here: the restart cannot cut a write */
+    if (!atomic_load(&input_stopping)) sysrq(SYSRQ_B);
+}
+
+#define POWER_TICK_MS 500
+static void power_tick(void *gen) {
+    if (atomic_load(&input_stopping) || (uintptr_t)gen != atomic_load(&power_gen)) return;
+    HvPowerAct act = hv_vm_paused() ? HV_POWER_NONE : hv_power_tick(POWER_TICK_MS);
+    static const char *const names[] = {NULL, "power key", "Ctrl-Alt-Del", "Ctrl-Alt-Del, forced", "sync, read only, restart"};
+    if (act != HV_POWER_NONE) fprintf(stderr, "tuxvm: power: %s\n", names[act]);
+    if (act == HV_POWER_KEY) power_now(NULL);
+    if (act == HV_POWER_CHORD) press_ctrl_alt_del(1);
+    if (act == HV_POWER_BURST) press_ctrl_alt_del(8); /* the eighth in 2 s is systemd's forced restart; a ninth would reach the kernel */
+    if (act == HV_POWER_LAST) press_last();
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, POWER_TICK_MS * (int64_t)NSEC_PER_MSEC), pointer_queue(), gen, power_tick);
+}
+
+int hv_vm_shutdown(void) {
+    if (!machine_created || atomic_load(&input_stopping)) return 0;
+    if (hv_power_request())
+        dispatch_async_f(pointer_queue(), (void *)(uintptr_t)(atomic_fetch_add(&power_gen, 1) + 1), power_tick);
     return 1;
 }
 
