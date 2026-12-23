@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include "mmu.h"
@@ -59,6 +60,12 @@ int hv_knob_set(HvMachine *m, const char *name, int value) {
             return 1;
         }
     return 0;
+}
+
+int hv_host_has(const char *feature) {
+    int v = 0;
+    size_t n = sizeof v;
+    return sysctlbyname(feature, &v, &n, NULL, 0) == 0 && v == 1;
 }
 
 /* Only features the translator handles. Host features are a superset (Apple M1 and later), so copied instructions always exist. */

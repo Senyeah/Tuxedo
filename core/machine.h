@@ -323,6 +323,7 @@ static inline HvBlock *hv_block_find(HvMachine *m, uint32_t h, uint64_t va, uint
 
 /* Bring the counters each CPU keeps (HvCpuStats, WFI) up to date in m->stats. Any thread. */
 void hv_stats_fold(HvMachine *m);
+int hv_host_has(const char *feature); /* a hw.optional.arm.* sysctl is 1 */
 HvIdRegs hv_id_regs_default(void);
 int hv_machine_init(HvMachine *m, size_t jit_bytes);
 /* The same with JIT memory the host provides (iOS: the region a debugger granted and its writable alias). */

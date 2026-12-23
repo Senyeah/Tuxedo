@@ -60,6 +60,41 @@ PROGRAM loop
     b.lt 2b
 END loop
 
+// FlagM and FlagM2: the guest's flags are the host's.
+PROGRAM flags
+    adds x0, x1, x2
+    .inst 0xd500401f            // cfinv
+    adc x3, x4, x5
+    mrs x6, nzcv
+    fcmp d1, d2
+    .inst 0xd500405f            // axflag
+    mrs x7, nzcv
+    cset x8, ls
+    fcmp d3, d3
+    .inst 0xd500405f            // axflag
+    .inst 0xd500403f            // xaflag
+    mrs x9, nzcv
+    .inst 0xba12058f            // rmif x12, #36, #15
+    mrs x10, nzcv
+    .inst 0x3a00082d            // setf8 w1
+    .inst 0xd500401f            // cfinv
+END flags
+
+// I8MM and BF16 (run only on a host that has both).
+PROGRAM matrix
+    .inst 0x4e82a420            // smmla v0.4s, v1.16b, v2.16b
+    .inst 0x6e84a463            // ummla v3.4s, v3.16b, v4.16b
+    .inst 0x4e86aca5            // usmmla v5.4s, v5.16b, v6.16b
+    .inst 0x4e829c27            // usdot v7.4s, v1.16b, v2.16b
+    .inst 0x4fa2f028            // usdot v8.4s, v1.16b, v2.4b[1]
+    .inst 0x4f22f829            // sudot v9.4s, v1.16b, v2.4b[3]
+    .inst 0x6e42fc2a            // bfdot v10.4s, v1.8h, v2.8h
+    .inst 0x6e42ec2b            // bfmmla v11.4s, v1.8h, v2.8h
+    .inst 0x2ec2fc2c            // bfmlalb v12.4s, v1.8h, v2.8h
+    .inst 0x1e63402d            // bfcvt h13, s1
+    .inst 0x0ea1682e            // bfcvtn v14.4h, v1.4s
+END matrix
+
 PROGRAM condbr
     mov x0, #0
     mov x1, #5

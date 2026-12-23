@@ -13,7 +13,7 @@ int hv_sysreg_msr(HvCpu *cpu, uint32_t insn, uint64_t pc);
 int hv_sysreg_sys(HvCpu *cpu, uint32_t insn, uint64_t pc);
 
 /* Constant registers: the translator reads them inline. */
-#define HV_CTR_EL0   0x9444c004ull /* 64-byte lines, PIPT I-cache, IDC */
+#define HV_CTR_EL0   0xb444c004ull /* 64-byte lines, PIPT I-cache, IDC and DIC: a write to code drops its translations by itself (hv_ic_ivau_drops) */
 #define HV_DCZID_EL0 4ull          /* 64-byte DC ZVA */
 #define HV_CNTFRQ    24000000ull
 

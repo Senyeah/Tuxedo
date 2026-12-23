@@ -2573,7 +2573,8 @@ static void test_create_limits(void) {
     check("create: xHCI follows", vb.usb->pci.slot, 2);
     check("create: E0PD in ID_AA64MMFR2 (no forced KPTI under KASLR)", mm.id.mmfr2 >> 60 & 15, 1);
     check("create: TLBI by range in ID_AA64ISAR0", mm.id.isar0 >> 56 & 15, 2);
-    check("create: PAuth stays advertised (P3: clearing it was no faster)", mm.id.isar1, hv_id_regs_default().isar1);
+    check("create: PAuth stays advertised (P3: clearing it was no faster)", mm.id.isar1 & 0xff000ff0, hv_id_regs_default().isar1 & 0xff000ff0);
+    check("create: ECV, and FlagM2 as the host has it", mm.id.mmfr0 >> 60 << 4 | (mm.id.isar0 >> 52 & 15), 1 << 4 | (hv_host_has("hw.optional.arm.FEAT_FlagM2") ? 2 : 1));
     check("create: no balloon without HV_BALLOON", vb.balloon == NULL, 1);
     check("create: no virtio-fs without folders", vb.fs == NULL, 1);
     int touch_slot = vb.touch->vio.pci.slot;
