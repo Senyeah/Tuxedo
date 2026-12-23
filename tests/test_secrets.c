@@ -400,7 +400,51 @@ int main(void) {
     pthread_join(t, NULL);
     check("locked again: no read", get("login.1"), 423);
 
+    /* An unlock with a limit ends by itself, and a waiting guest hears of it. */
+    hv_secrets_set_deadline(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 400000000u);
+    hv_secrets_set_locked(0);
+    check("deadline: open before it", get("login.1"), 200);
+    snprintf(target, sizeof target, "/.tux/secrets/state?since=%lu", state_seq());
+    gettimeofday(&a, NULL);
+    check("deadline: long poll", req("GET", target, NULL), 200);
+    gettimeofday(&b, NULL);
+    ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_usec - a.tv_usec) / 1000;
+    check("deadline: the poll says locked", !strcmp(resp_body, "locked\n"), 1);
+    check("deadline: in time", ms >= 200 && ms < 3000, 1);
+    check("deadline: no read after it", get("login.1"), 423);
+    check("deadline: locked", hv_secrets_locked(), 1);
+    hv_secrets_set_locked(0);
+    check("deadline: an old limit still holds", hv_secrets_locked(), 1);
+    hv_secrets_set_deadline(0);
+    hv_secrets_set_locked(0);
+    check("no deadline: open", get("login.1"), 200);
+
+    /* 1Password's approval: the vault shown, unlocked, and the switch on. All three. */
+    const char *ask = "/.tux/secrets/approve/1password";
+    for (int k = 0; k < 8; k++) {
+        HvSecretStore v;
+        if (k & 1) {
+            if (hv_secrets_file_vault(dir, &v) != 0) return 1;
+            hv_secrets_set_vault(&v);
+        } else {
+            hv_secrets_set_vault(NULL);
+        }
+        hv_secrets_set_locked(!(k & 2));
+        hv_secrets_set_approves(k & 4);
+        char what[64];
+        snprintf(what, sizeof what, "approve: vault %d, unlocked %d, switch %d", k & 1, !!(k & 2), !!(k & 4));
+        check(what, req("GET", ask, NULL), k == 7 ? 200 : 403);
+    }
+    check("approve: yes", !strcmp(resp_body, "yes\n"), 1);
+    check("approve: only GET", req("DELETE", ask, NULL), 405);
+    hv_secrets_set_deadline(1); /* long ago */
+    check("approve: not after the limit", req("GET", ask, NULL), 403);
+    hv_secrets_set_deadline(0);
+    hv_secrets_set_vault(NULL);
+    hv_secrets_set_approves(0);
+
     check("no machine", hv_secrets_set_scope(NULL), 0);
+    check("no machine: no approval", req("GET", ask, NULL), 404);
     check("no machine: no endpoint", req("GET", "/.tux/secrets/items", NULL), 404);
 
     unlink(sock_path);

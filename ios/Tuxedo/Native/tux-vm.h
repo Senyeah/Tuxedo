@@ -142,6 +142,9 @@ int tux_vm_take_volume_request(double *level, int *muted);
    none. Locked until the session's Face ID check passes. Any time. */
 void tux_vm_secrets(const HvSecretStore *store, const char *machine_id);
 void tux_vm_secrets_set_locked(int locked);
+/* hv_secrets_set_deadline and hv_secrets_set_approves (secrets.h). */
+void tux_vm_secrets_set_deadline(uint64_t ns);
+void tux_vm_secrets_set_approves(int on);
 /* The app's vault beside the machine's own items, or NULL; and the items changed, so a running guest looks again. */
 void tux_vm_secrets_vault(const HvSecretStore *vault);
 void tux_vm_secrets_changed(void);

@@ -3,6 +3,7 @@
 
    GET    /state[?since=N]  "locked" or "unlocked"; with since, waits up to 25 s for a change after N. The number also
                             rises when the items change on the host.
+   GET    /approve/1password  "yes" while the vault is open to this machine and its switch is on, else 403.
    GET    /items            one line per item: "ID BASE64(META)". Metadata only, so it works while locked. The
                             machine's own first, then the vault's, which show only while unlocked.
    GET    /items/ID         the secret. 423 while locked.
@@ -23,6 +24,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -31,7 +33,8 @@ static pthread_mutex_t store_mu = PTHREAD_MUTEX_INITIALIZER; /* one store call a
 static HvSecretStore store, vault;
 static int have_store, have_vault;
 static char scope[HV_SECRET_ID_MAX + 1];
-static int locked = 1;
+static int locked = 1, approves;
+static uint64_t deadline; /* 0: none */
 static unsigned long seq = 1;
 
 int hv_secrets_valid_id(const char *id) {
@@ -77,6 +80,40 @@ int hv_secrets_set_scope(const char *machine_id) {
     return ok ? 0 : -1;
 }
 
+static uint64_t now_ns(void) {
+#ifdef __APPLE__
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_BOOTTIME, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+#endif
+}
+
+/* With mu held. The first call after the deadline locks, so a waiting guest hears of it. */
+static int locked_now(void) {
+    if (!locked && deadline && now_ns() >= deadline) {
+        locked = 1;
+        seq++;
+        pthread_cond_broadcast(&changed);
+    }
+    return locked;
+}
+
+void hv_secrets_set_deadline(uint64_t ns) {
+    pthread_mutex_lock(&mu);
+    locked_now(); /* the old limit counts up to here */
+    deadline = ns;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&mu);
+}
+
+void hv_secrets_set_approves(int on) {
+    pthread_mutex_lock(&mu);
+    approves = !!on;
+    pthread_mutex_unlock(&mu);
+}
+
 void hv_secrets_set_locked(int on) {
     pthread_mutex_lock(&mu);
     if (locked != !!on) {
@@ -89,7 +126,7 @@ void hv_secrets_set_locked(int on) {
 
 int hv_secrets_locked(void) {
     pthread_mutex_lock(&mu);
-    int on = locked;
+    int on = locked_now();
     pthread_mutex_unlock(&mu);
     return on;
 }
@@ -213,9 +250,20 @@ static void state_get(const char *query, HvSecretsReply *out) {
         struct timeval now;
         gettimeofday(&now, NULL);
         struct timespec until = {now.tv_sec + 25, now.tv_usec * 1000};
-        while (seq <= since && pthread_cond_timedwait(&changed, &mu, &until) != ETIMEDOUT) {}
+        while (locked_now(), seq <= since) {
+            struct timespec wake = until;
+            uint64_t t = now_ns();
+            if (!locked && deadline > t && deadline - t < 25000000000u) { /* the end of the unlock is news too */
+                struct timeval tv;
+                gettimeofday(&tv, NULL);
+                uint64_t ns = (uint64_t)tv.tv_usec * 1000 + (deadline - t);
+                wake = (struct timespec){tv.tv_sec + (time_t)(ns / 1000000000u), (long)(ns % 1000000000u)};
+                if (wake.tv_sec > until.tv_sec || (wake.tv_sec == until.tv_sec && wake.tv_nsec > until.tv_nsec)) wake = until;
+            }
+            if (pthread_cond_timedwait(&changed, &mu, &wake) == ETIMEDOUT && wake.tv_sec == until.tv_sec && wake.tv_nsec == until.tv_nsec) break;
+        }
     }
-    int on = locked, gone = !scope[0];
+    int on = locked_now(), gone = !scope[0];
     unsigned long n = seq;
     pthread_mutex_unlock(&mu);
     if (gone) {
@@ -233,7 +281,7 @@ void hv_secrets_handle(const char *method, const char *path, const char *query, 
     char machine[sizeof scope];
     pthread_mutex_lock(&mu);
     snprintf(machine, sizeof machine, "%s", scope);
-    int is_locked = locked;
+    int is_locked = locked_now(), approve = approves;
     pthread_mutex_unlock(&mu);
     pthread_mutex_lock(&store_mu);
     int ready = have_store && machine[0];
@@ -247,6 +295,18 @@ void hv_secrets_handle(const char *method, const char *path, const char *query, 
     if (!strcmp(path, "/state")) {
         if (get) state_get(query, out);
         else out->status = 405;
+        return;
+    }
+    if (!strcmp(path, "/approve/1password")) {
+        pthread_mutex_lock(&store_mu);
+        int shares = have_vault;
+        pthread_mutex_unlock(&store_mu);
+        out->status = !get ? 405 : approve && shares && !is_locked ? 200 : 403;
+        if (out->status == 200) {
+            out->body = strdup("yes\n");
+            out->len = strlen(out->body);
+            snprintf(out->headers, sizeof out->headers, "Content-Type: text/plain\r\nCache-Control: no-store\r\n");
+        }
         return;
     }
     if (!strcmp(path, "/items")) {
