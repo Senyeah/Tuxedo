@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
 import UIKit
+import Combine
 
 enum CameraRegion {
     /// The island or the notch in the window's coordinates, where iOS says it (27.1 and later).
@@ -33,19 +34,19 @@ struct CameraIndicators: View {
     private struct Watch: Equatable { var on: Bool }
 
     var body: some View {
-        let r = feed.reading
+        let r = feed.figures
         let font = IndicatorFont(typeSize)
-        let widest = r.use.map { $0.totalMB >= 10 << 10 } == true ? "88.8 GB" : "8.8 GB"
+        let widest = (r.total?.count ?? 0) > 3 ? "88.8 GB" : "8.8 GB"
         let value = max(font.width("100%"), font.width(widest))
         let step = IndicatorStep.fit(room(ears.left).size, value: value)
         let hot = r.heat >= 2
         ZStack(alignment: .topLeading) {
             if step != .hidden {
                 indicator(Indicator(step: step, symbol: hot ? "thermometer.high" : "cpu", tint: hot ? Desk.warn : Desk.accentLight,
-                                    history: r.processors, now: r.now, value: r.processors.last.map { "\(Int(($0 * 100).rounded()))%" }, valueWidth: value, font: font.font),
+                                    figure: \.processors, value: r.percent.map { "\($0)%" }, valueWidth: value, font: font.font),
                           in: ears.left, step, value, spoken: IndicatorText.processors(r), name: "Processors")
-                indicator(Indicator(step: step, symbol: "memorychip", tint: Desk.good, history: r.memory, now: r.now,
-                                    value: r.use.map { GuestMemoryUse.gigabytes($0.usedMB) + " GB" }, valueWidth: value, font: font.font),
+                indicator(Indicator(step: step, symbol: "memorychip", tint: Desk.good, figure: \.memory,
+                                    value: r.used.map { $0 + " GB" }, valueWidth: value, font: font.font),
                           in: ears.right, step, value, spoken: IndicatorText.memory(r), name: "Memory")
                 if details { panel(r) }
             }
@@ -84,7 +85,7 @@ struct CameraIndicators: View {
             .position(x: ear.midX, y: ear.midY)
     }
 
-    private func panel(_ r: VitalsFeed.Reading) -> some View {
+    private func panel(_ r: VitalsFeed.Figures) -> some View {
         let upright = full.height > full.width
         let width = min(full.width - 32, 340)
         let rows: [(String, String)] = [("Processors", IndicatorText.processors(r, named: false)), ("Memory", IndicatorText.memory(r))]
@@ -119,14 +120,14 @@ struct CameraIndicators: View {
 /// The figures in words, with what the whole is.
 @MainActor
 enum IndicatorText {
-    static func processors(_ r: VitalsFeed.Reading, named: Bool = true) -> String {
-        guard let share = r.processors.last else { return "Not known yet" }
-        return "\(Int((share * 100).rounded()))% of \(r.cpus)" + (named ? " processor" : " core") + (r.cpus == 1 ? "" : "s")
+    static func processors(_ r: VitalsFeed.Figures, named: Bool = true) -> String {
+        guard let percent = r.percent else { return "Not known yet" }
+        return "\(percent)% of \(r.cpus)" + (named ? " processor" : " core") + (r.cpus == 1 ? "" : "s")
     }
 
-    static func memory(_ r: VitalsFeed.Reading) -> String {
-        guard let use = r.use else { return "Not known yet" }
-        return "\(GuestMemoryUse.gigabytes(use.usedMB)) of \(GuestMemoryUse.gigabytes(use.totalMB)) GB used"
+    static func memory(_ r: VitalsFeed.Figures) -> String {
+        guard let used = r.used, let total = r.total else { return "Not known yet" }
+        return "\(used) of \(total) GB used"
     }
 }
 
@@ -147,8 +148,7 @@ private struct Indicator: View {
     var step: IndicatorStep
     var symbol: String
     var tint: Color
-    var history: LoadHistory
-    var now: TimeInterval
+    var figure: KeyPath<VitalsFeed.Reading, LoadHistory>
     var value: String?
     var valueWidth: CGFloat
     var font: UIFont
@@ -189,29 +189,69 @@ private struct Indicator: View {
     }
 
     private var graph: some View {
-        Canvas(opaque: false) { context, size in
+        LoadGraph(figure: figure, tint: UIColor(tint))
+            .frame(maxWidth: .infinity)
+            .frame(height: 19)
+    }
+}
+
+/// The graph as two shape layers that take each reading themselves: a Canvas drew it at 1% of a core.
+private struct LoadGraph: UIViewRepresentable {
+    var figure: KeyPath<VitalsFeed.Reading, LoadHistory>
+    var tint: UIColor
+
+    func makeUIView(context: Context) -> Graph { Graph(figure) }
+
+    func updateUIView(_ view: Graph, context: Context) {
+        view.line.strokeColor = tint.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).cgColor
+        view.area.fillColor = tint.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)).withAlphaComponent(0.32).cgColor
+    }
+
+    final class Graph: UIView {
+        let area = CAShapeLayer(), line = CAShapeLayer(), base = CALayer()
+        private let figure: KeyPath<VitalsFeed.Reading, LoadHistory>
+        private var watch: AnyCancellable?
+
+        init(_ figure: KeyPath<VitalsFeed.Reading, LoadHistory>) {
+            self.figure = figure
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            clipsToBounds = true
+            layer.cornerRadius = 3
+            base.backgroundColor = UIColor(white: 1, alpha: 0.22).cgColor
+            line.fillColor = nil
+            line.lineWidth = 1.5
+            line.lineJoin = .round
+            line.lineCap = .round
+            for l in [base, area, line] { layer.addSublayer(l) }
+            watch = VitalsFeed.shared.readings.sink { [weak self] r in self?.draw(r) }
+        }
+
+        required init?(coder: NSCoder) { fatalError("made in code") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            draw(VitalsFeed.shared.readings.value)
+        }
+
+        private func draw(_ r: VitalsFeed.Reading) {
+            guard bounds.width > 0 else { return }
             #if DEBUG
             VitalsDebug.draws += 1
             #endif
-            let box = CGSize(width: size.width, height: size.height - 2)
-            var base = Path()
-            base.move(to: CGPoint(x: 0, y: size.height - 0.5))
-            base.addLine(to: CGPoint(x: size.width, y: size.height - 0.5))
-            context.stroke(base, with: .color(.white.opacity(0.22)), lineWidth: 1)
-            for piece in history.lines(now: now, in: box) {
+            let lines = CGMutablePath(), areas = CGMutablePath(), bottom = bounds.height
+            for piece in r[keyPath: figure].lines(now: r.now, in: CGSize(width: bounds.width, height: bottom - 2)) {
                 let points = piece.map { CGPoint(x: $0.x, y: $0.y + 1) }
-                var line = Path()
-                line.addLines(points)
-                var area = line
-                area.addLine(to: CGPoint(x: points.last!.x, y: size.height))
-                area.addLine(to: CGPoint(x: points[0].x, y: size.height))
-                area.closeSubpath()
-                context.fill(area, with: .linearGradient(Gradient(colors: [tint.opacity(0.55), tint.opacity(0.12)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-                context.stroke(line, with: .color(tint), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                lines.addLines(between: points)
+                areas.addLines(between: points + [CGPoint(x: points.last!.x, y: bottom), CGPoint(x: points[0].x, y: bottom)])
+                areas.closeSubpath()
             }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            base.frame = CGRect(x: 0, y: bottom - 1, width: bounds.width, height: 1)
+            line.path = lines
+            area.path = areas
+            CATransaction.commit()
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 19)
-        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
     }
 }

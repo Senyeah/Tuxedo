@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
+import Combine
 
 /// The last 10 seconds of the machine's processors and memory, for the indicators beside the camera.
 /// It reads only while an indicator can be seen, and only the indicators watch it: no sample lays out the session.
@@ -18,7 +19,34 @@ final class VitalsFeed: ObservableObject {
         var cpus = 0
     }
 
-    @Published private(set) var reading = Reading()
+    /// What the text says. It changes less often than the graphs, and only a change makes SwiftUI work.
+    struct Figures: Equatable {
+        var percent: Int?
+        var used: String?
+        var total: String?
+        var heat = 0
+        var cpus = 0
+
+        init() {}
+        init(_ r: Reading) {
+            percent = r.processors.last.map { Int(($0 * 100).rounded()) }
+            used = r.use.map { GuestMemoryUse.gigabytes($0.usedMB) }
+            total = r.use.map { GuestMemoryUse.gigabytes($0.totalMB) }
+            (heat, cpus) = (r.heat, r.cpus)
+        }
+    }
+
+    @Published private(set) var figures = Figures()
+    /// Every reading, for the graphs' layers.
+    let readings = CurrentValueSubject<Reading, Never>(Reading())
+    private var reading: Reading {
+        get { readings.value }
+        set {
+            readings.send(newValue)
+            let now = Figures(newValue)
+            if now != figures { figures = now }
+        }
+    }
     private var last: (guestMS: [UInt64], at: TimeInterval)?
     private var ticks = 0
 
