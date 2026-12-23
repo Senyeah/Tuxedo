@@ -2247,6 +2247,7 @@ int hv_translate_place(HvMachine *m, HvBlock *b) {
         m->slot_site[e->site[k].slot] = (e->site[k].cold ? cold : dst) + e->site[k].at;
         m->slot_stub[e->site[k].slot] = (e->site[k].stub_cold ? cold : dst) + e->site[k].stub;
         m->slot_cond[e->site[k].slot] = e->site[k].has_cond ? dst + e->site[k].cond_at : NULL;
+        if (!m->slot_xa[e->site[k].slot]) m->slot_xpa[e->site[k].slot] = b->pa & ~((1ull << HV_TLB_PAGE_BITS) - 1); /* chain() checks it */
     }
     return 0;
 }

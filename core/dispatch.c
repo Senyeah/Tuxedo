@@ -783,6 +783,8 @@ static void chain(HvMachine *m, uint64_t *slot, HvBlock *b) {
         pthread_mutex_unlock(&m->tr_mu);
         return;
     }
+    /* The page may have moved since the exit (a copy on write by another CPU): its old copy can be other processes' too. */
+    if (m->slot_xpa[idx] != (b->pa & ~((1ull << HV_TLB_PAGE_BITS) - 1))) return;
     uint32_t *to = hv_block_inner(b); /* the same page, so an address-free block's page is set already */
     __atomic_store_n(slot, (uint64_t)(uintptr_t)to, __ATOMIC_RELEASE);
     /* And the stub's B, when the target is in its range: a direct branch, no load. */
