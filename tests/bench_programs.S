@@ -33,6 +33,36 @@ fib_b:
 9:
 END bench_calls
 
+// The same as a compiler writes it: one call site in a loop, so every return but the last goes to one place.
+PROGRAM bench_fib
+    mov x0, #28
+    bl fib_c
+    b 9f
+fib_c:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x20, x0
+    cmp x0, #1
+    b.ls 2f
+    mov x19, x0
+    str x21, [sp, #32]
+    mov x21, #0
+3:  sub x0, x19, #1
+    sub x19, x19, #2
+    bl fib_c
+    add x21, x21, x0
+    cmp x19, #1
+    b.hi 3b
+    and x20, x20, #1
+    add x0, x20, x21
+    ldr x21, [sp, #32]
+2:  ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+9:
+END bench_fib
+
 // Loads and stores: read-modify-write a 8 KB buffer below SP, 256 times.
 PROGRAM bench_mem
     mov x9, #256
