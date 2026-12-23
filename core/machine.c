@@ -565,7 +565,7 @@ void hv_invalidate_code(HvMachine *m, uint64_t pa) {
     /* Blocks remember the generation they were made under; a stale one is
        retranslated the next time it is looked up. The block running now may
        finish with the old code, as it would with a real instruction pipeline. */
-    r->code_pages[pg] = 0;
+    __atomic_store_n(&r->code_pages[pg], 0, __ATOMIC_SEQ_CST); /* before the generation: see lookup() */
     __atomic_add_fetch(&r->page_gen[pg], 1, __ATOMIC_SEQ_CST);
     m->stats.flush_smc++;
     /* Exits from other pages chained into the stale blocks go back to their stub

@@ -3,6 +3,7 @@
 
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <pthread/qos.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -138,13 +139,20 @@ static HvBlock *lookup(HvCpu *cpu, uint64_t va, uint64_t pa, uint32_t flags, con
        before its code is read (so a write after that, or the IC IVAU after it,
        invalidates what we make), and without the lock (it may scan every CPU's
        TLB; two CPUs doing it at once is harmless). */
-    if (!__atomic_load_n(&ram->code_pages[pg], __ATOMIC_RELAXED)) {
-        __atomic_store_n(&ram->code_pages[pg], 1, __ATOMIC_SEQ_CST); /* before the TLBs: see the end of tlb_fill */
+    /* 1: a CPU is on its way through the TLBs, 2: it has been. Looked at after the generation: a change of the code clears
+       the mark first, so a block of the present generation is never on a page whose writes go unnoticed. */
+    for (uint8_t mark; (mark = __atomic_load_n(&ram->code_pages[pg], __ATOMIC_SEQ_CST)) != 2; gen = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_SEQ_CST)) {
+        uint8_t zero = 0, one = 1;
+        if (!mark && !__atomic_compare_exchange_n(&ram->code_pages[pg], &zero, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) continue; /* before the TLBs: see the end of tlb_fill */
+        uint32_t g = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_SEQ_CST);
         m->stats.code_protects++;
-        for (int i = 0; i < m->ncpus; i++) /* in every CPU's TLB, or a write from another CPU goes unnoticed */
-            if (m->cpus[i]) hv_tlb_protect_code_page(m->cpus[i], ram, pg);
-        __atomic_thread_fence(__ATOMIC_SEQ_CST); /* with hv_dma_written's */
-        gen = __atomic_load_n(&ram->page_gen[pg], __ATOMIC_ACQUIRE);
+        for (int i = 0; i < m->ncpus; i++) { /* in every CPU's TLB, or a write from another CPU goes unnoticed */
+            if (!m->cpus[i]) continue;
+            hv_tlb_protect_code_page(m->cpus[i], ram, pg);
+            if (mark) hv_tlb_protect_code(m->cpus[i], ram->host + (pg << HV_TLB_PAGE_BITS)); /* the other CPU took the hints */
+        }
+        if (__atomic_load_n(&ram->page_gen[pg], __ATOMIC_SEQ_CST) == g)
+            __atomic_compare_exchange_n(&ram->code_pages[pg], &one, 2, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
     }
     /* Translate without the lock, into this thread's buffer... */
     HvBlock nb = {.va = va, .pa = pa, .flags = flags, .gen = gen, .ram = ram, .pg = pg, .maker = cpu->index + 1, .jit_gen = __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST)};
@@ -425,6 +433,15 @@ static uint64_t wfi_cap(HvCpu *cpu) {
     return knob ? (uint64_t)knob * 24000 : cpu->index ? 24000000 : 2400000;
 }
 
+/* How long to sleep at once towards a timer. The host ends a sleep late: by up to a quarter of its length and 5 ms, or on a
+   thread of a low class (the phone's small CPUs) by up to four times its length and 75 ms. So all but the last 10 ms go in
+   sleeps that cannot end after the timer. */
+static uint64_t nap(uint64_t left) {
+    if (left <= 240000) return left;
+    if (qos_class_self() >= QOS_CLASS_DEFAULT || qos_class_self() == QOS_CLASS_UNSPECIFIED) return left - 144000;
+    return left > 2280000 ? left - 1920000 : left / 5;
+}
+
 /* WFI: sleep until an interrupt is pending (masked or not) or the next timer
    event, at most wfi_cap. WFI may complete early, so the guest just runs again
    if nothing happened. */
@@ -470,9 +487,13 @@ static int wait_for_interrupt(HvCpu *cpu) {
         __asm__ volatile("clrex" ::: "memory");
     }
     pthread_mutex_lock(&p->wake_mu);
-    if (!p->wake_pending) {
-        struct timespec ts = {(time_t)(wait_ticks / 24000000), (long)(wait_ticks % 24000000) * 1000 / 24};
+    int exact = deadline && deadline - now <= cap;
+    for (uint64_t left = wait_ticks; !p->wake_pending;) {
+        uint64_t w = exact ? nap(left) : left, t;
+        struct timespec ts = {(time_t)(w / 24000000), (long)(w % 24000000) * 1000 / 24};
         pthread_cond_timedwait_relative_np(&p->wake_cv, &p->wake_mu, &ts);
+        if (!exact || (t = mach_absolute_time()) >= deadline) break;
+        left = deadline - t;
     }
     p->wake_pending = 0;
     pthread_mutex_unlock(&p->wake_mu);
@@ -999,7 +1020,8 @@ static int run_loop(HvCpu *cpu, int one) {
             continue;
         }
         /* Someone asked the CPU to leave (the 1 ms kicker, a device, an invalidation): service devices now. */
-        int kicked = __atomic_exchange_n(&cpu->exit_req, 0, __ATOMIC_RELAXED) != 0;
+        int kicked = __atomic_exchange_n(&cpu->exit_req, 0, __ATOMIC_ACQUIRE) != 0;
+        if (kicked) hv_cpu_process_requests(cpu); /* one that came between the look above and here set the kick just taken */
         if (kicked && m->big_lock_on) {
             /* Give another CPU its turn. Whatever it does in between may touch
                what this CPU's exclusive monitor watches, so the monitor clears. */

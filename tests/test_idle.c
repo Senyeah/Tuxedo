@@ -4,6 +4,7 @@
 
 #include <mach/mach_time.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,9 +22,35 @@ static void check(const char *what, int ok) {
 
 static _Atomic int late; /* CPU 1's timer is due as the tick returns: a few counts later it is in the past */
 
+static _Atomic uint64_t due, fired; /* CPU 1's timer (0: not armed), and when a tick found it due */
+
+static _Atomic int low; /* CPU 1's thread takes the class of the phone's small CPUs, whose sleeps end much later */
+
 static uint64_t tick(HvMachine *m, HvCpu *cpu) {
     (void)m;
+    if (cpu->index == 1 && atomic_load(&low) && qos_class_self() != QOS_CLASS_UTILITY) pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    uint64_t d = cpu->index == 1 ? atomic_load(&due) : 0, now = mach_absolute_time();
+    if (d && now < d) return d;
+    if (d) atomic_store(&due, 0), atomic_store(&fired, now);
     return cpu->index == 1 && atomic_load(&late) ? mach_absolute_time() : 0; /* 0: no timer is armed */
+}
+
+static int by_value(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+
+/* How late CPU 1's timer is after a sleep of ms, in microseconds: three in 21 are later than this. */
+static int timer_late(int ms) {
+    int us[21];
+    for (int i = 0; i < 21; i++) {
+        atomic_store(&fired, 0);
+        uint64_t at = mach_absolute_time() + (uint64_t)ms * 24000 + (uint64_t)i * 7919;
+        atomic_store(&due, at);
+        hv_cpu_wake(&cpus[1]);
+        while (!atomic_load(&fired)) usleep(500);
+        us[i] = (int)((atomic_load(&fired) - at) / 24);
+    }
+    qsort(us, 21, sizeof *us, by_value);
+    printf("a timer %d ms away: median %d us late, 3 in 21 over %d us\n", ms, us[10], us[17]);
+    return us[17];
 }
 
 static void *run_cpu(void *arg) { return (void *)(intptr_t)hv_run(arg); }
@@ -50,7 +77,7 @@ static const uint32_t prog[] = {
 static uint64_t naps(int i) { return machine.percpu[i].wfi; }
 
 int main(void) {
-    alarm(30);
+    alarm(60);
     uint32_t *code = aligned_alloc(16384, 16384);
     if (!code || hv_machine_init(&machine, 4 << 20)) return 1;
     for (size_t i = 0; i < sizeof prog / 4; i++) code[i] = prog[i];
@@ -89,6 +116,11 @@ int main(void) {
     usleep(50000);
     check("a timer that comes due on the way to sleep is not slept through", __atomic_load_n(&cpus[1].icount, __ATOMIC_RELAXED) - c1 > 100);
     atomic_store(&late, 0);
+
+    timer_late(8);
+    check("a timer after a long sleep is not later than after 10 ms sleeps (the host ends a long one up to 5 ms late)", timer_late(60) < 3500);
+    atomic_store(&low, 1);
+    check("nor on a small CPU, where a 10 ms sleep can end 36 ms late", timer_late(60) < 42000);
 
     n0 = naps(0);
     hv_machine_wake(&machine);
