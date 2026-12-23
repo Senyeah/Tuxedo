@@ -56,6 +56,8 @@ final class SessionOwner: ObservableObject {
     @Published private(set) var guestDrew = false
     /// The memory Linux got at this start: less than the setting when storage was short.
     private(set) var grantedMB: Int?
+    /// The processors Linux got at this start.
+    private(set) var grantedCPUs: Int?
     private var lastSample: VitalsSample?
     private var drawWatch = DrawWatch()
     private var lastLook: TimeInterval = 0
@@ -666,6 +668,7 @@ final class SessionOwner: ObservableObject {
             return
         }
         grantedMB = Int(ram)
+        grantedCPUs = cpus
         var buffer = [CChar](repeating: 0, count: 256)
         JITBootstrap.releaseLingeringDebugger()
         Sharing.prepare()

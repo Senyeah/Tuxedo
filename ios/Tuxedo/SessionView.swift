@@ -17,6 +17,7 @@ struct SessionView: View {
     @ObservedObject private var console = SessionOwner.shared.console
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var folders = FolderSession.shared
+    @ObservedObject private var drawer = DrawerState.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var gate: SessionGate { owner.gate }
@@ -117,7 +118,7 @@ struct SessionView: View {
             let window = WindowKey(size: full, insets: safe)
             let homeBar = SessionOwner.windowBottom ?? insets.bottom
             let layout = SessionGeometry.make(.init(
-                full: full, safe: safe, windowBottom: homeBar, typing: typing, fullScreen: fullScreen, console: consoleShown,
+                full: full, safe: safe, windowBottom: homeBar, typing: typing, fullScreen: fullScreen, barHidden: drawer.hidden, console: consoleShown,
                 external: display.isExternal, whole: owner.wholeScreen(landscape: full.width > full.height), isPad: Device.isPad,
                 aspect: layoutAspect,
                 native: current.followsPhoneScreen ? windowMode.map { DisplayModePolicy.framePoints($0, contentsScale: Device.nativeScale) } : nil,
@@ -168,15 +169,19 @@ struct SessionView: View {
                     }
                     if zoomShown && !typing { zoomMap(zoomed) }
                     if !typing && !layout.controls.isEmpty {
-                        SessionControls(controls: controls, frames: layout.controls, bar: layout.bar, named: layout.place == .bar)
+                        if layout.place == .bar {
+                            ControlsDrawer(state: drawer, controls: controls, frames: layout.controls, bar: layout.bar)
+                        } else {
+                            SessionControls(controls: controls, frames: layout.controls, named: false)
+                        }
                     }
                     if fullScreen {
                         FullScreenTab(full: full, safe: DisplayInsets(top: safe.top, left: safe.left, bottom: homeBar, right: safe.right),
                                       windowBottom: homeBar, cameraLeft: cameraLeft, restore: showControls)
                     }
-                    if let at = SessionGeometry.figures(full: full, safe: safe, whole: owner.wholeScreen(landscape: landscape)) {
-                        CameraFigures(vitals: owner.vitals, screenSize: externalMode.map { "\($0.w)×\($0.h)" }.flatMap { display.isExternal ? $0 : nil },
-                                      left: at.left, right: at.right)
+                    if let ears = SessionGeometry.ears(full: full, safe: safe, camera: CameraRegion.current, whole: owner.wholeScreen(landscape: landscape),
+                                                       fullScreen: fullScreen, cameraLeft: cameraLeft) {
+                        CameraIndicators(ears: ears, full: full, externalSize: display.isExternal ? externalMode : nil, hidden: hidesGuest)
                     }
                     notices(full: full, top: insets.top)
                 }
@@ -205,7 +210,7 @@ struct SessionView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { pointerRefused = PointerLock.refused }
             }
             .onReceive(NotificationCenter.default.publisher(for: Trackpad.revealTap)) { _ in
-                if fullScreen { showControls() }
+                if fullScreen { showControls() } else { drawer.set(hidden: false, reduceMotion: reduceMotion) }
             }
             .onAppear {
                 shown = shownPart(zoomed)
@@ -280,8 +285,8 @@ struct SessionView: View {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return false }
         let safe = window.safeAreaInsets
         // The status bar is away for the figures, so only the width and the island decide, not the bar itself.
-        return SessionGeometry.figures(full: window.bounds.size, safe: DisplayInsets(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
-                                       whole: owner.wholeScreen(landscape: false)) != nil
+        return SessionGeometry.ears(full: window.bounds.size, safe: DisplayInsets(top: safe.top, left: safe.left, bottom: safe.bottom, right: safe.right),
+                                    camera: CameraRegion.current, whole: owner.wholeScreen(landscape: false), fullScreen: fullScreen, cameraLeft: cameraLeft) != nil
     }
 
     // MARK: Controls

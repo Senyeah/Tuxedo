@@ -12,6 +12,8 @@ struct SessionGeometry: Equatable {
         var windowBottom: CGFloat
         var typing = false
         var fullScreen = false
+        /// The control row is swiped away: the pad, the console and a scaled picture take its room. Phone Linux keeps its size.
+        var barHidden = false
         var console = false
         /// Linux is on another screen: the phone is all pad.
         var external = false
@@ -37,7 +39,7 @@ struct SessionGeometry: Equatable {
     /// The picture has no card edge: it fills its place.
     var fillsPhone = true
     var place = ControlsPlace.bar
-    /// The bar's background, down to the screen's edge. Zero with no bar.
+    /// The bar's background, down to the screen's edge, as it is with its row shown. Zero with no bar.
     var bar = CGRect.zero
     /// The five controls, in their order. Empty in full screen.
     var controls: [CGRect] = []
@@ -55,11 +57,12 @@ struct SessionGeometry: Equatable {
         var safe = i.safe
         safe.bottom = i.windowBottom
         g.place = DisplayModePolicy.controlsPlace(window: full, safe: safe, controls: controls)
-        let below: CGFloat = g.place == .bar ? i.windowBottom + DisplayModePolicy.barHeight : 0
+        let below = g.place == .bar ? DisplayModePolicy.barRoom(windowBottom: i.windowBottom, hidden: i.barHidden) : 0
         if g.place == .bar {
-            g.bar = CGRect(x: 0, y: full.height - below, width: full.width, height: below)
+            let height = DisplayModePolicy.barRoom(windowBottom: i.windowBottom, hidden: false)
+            g.bar = CGRect(x: 0, y: full.height - height, width: full.width, height: height)
             let w = full.width / CGFloat(controlCount)
-            g.controls = (0..<controlCount).map { CGRect(x: CGFloat($0) * w, y: g.bar.minY, width: w, height: DisplayModePolicy.barHeight) }
+            g.controls = (0..<controlCount).map { CGRect(x: CGFloat($0) * w, y: g.bar.minY + DisplayModePolicy.grabberHeight, width: w, height: DisplayModePolicy.barHeight) }
         } else if case .rail(let kind) = g.place {
             g.controls = rail(kind, full: full, safe: safe, cameraLeft: i.cameraLeft)
         }
@@ -168,15 +171,6 @@ struct SessionGeometry: Equatable {
         guard inset >= 44 else { return nil }
         let length = inset >= 54 ? islandLength : notchLength
         return CGRect(x: cameraLeft ? 0 : full.width - inset, y: (full.height - length) / 2, width: inset, height: length)
-    }
-
-    // MARK: The figures beside the camera
-
-    /// The centres of the two figures, or nil when they do not show: upright, under an island, clear of the picture.
-    static func figures(full: CGSize, safe: DisplayInsets, whole: Bool) -> (left: CGPoint, right: CGPoint)? {
-        guard full.height > full.width, safe.top >= 54, full.width < 500, !whole else { return nil }
-        let x = full.width * 0.196, y = safe.top / 2
-        return (CGPoint(x: x, y: y), CGPoint(x: full.width - x, y: y))
     }
 
     // MARK: Zoom
