@@ -37,7 +37,7 @@ VCODEC_OBJ = $(B)/vcodec.o $(VT_OBJ)
 METAL_LIBS = -framework Foundation -framework QuartzCore -framework Metal -framework IOSurface -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers $(GFX_LDLIBS)
 
 TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem $(B)/test_memfuzz $(B)/test_pic $(B)/test_share_keyboard \
-        $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_virtio_hvcodec $(B)/test_shutdown $(B)/test_pause $(B)/test_idle $(B)/test_big_lock $(B)/test_machine_rebuild $(B)/test_fdt $(B)/test_console $(B)/test_virt $(B)/test_xhci_remote $(B)/test_cli \
+        $(B)/test_mmu $(B)/test_exc $(B)/test_light $(B)/test_devices $(B)/test_virtio_hvcodec $(B)/test_shutdown $(B)/test_pause $(B)/test_idle $(B)/test_big_lock $(B)/test_machine_rebuild $(B)/test_fdt $(B)/test_console $(B)/test_virt $(B)/test_xhci_remote $(B)/test_cli \
         $(B)/test_status $(B)/test_thermal $(B)/test_secrets $(B)/test_share_paths $(B)/test_fs_server $(B)/test_additions $(B)/test_additions_share $(B)/test_additions_vm $(B)/test_virtio_fs $(B)/test_vgpu_metal $(B)/test_vcodec $(B)/test_screen_encoder $(B)/test_audio_sink $(B)/test_audio_route $(B)/test_sound $(B)/test_net_forward $(if $(GFX),$(B)/test_vgpu_virgl)
 
 all: $(TESTS) $(B)/tuxvm $(B)/tuxvm-ref $(B)/hvsparse
@@ -113,6 +113,9 @@ $(B)/test_pic: tests/test_pic.c tests/pic_programs.S $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
 
 $(B)/test_idle: tests/test_idle.c $(ENGINE)
+	$(CC) $(CFLAGS) $^ -o $@
+
+$(B)/test_light: tests/test_light.c $(ENGINE)
 	$(CC) $(CFLAGS) $^ -o $@
 
 $(B)/test_big_lock: tests/test_big_lock.c $(ENGINE)
