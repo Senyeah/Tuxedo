@@ -100,7 +100,7 @@ static int decode_exclusive(uint32_t insn, HvMemOp *op) {
             op->rt2 = (insn >> 10) & 0x1f;
             return 0;
         }
-        if ((op->rs & 1) || (op->rt & 1)) return -1;
+        if ((op->rs & 1) || (op->rt & 1) || op->rt2 != 31) return -1; /* the host refuses it too, and that would end the machine */
         op->kind = HV_MEM_CASP;
         op->load = op->store = 1;
         return 0;
@@ -112,6 +112,7 @@ static int decode_exclusive(uint32_t insn, HvMemOp *op) {
         op->bytes = 1u << size;
         return 0;
     }
+    if (op->rt2 != 31) return -1;
     op->kind = HV_MEM_CAS;
     op->load = op->store = 1;
     op->bytes = 1u << size;
@@ -156,6 +157,7 @@ int hv_mem_decode(uint32_t insn, HvMemOp *op) {
         uint32_t opc = (insn >> 22) & 3;
         op->kind = HV_MEM_ORDERED;
         op->mode = HV_ADDR_OFFSET;
+        op->align = 1; /* the guest is not offered LSE2, and over a 16-byte line the host faults */
         op->imm = sext((insn >> 12) & 0x1ff, 9);
         op->size = size;
         op->rm = 31;
@@ -305,10 +307,10 @@ int hv_vmem_xfer(HvCpu *cpu, uint64_t va, void *buf, uint32_t len, int write, in
         if (cpu->m->stats_interval) { /* --stats: was the TLB entry there before this access? */
             HvTlbEntry *t = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), hv_tlb_table(cpu, el));
             uint64_t tag = write ? t->write_tag : t->read_tag;
-            had_entry = tag != HV_TLB_INVALID && ((va - tag) >> HV_TLB_PAGE_BITS) == 0 ? 1 :
-                        tag != HV_TLB_INVALID && ((va - tag - HV_TLB_ADJ) >> HV_TLB_PAGE_BITS) == 0 ? 2 : 0;
+            had_entry = hv_tag_ok(tag) && ((va - tag) >> HV_TLB_PAGE_BITS) == 0 ? 1 :
+                        hv_tag_ok(tag) && ((va - tag - HV_TLB_ADJ) >> HV_TLB_PAGE_BITS) == 0 ? 2 : 0;
             if (!had_entry) {
-                int other = t->read_tag != HV_TLB_INVALID || t->write_tag != HV_TLB_INVALID || t->exec_tag != HV_TLB_INVALID;
+                int other = hv_tag_ok(t->read_tag) || hv_tag_ok(t->write_tag) || t->exec_tag != HV_EXEC_NONE;
                 cpu->m->stats.tlb_miss_kind[(el ? 2 : 0) + other]++;
             }
         }
@@ -645,35 +647,6 @@ static void pred_stat(HvCpu *cpu, const HvMemOp *op, uint64_t va, uint64_t pc, i
     }
 }
 
-/* A misaligned LDAPUR or STLUR: one access if it lies in 16 bytes (LSE2), else the alignment fault. */
-static int do_misaligned_ordered(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_t pc) {
-    if ((va & 15) + op->bytes > 16) return alignment_fault(cpu, va, op->store, pc);
-    uint64_t pa, v = op->store ? gpr(cpu, op->rt) : 0;
-    uint32_t fsc = hv_mmu_access(cpu, va, op->store ? HV_ACC_WRITE : HV_ACC_READ, el, &pa);
-    if (fsc) {
-        hv_raise_abort(cpu, 0, va, fsc, op->store, fsc >= 0x14 && fsc <= 0x17, pc);
-        return 1;
-    }
-    HvRam *ram = hv_ram_lookup(cpu->m, pa);
-    void *host = hv_phys_ptr(cpu->m, pa, op->bytes);
-    if (!host) return alignment_fault(cpu, va, op->store, pc); /* Device memory */
-    if (op->store && ram->readonly) return 0;
-    if (op->store) {
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (op->bytes == 8) __asm__ volatile("str %0, [%1]" ::"r"(v), "r"(host) : "memory");
-        else if (op->bytes == 4) __asm__ volatile("str %w0, [%1]" ::"r"(v), "r"(host) : "memory");
-        else __asm__ volatile("strh %w0, [%1]" ::"r"(v), "r"(host) : "memory");
-        hv_dma_written(cpu->m, pa, op->bytes);
-        return 0;
-    }
-    if (op->bytes == 8) __asm__ volatile("ldr %0, [%1]" : "=r"(v) : "r"(host) : "memory");
-    else if (op->bytes == 4) __asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(host) : "memory");
-    else __asm__ volatile("ldrh %w0, [%1]" : "=r"(v) : "r"(host) : "memory");
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    set_gpr(cpu, op->rt, extend(v, op));
-    return 0;
-}
-
 int hv_mem_emulate(HvCpu *cpu, uint32_t insn, uint64_t pc) {
     if (cpu->pc_state) cpu->pc_state->st.access_pc = pc;
     HvMemOp op;
@@ -723,7 +696,6 @@ int hv_mem_emulate(HvCpu *cpu, uint32_t insn, uint64_t pc) {
         break;
     default: {
         if (op.align && (va & (op.bytes - 1))) return alignment_fault(cpu, va, op.store, pc);
-        if (op.kind == HV_MEM_ORDERED && (va & (op.bytes - 1))) return do_misaligned_ordered(cpu, &op, va, el, pc);
         int pair = op.kind == HV_MEM_PAIR;
         uint32_t esize = 1u << op.size;
         uint8_t buf[32] = {0};

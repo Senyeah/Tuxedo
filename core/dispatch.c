@@ -126,7 +126,7 @@ static int no_code_wait(void) {
 static int fetch_maps(HvCpu *cpu, uint64_t va, uint64_t *pa) {
     const uint64_t mask = (1ull << HV_TLB_PAGE_BITS) - 1;
     const HvTlbEntry *e = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), hv_tlb_table(cpu, (int)cpu->el));
-    if (__atomic_load_n(&e->exec_tag, __ATOMIC_RELAXED) != hv_exec_key(va & ~mask, e->addend)) return 0;
+    if (!hv_exec_hit(e, va & ~mask)) return 0;
     const uint8_t *host = (const uint8_t *)(uintptr_t)(va + (uint64_t)e->addend);
     for (int i = 0; i < cpu->m->nram; i++)
         if ((uint64_t)(host - cpu->m->ram[i].host) < cpu->m->ram[i].size) {
@@ -285,7 +285,7 @@ static uint32_t wfe(HvCpu *cpu) {
     const HvTlbEntry *e = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), hv_tlb_table(cpu, cpu->el));
     uint64_t page = va & ~((1ull << HV_TLB_PAGE_BITS) - 1);
     if (spin || va == ~0ull || (size != 1 && size != 2 && size != 4 && size != 8) || (va & (size - 1)) ||
-        e->read_tag == HV_TLB_INVALID || e->read_tag + HV_TLB_ADJ != page) {
+        !hv_tag_ok(e->read_tag) || e->read_tag + HV_TLB_ADJ != page) {
         __atomic_store_n(&cpu->exit_req, 1, __ATOMIC_RELAXED); /* let another CPU run: the dispatcher's way */
         return 0;
     }
@@ -336,7 +336,9 @@ static int tlbi_may_hit(HvCpu *cpu, uint32_t insn, uint64_t pc) {
     if (op1 != 0) return 1;
     if ((crm == 1 || crm == 3 || crm == 7) && (op2 & 1)) { /* one page */
         uint64_t va = (uint64_t)((int64_t)((xt & 0xfffffffffffull) << 20) >> 8);
-        return (va & 0x00ffffffffffc000ull) == page;
+        uint64_t start = va & ~((1ull << HV_TLB_PAGE_BITS) - 1), len = 1ull << HV_TLB_PAGE_BITS;
+        hv_blk_widen(cpu, &start, &len, op2 == 3 || op2 == 7 ? -1 : (int)(xt >> 48)); /* a block's entry: all of it went */
+        return page - (start & 0x00ffffffffffffffull) < len;
     }
     if ((crm == 2 || crm == 5 || crm == 6) && (op2 & 1)) { /* a range */
         uint32_t tg = (xt >> 46) & 3;
@@ -1150,7 +1152,7 @@ static int run_loop(HvCpu *cpu, int one) {
         /* Remember it for indirect branches (not the tests' stop PC: that must reach us). */
         /* EL0 tables only hold user VAs and EL1 tables kernel VAs, so each half has its own salt. */
         int kernel = b->flags & HV_BLOCK_EL1;
-        if (m->chain && cpu->pc != m->stop_pc && (int)((cpu->pc >> 55) & 1) == kernel) {
+        if (m->chain && cpu->pc != m->stop_pc && hv_va_in_half(cpu->pc, kernel)) {
             HvPerCpu *pcs = cpu->pc_state;
             uint64_t *t = pcs->ijc + (size_t)(b->flags & (HV_IJC_TABLES - 1)) * (HV_IJC_TABLE_BYTES / 8);
             uint64_t tag = cpu->pc ^ cpu->ijc_salt[kernel];

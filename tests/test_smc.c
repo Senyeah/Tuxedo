@@ -76,7 +76,8 @@ static uint64_t move_tick(HvMachine *mm, HvCpu *c) {
     (void)mm;
     if (c->pc == move_va + 64 * 4 && !moved) { /* as another CPU's thread does it: the entry, then TLBI VAE1IS */
         map(move_root, move_va, move_pa, RO);
-        hv_tlbi_drop_remote_va(c, move_va, 1);
+        int held = 0;
+        hv_tlbi_drop_remote_va(c, move_va, 1, &held); /* the CPU is between blocks: nothing to wait for */
         moved = 1;
     }
     return mach_absolute_time();
@@ -251,9 +252,9 @@ static void *mover(void *root) {
     uint32_t *flag = words(5) + loop_flag_at;
     usleep(2000);
     map((uint64_t)(uintptr_t)root, 0x10000000ull, PAGE(1), RO);
-    int r = 0;
-    while ((r = hv_tlbi_drop_remote_va(&cpu, 0x10000000ull, 1)) == 0) {}
-    if (r < 0) hv_cpu_post_tlbi(&cpu, 0, 8, 3, 1, 1ull << 48 | 0x10000000ull >> 12);
+    int r = 0, held = 0; /* as hv_sysreg_sys does it for TLBI VAE1IS */
+    while ((r = hv_tlbi_drop_remote_va(&cpu, 0x10000000ull, 1, &held)) == 0) {}
+    hv_cpu_sync(NULL, &cpu, r < 0 ? hv_cpu_post_tlbi(&cpu, 0, 8, 3, 1, 1ull << 48 | 0x10000000ull >> 12) : held ? hv_cpu_post(&cpu, 0) : 0);
     __atomic_store_n(flag, 1, __ATOMIC_SEQ_CST);
     return NULL;
 }

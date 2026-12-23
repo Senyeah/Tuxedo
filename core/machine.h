@@ -219,6 +219,9 @@ typedef struct HvPerCpu {
        may be using TLB entries right now. */
     int active, tlb_live;
     uint32_t ack_waiters;        /* CPUs asleep in hv_cpu_sync waiting for ack_seq to move (HV_SYNC_WAIT) */
+    /* Blocks (mappings bigger than a TLB page) this CPU's TLB was filled from since its last whole flush: a TLBI of one address
+       in one must take them all. Their sizes, by log2, and a hashed bitmap of (block, size, ASID). */
+    uint64_t blk_sizes, blk[64];
     uint32_t walk_seq;           /* odd while it walks page tables and fills its TLB (see hv_tlbi_drop_remote_va) */
     uint64_t walk_page[8];       /* the page walk k (walk_seq 2k -> 2k+1) fills, at [k % 8]; HV_WALK_ANY: a process switch */
     uint32_t ijc_seq;            /* odd while it checks a block's mapping in its TLB and caches it (hv_ijc_fill_checked) */

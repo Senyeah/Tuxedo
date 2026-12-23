@@ -153,7 +153,7 @@ int main(void) {
     run(fp, 11);
     check(cpu.x[2] == 0 && cpu.pc == END && cpu.esr_el1 == 0xdead, "trapped floating-point exceptions", 0);
 
-    /* LDAPUR and STLUR: any alignment inside 16 bytes; over their end, an alignment fault. */
+    /* LDAPUR and STLUR: aligned, or the alignment fault (the guest is not offered LSE2). */
     for (int off = 0; off < 16; off++)
         for (int store = 0; store < 2; store++) {
             uint32_t insn = (store ? 0xd9000022u : 0xd9400022u) | (uint32_t)off << 12; /* x2, [x1, #off] */
@@ -165,11 +165,11 @@ int main(void) {
             memcpy(&want_x, at + off, 8);
             cpu.x[1] = DATA + 0x1000, cpu.x[2] = store ? 0x1122334455667788ull : 0;
             run(code, 5);
-            int crosses = off > 8;
+            int crosses = off & 7;
             uint64_t mem;
             memcpy(&mem, at + off, 8);
             if (crosses) check(cpu.esr_el1 == (0x24u << 26 | 1u << 25 | (uint32_t)store << 6 | 0x21) && cpu.far_el1 == cpu.x[1] + (uint64_t)off && cpu.elr_el1 == CODE && mem == want_x, "misaligned LDAPUR or STLUR", insn);
-            else check(cpu.esr_el1 == 0xdead && (store ? mem == 0x1122334455667788ull : cpu.x[2] == want_x), "LDAPUR or STLUR inside 16 bytes", insn);
+            else check(cpu.esr_el1 == 0xdead && (store ? mem == 0x1122334455667788ull : cpu.x[2] == want_x), "aligned LDAPUR or STLUR", insn);
         }
 
     /* LDAR and STLR of a misaligned address: the alignment fault. */
