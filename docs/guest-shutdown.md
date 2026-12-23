@@ -1,5 +1,62 @@
 # Guest shutdown and restart
 
+## How the app turns Linux off
+
+The app's Shut Down calls `hv_vm_shutdown` (`tux_vm_shutdown` in the app, a `shutdown` line in `HV_INPUT_FILE` for `tuxvm`).
+The request stands until the machine is off. `host/power.c` decides what happens next. It counts running time only, so a
+machine that is paused in the background loses none of its time.
+
+**With `tux-guest` 1.14.0 or later**, `tux-power` (a root service) waits on `GET /.tux/power?since=N`. It hears the request
+at once and does these steps, each with a time limit:
+
+| Step | What it does | Limit |
+| --- | --- | --- |
+| `logout` | Plasma saves its session and closes its windows (`org.kde.Shutdown.logout`) | 6 s |
+| `stopping` | `systemctl --ignore-inhibitors poweroff` | 15 s |
+| `forced` | `systemctl --force poweroff`: no unit is waited for, processes end, file systems are unmounted | 30 s |
+| | the kernel's SysRq: sync, remount read only, power off | |
+
+It reports each step with `POST /.tux/power`. It has no `Conflicts=shutdown.target`, so it lives through the shutdown that it
+watches. No step cuts the power while a file system is mounted for writing.
+
+**With older Additions, or when the helper does not answer in 5 s**, the host uses what every Debian guest understands:
+
+| Time | What the host presses | Why |
+| --- | --- | --- |
+| 0 s and 5 s | the power key | logind turns off a guest with no desktop. The second press reaches logind when the desktop took the first and then ended. |
+| 10 s | SysRq-R, then Ctrl-Alt-Del | SysRq-R gives the keyboard back to the kernel, also when the desktop hangs. systemd starts a clean restart. It does not ask logind, so an inhibitor cannot refuse it. |
+| 26 s, then each 16 s | the same with ten presses | More than seven in 2 s is systemd's forced restart (`CtrlAltDelBurstAction`). It still unmounts the file systems. |
+
+The host does not start a guest that restarts after Shut Down: `hv_power_requested` makes the restart count as off.
+
+The session screen shows a cover while Linux shuts down, because the desktop goes first and leaves a dead text console. After
+30 s the cover and the machine list offer **Force Stop** and **Keep Waiting**. Only Force Stop cuts the power.
+
+## Why Shut Down did not always work
+
+Until this change the app pressed the power key once. Three separate faults followed from that. All were seen in a Debian 13
+guest with Plasma 6.3.6 and systemd 257 on a Mac.
+
+1. **The key only opens a prompt.** PowerDevil holds a `block` inhibitor on `handle-power-key`. logind logs "Power key pressed
+   short." and does nothing. PowerDevil starts `ksmserver-logout-greeter`, and Linux stays on until a person answers it. Two of
+   two runs were still on after 60 s and 150 s.
+2. **A refused power-off leaves a dead console.** After the prompt, `plasma-shutdown` ends the desktop first and calls logind's
+   `PowerOff` last. It does not read the answer. If a program holds a `shutdown` inhibitor, logind refuses, and the desktop has
+   already gone. `systemctl list-jobs` says "No jobs running", and a second key does nothing. The last lines on tty1 are the ones
+   in the report: "The Wayland connection broke", "Attempting wayland reconnect", "Failed to write to the pipe: Bad file
+   descriptor." Two of two runs with an inhibitor (one from root, one from the user) stayed on.
+3. **The desktop's session sometimes hangs for 90 s.** `kded6` can deadlock at its exit: it waits in a futex and ignores SIGTERM.
+   systemd then waits for `session-1.scope` until the default limit: "Stopping timed out. Killing. Killing process 672 (kded6)
+   with signal SIGKILL." The guest shows a dead console for those 90 s. It comes by chance: 4 of 57 shutdowns were this slow (three took
+   about 90 s and one took 50 s), also with a plain `systemctl poweroff`. The process was sampled in one of the four.
+
+Faults 2 and 3 look the same on the screen, so a picture alone does not say which one it was.
+
+`tux-guest` 1.14.0 also sets `TimeoutStopSec=10` for login sessions (`session-.scope.d/tux.conf`). A shutdown from Plasma's own
+menu or a terminal does not use `tux-power`, and this limit bounds fault 3 there too.
+
+## The engine
+
 PSCI `SYSTEM_OFF` and `SYSTEM_RESET` stop the whole machine. `CPU_OFF` only
 parks one CPU until a later `CPU_ON`. A parked CPU waits on `wake_cv`, so setting
 `halted`, an exit request, and an ARM event alone cannot release it. In
@@ -60,6 +117,18 @@ guest shutdown, restart, host stop, failed-boot recovery and concurrent UI reads
 needs no U-Boot binary or guest disk image.
 
 `test_devices` runs on the `virt` board.
+
+The request to Linux has its own checks:
+
+```sh
+make build/test_power build/test_share_keyboard && build/test_power && build/test_share_keyboard
+make test-linux-power-helper                                    # tux-power with a device in memory
+make test-linux-shutdown SHUTDOWN_ARGS="--image FILE --recovery"  # a real guest; FILE has Plasma
+```
+
+`tools/linux/shutdown-check.py` triggers each shutdown the way the app does, in these states: Plasma, locked, inhibited, a
+desktop that hangs, a service that never stops, the console only, and three points of the boot. With `--recovery` it boots the
+disk again and fails if the file system needed its journal.
 
 ## Validation
 
