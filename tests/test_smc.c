@@ -244,6 +244,43 @@ static void patched_by_another(void) {
     hv_machine_free(&m);
 }
 
+/* ---- a word of data in a page with code: an aligned store is seen whole ---- */
+
+static const uint32_t word_writer[] = {
+    0xd63f0140, /* 0: blr x10: the page holds code again, so the next store takes the slow path */
+    0xb9000164, /* str w4, [x11] */
+    0x2a2403e4, /* mvn w4, w4 */
+    0xf1000529, /* subs x9, x9, #1 */
+    0x54ffff81, /* b.ne 0 */
+    0xd65f0280, /* ret x20 */
+};
+static const uint32_t word_reader[] = {
+    0xb9400161, /* 0: ldr w1, [x11] */
+    0x34ffffe1, /* cbz w1, 0 */
+    0x2a2103e1, /* mvn w1, w1 */
+    0x34ffffa1, /* cbz w1, 0 */
+    0x9100058c, /* add x12, x12, #1: neither all zeros nor all ones */
+    0x17fffffb, /* b 0 */
+};
+static void whole_words(void) {
+    begin();
+    hv_cpu_reset_index(&cpus[1], &m, 1);
+    memcpy(words(6), word_writer, sizeof word_writer);
+    memcpy(words(7), word_reader, sizeof word_reader);
+    words(4)[0] = 0xd65f03c0;
+    for (int i = 0; i < 2; i++) cpus[i].x[10] = PAGE(4), cpus[i].x[11] = PAGE(4) + 256, cpus[i].x[12] = 0;
+    cpu.x[4] = ~0u, cpu.x[9] = 3000, cpu.x[20] = PAGE(8);
+    cpu.pc = PAGE(6), cpus[1].pc = PAGE(7), m.stop_pc = PAGE(8);
+    pthread_t t;
+    pthread_create(&t, NULL, run_cpu, &cpus[1]);
+    hv_run(&cpu);
+    hv_machine_halt(&m, HV_HALT_HOST);
+    pthread_join(t, NULL);
+    printf("  %llu torn words seen in %d stores\n", (unsigned long long)cpus[1].x[12], 3000);
+    check(cpus[1].x[12] == 0 && cpu.x[9] == 0, "a store to a page with code was seen in pieces");
+    hv_machine_free(&m);
+}
+
 /* ---- a loop made of returns only: a kick must end it ---- */
 
 static _Atomic int left;
@@ -294,6 +331,11 @@ static void *patched(void *k) {
     patched_by_another();
     return NULL;
 }
+static void *words_apart(void *k) {
+    (void)k;
+    whole_words();
+    return NULL;
+}
 static void *returns(void *k) {
     return_loop((int)(intptr_t)k);
     return NULL;
@@ -315,6 +357,7 @@ int main(void) {
     for (int i = 0; i < (int)(sizeof stores / sizeof stores[0]) << 4; i++)
         if ((i >> 1 & 3) != 3) apart(store_case, i);
     apart(patched, 0);
+    apart(words_apart, 0);
     apart(returns, 0);
     apart(returns, 16);
     printf("Code that changes: %d checks, %d failures\n", checks, failures);
