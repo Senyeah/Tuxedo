@@ -193,8 +193,11 @@ static void vault_checks(const char *dir) {
     check("delete the copy: the guest hears of it", state_seq() > before, 1);
     before = state_seq();
     check("delete an own item", del("i.login.a1"), 204);
-    check("delete an own item: no news", state_seq() == before, 1);
+    check("delete an own item: it can have hidden an entry by its key", state_seq() > before, 1);
+    before = state_seq();
     check("delete an unknown item", del("i.login.none"), 404);
+    check("delete an entry again", del("i.login.v1"), 403);
+    check("a refused delete is no news", state_seq() == before, 1);
 
     before = state_seq();
     hv_secrets_changed();
@@ -202,6 +205,11 @@ static void vault_checks(const char *dir) {
 
     /* The vault's items do not count for the machine's limit, and a broken vault does not hide its own items. */
     check("own item again", put("i.login.a2", "e30=", "OWN-2", 5), 201);
+    hv_secrets_set_vault(NULL);
+    check("no vault: an own item", put("i.login.a3", "e30=", "x", 1), 201);
+    before = state_seq();
+    check("no vault: a delete", del("i.login.a3"), 204);
+    check("no vault: a delete is no news", state_seq() == before, 1);
     HvSecretStore broken = {NULL, own.list, own.read, NULL, NULL};
     broken.ctx = all.ctx; /* its folder for this machine does not exist */
     hv_secrets_set_vault(&broken);

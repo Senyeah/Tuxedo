@@ -310,10 +310,10 @@ void hv_secrets_handle(const char *method, const char *path, const char *query, 
     if (del) {
         pthread_mutex_lock(&store_mu);
         int rc = s.remove(s.ctx, machine, id);
-        int shared = (rc == HV_SECRET_OK || rc == HV_SECRET_NOT_FOUND) && in_vault(machine, id);
+        int shared = rc == HV_SECRET_NOT_FOUND && in_vault(machine, id), again = rc == HV_SECRET_OK && have_vault;
         pthread_mutex_unlock(&store_mu);
-        out->status = rc == HV_SECRET_OK ? 204 : rc == HV_SECRET_NOT_FOUND && shared ? 403 : store_status(rc);
-        if (rc == HV_SECRET_OK && shared) hv_secrets_changed(); /* the vault's item shows again */
+        out->status = rc == HV_SECRET_OK ? 204 : shared ? 403 : store_status(rc);
+        if (again) hv_secrets_changed(); /* it can have hidden an item of the vault, by its id or its attributes */
         return;
     }
     const char *nl = body ? memchr(body, '\n', len) : NULL;

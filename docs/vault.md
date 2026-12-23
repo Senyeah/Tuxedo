@@ -42,6 +42,7 @@ Any program that runs as the guest user can call the wallet, so Linux cannot cha
 - A write over an entry makes the machine's own copy. That machine then reads the copy. The vault and the other machines keep the vault's value. A refusal was the first idea, but KWallet's `writeMap` and libsecret's store then fail, and git, KIO and KWalletManager cannot save a new password.
 - With `tux-guest` 1.13.0 a write of the value that the vault has makes no copy. git saves its password after each use, so without this rule a later change in the vault would not reach git.
 - A delete of the copy brings the vault's value back. A delete of an entry gets `403` from the host, and the program gets an error with the reason.
+- If you delete an entry in the app, a copy that a machine made stays in that machine.
 - In the app, Protection, "Saved by Linux" lists the machine's own items. It marks the ones that hide an entry. You can go back to the vault's password, put the machine's password in the vault, or copy any other item to the vault.
 
 An edit in the app reaches a running guest with `tux-guest` 1.13.0 at once: it raises the number that the guest's long poll waits for, and the guest reads the list again. Older additions get a changed password at once too, and a new or renamed entry at the next unlock.
@@ -65,4 +66,4 @@ If you paste a password into Linux, the clipboard history of the desktop can kee
 - `make test-vault`: the entries, the items Linux gets, conflicts, the lock, the exposure rule, the generator.
 - `build/test_secrets` (in `make test`): the merge, the copy on write, the refused delete and the lock at the host.
 - `make test-linux-vault`: a real guest, first with its older additions and then with this tree's package and kwallet6. `VAULT_ARGS=--clients` adds git's own helper.
-- Not tested: the Keychain and Face ID on a device, Dolphin itself (its key and map were read through the KWallet API), and a full Plasma session.
+- Not tested: the Keychain and Face ID on a device, KWalletManager and Dolphin themselves (their folders, keys and maps were read through the KWallet API), and a full Plasma session.
