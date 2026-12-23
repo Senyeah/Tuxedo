@@ -230,3 +230,16 @@ struct MachinePageBody: View {
         .frame(maxWidth: regular && !stacked ? nil : .infinity, alignment: .leading)
     }
 }
+
+/// The same page over the running picture.
+struct MachinePageSheet: View {
+    let id: UUID
+    @ObservedObject private var owner = SessionOwner.shared
+
+    var body: some View {
+        NavigationStack {
+            MachinePage(id: id)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { owner.showDetails = false } } }
+        }
+    }
+}
