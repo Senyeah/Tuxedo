@@ -208,7 +208,7 @@ struct ConsoleView: UIViewRepresentable {
         }
 
         func apply(typing: Bool) {
-            if !typing { model.keys.state.page = false }
+            if !typing && model.keys.state.page { model.keys.state.page = false }
             if softKeyboard != typing || page != model.keys.state.page {
                 softKeyboard = typing
                 page = model.keys.state.page

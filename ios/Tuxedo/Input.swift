@@ -14,7 +14,7 @@ struct KeyboardCatcher: UIViewRepresentable {
 
     func updateUIView(_ view: Holder, context: Context) {
         view.typer.onHide = { active = false }
-        if !active || suspended { view.typer.keys.state.page = false }
+        if !active || suspended, view.typer.keys.state.page { view.typer.keys.state.page = false }
         view.typing = active
         view.suspended = suspended
         DispatchQueue.main.async { view.takeKeyboard() }

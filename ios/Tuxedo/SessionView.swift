@@ -14,7 +14,6 @@ struct SessionView: View {
     @ObservedObject private var owner = SessionOwner.shared
     @ObservedObject private var display = SessionOwner.shared.display
     @ObservedObject private var additions = SessionOwner.shared.additions
-    @ObservedObject private var screenLink = SessionOwner.shared.screenLink
     @ObservedObject private var console = SessionOwner.shared.console
     @ObservedObject private var machines = Machines.shared
     @ObservedObject private var folders = FolderSession.shared
@@ -42,7 +41,6 @@ struct SessionView: View {
     @State private var externalPad = PadSession(ghostKey: "tux.trackpad.ghostShown")
     @State private var panelPad = PadSession()
     @State private var map: UIImage?
-    @State private var zoomFollowing: Task<Void, Never>?
     @State private var shown = CGSize(width: 0.5, height: 0.5) // how much of the guest's screen the zoomed view shows
     @State private var cameraLeft = true
 
@@ -78,10 +76,7 @@ struct SessionView: View {
             }
         }
         .onAppear { owner.screenAppeared(machine, close: close) }
-        .onDisappear {
-            zoomFollowing?.cancel()
-            owner.screenDisappeared(machine.id)
-        }
+        .onDisappear { owner.screenDisappeared(machine.id) }
     }
 
     /// Another machine's session runs: this screen shows none of it and acts on none of it (SHARED 3.3).
@@ -241,13 +236,11 @@ struct SessionView: View {
                                 close: { wizard = nil })
         }
         .onReceive(NotificationCenter.default.publisher(for: Autopilot.details)) { _ in showDetails = true }
-        .onChange(of: zoomShown && !touchActive) { _, on in
-            zoomFollowing?.cancel()
-            zoomFollowing = Task { await followPointer(moving: on) }
-        }
+        // Again at each change of the zoom or the input mode, and on a return with the zoom on.
+        .task(id: zoomShown ? (touchActive ? 1 : 2) : 0) { await followPointer(moving: !touchActive) }
         .onChange(of: pointerNeeded) { PointerLock.set(!$0) }
         .onChange(of: touchActive) { touchModeChanged($0) }
-        .onChange(of: typing) { releaseKeys() }
+        .onChange(of: typing) { _, up in if !up { releaseKeys() } }
         .onChange(of: consoleShown) { liftEverything(); releaseKeys() }
         .onChange(of: fullScreen) { liftEverything(); releaseKeys() }
         .onChange(of: showDetails) { _, showing in
@@ -261,10 +254,8 @@ struct SessionView: View {
             HardwareMouse.shared.start()
             VolumeClicks.shared.start()
             tux_vm_set_touch_mode(touchActive ? 1 : 0)
-            zoomFollowing = Task { await followPointer(moving: zoomShown && !touchActive) } // back from a leave with the zoom on
         }
         .onChange(of: state) {
-            if $0 == 2 { zoomFollowing?.cancel() }
             if $0 == 0 { map = nil }
         }
         .modifier(FirstStartHost(owner: owner))

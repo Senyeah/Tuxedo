@@ -113,10 +113,8 @@ struct KeyRow: View {
         .labelStyle(.iconOnly)
         .buttonBorderShape(.roundedRectangle(radius: 10))
         .tint(KeyStyle.face)
-        .controlSize(.large)
         .frame(maxWidth: .infinity, minHeight: FnPage.keyHeight, maxHeight: FnPage.keyHeight)
-        .background(KeyStyle.face, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(KeyStyle.face, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) // no clip: iOS turns off a clipped paste button
         .accessibilityHint("Types the copied text into the machine")
     }
 
@@ -309,7 +307,7 @@ final class KeyboardParts {
     /// `changed`: the page came or went; the owner reloads its input views.
     init(sink: KeySink, changed: @escaping () -> Void) {
         self.sink = sink
-        changes = state.$page.dropFirst().removeDuplicates().receive(on: DispatchQueue.main).sink { _ in changed() }
+        changes = state.$page.removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { _ in changed() }
     }
 
     var row: UIView {

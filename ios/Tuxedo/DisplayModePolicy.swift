@@ -203,7 +203,7 @@ enum DisplayReportPolicy {
                           : "Linux is a few pixels smaller than the screen: its size is a multiple of 8."
         }
         let shown = Int((Double(guest.w * guest.h) / max(facts.mode.width * facts.mode.height, 1) * 100).rounded())
-        return "Linux uses \(shown) % of the screen's pixels. This machine has a fixed screen size (Details), so the screen scales it."
+        return "Linux uses \(shown) % of the screen's pixels. This machine has a fixed screen size, so the screen scales it."
     }
 
     static func modeRange(_ modes: [CGSize]) -> String? {
