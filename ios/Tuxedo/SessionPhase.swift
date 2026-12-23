@@ -9,7 +9,7 @@ enum SessionPhase: Equatable, CaseIterable {
     case running
     case firstStartSetup   // the Tuxedo Additions account setup is open
     case updatingAdditions // a Tuxedo Additions job runs on a set-up guest
-    case shuttingDown      // the power key was pressed
+    case shuttingDown      // Linux was asked to turn off
     case forceStopped      // tux_vm_stop was called; the engine is not at state 2 yet
     case stopped           // the engine stopped and the person did not ask: a card waits
     case failed            // the boot did not happen: a card waits
@@ -107,7 +107,7 @@ enum MachineRowState: Equatable {
 }
 
 struct SessionMachine: Equatable {
-    /// How long the guest has to answer the power key before the person gets a choice.
+    /// How long the guest has to turn off before the person gets a choice.
     static let shutdownWait: TimeInterval = 30
 
     private(set) var machine: UUID?

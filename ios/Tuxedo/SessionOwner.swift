@@ -897,14 +897,15 @@ final class SessionOwner: ObservableObject {
 
     // MARK: From the person
 
-    /// The power key; the run loop ends the session when the guest is off. Not running: the screen closes.
+    /// Asks Linux to turn off (tux_vm_shutdown); the run loop ends the session when the guest is off. Not running: the screen closes.
     func requestShutdown() {
         guard state == 1, let m = machine else {
             screenClose?()
             return
         }
         MachinePreview.saveNow(for: m)
-        tux_vm_power_button()
+        typing = false
+        tux_vm_shutdown()
         core.send(.askShutdown(now: ProcessInfo.processInfo.systemUptime))
         shutdownOverdue = false
         objectWillChange.send()
