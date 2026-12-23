@@ -146,6 +146,18 @@ int main(void) {
     word(0x7357ae2c, 1), word(0x7357ae2c, 1);
     word(0xd503201f, 0), word(0x4e20d400 /* fadd v0.4s */, 0);
 
+    /* ERET at EL0 is undefined: it must not return to where the kernel's last exception came from, with its rights. */
+    {
+        static const uint32_t erets[] = {0xd69f03e0 /* eret */, 0xd69f0bff /* eretaa */, 0xd69f0fff /* eretab */};
+        for (int i = 0; i < 3; i++) {
+            const uint32_t code[] = {0xd503201f, erets[i], 0x58000050, 0xd61f0200, (uint32_t)END, 0};
+            reset();
+            cpu.elr_el1 = END, cpu.spsr_el1 = 0x3c5; /* EL1h */
+            run(code, 6);
+            check(cpu.esr_el1 == 1u << 25 && cpu.elr_el1 == CODE + 4 && (cpu.spsr_el1 & 0xf) == 0, "ERET at EL0", erets[i]);
+        }
+    }
+
     /* Trapped floating point: the guest reads the enables back as 0, as on a CPU without them, and a division goes on. */
     reset();
     const uint32_t fp[] = {0xd2800000 | 0x9f00 << 5 | 1, 0xd51b4401 /* msr fpcr, x1 */, 0xd53b4402 /* mrs x2, fpcr */, 0x9e6703e0 /* fmov d0, xzr */, 0x1e6e1001 /* fmov d1, #1 */,
