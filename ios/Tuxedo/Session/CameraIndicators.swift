@@ -121,7 +121,7 @@ struct CameraIndicators: View {
 enum IndicatorText {
     static func processors(_ r: VitalsFeed.Reading, named: Bool = true) -> String {
         guard let share = r.processors.last else { return "Not known yet" }
-        return "\(Int((share * 100).rounded()))% of \(r.cpus)" + (named ? (r.cpus == 1 ? " processor" : " processors") : "")
+        return "\(Int((share * 100).rounded()))% of \(r.cpus)" + (named ? " processor" : " core") + (r.cpus == 1 ? "" : "s")
     }
 
     static func memory(_ r: VitalsFeed.Reading) -> String {
