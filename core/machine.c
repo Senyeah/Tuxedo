@@ -21,6 +21,8 @@ extern void hv_helper_thunk(void);
 extern void hv_chain_thunk(void);
 extern void hv_ijc_thunk(void);
 extern void hv_xjump_thunk(void);
+extern void hv_svc_thunk(void);
+extern void hv_eret_thunk(void);
 
 static int init_rest(HvMachine *m);
 
@@ -113,6 +115,7 @@ int hv_machine_init_jit(HvMachine *m, void *rx, void *rw, size_t jit_bytes) {
 
 static int init_rest(HvMachine *m) {
     m->id = hv_id_regs_default();
+    m->no_fast_resume = getenv("HV_NO_FAST_RESUME") != NULL;
     pthread_mutex_init(&m->big_mu, NULL);
     pthread_cond_init(&m->big_cv, NULL);
     pthread_mutexattr_t ra;
@@ -733,6 +736,8 @@ void hv_cpu_reset_index(HvCpu *cpu, HvMachine *m, uint32_t index) {
     cpu->chain_thunk = (uint64_t)hv_chain_thunk;
     cpu->ijc_thunk = (uint64_t)hv_ijc_thunk;
     cpu->xjump_thunk = (uint64_t)hv_xjump_thunk;
+    cpu->svc_thunk = (uint64_t)hv_svc_thunk;
+    cpu->eret_thunk = (uint64_t)hv_eret_thunk;
     cpu->el = 1;
     cpu->spsel = 1;
     cpu->daif = HV_PSTATE_DAIF;

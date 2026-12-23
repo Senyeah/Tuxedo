@@ -43,6 +43,8 @@
     .globl _hv_chain_thunk
     .globl _hv_ijc_thunk
     .globl _hv_xjump_thunk
+    .globl _hv_svc_thunk
+    .globl _hv_eret_thunk
     .globl _hv_fp_enter
     .globl _hv_fp_leave
 
@@ -416,6 +418,61 @@ _hv_xjump_thunk:
     str xzr, [x28, #CPU_MISS_SITE]
     ldr x1, [x28, #CPU_EXIT]
     br x1
+
+// hv_svc_thunk, hv_eret_thunk: an SVC or ERET at a block's end. The site did `str x30, [x28, #x30]`, `adr x6, info` and
+// `br`. hv_light_exception does it with the guest's SIMD and callee-saved registers left in place, and names the next
+// block; one copy each, so the CPU predicts where system calls and returns go apart.
+.macro LIGHT_EXCEPTION
+    str x6, [x28, #0x130]         // spill[3]: free at a block's end
+    stp x0, x1, [x28, #0]
+    stp x2, x3, [x28, #16]
+    stp x4, x5, [x28, #32]
+    stp x8, x9, [x28, #64]
+    stp x10, x11, [x28, #80]
+    stp x12, x13, [x28, #96]
+    str x14, [x28, #112]
+    stp x16, x17, [x28, #128]
+    mrs x15, nzcv
+    str x15, [x28, #CPU_NZCV]
+    mov x15, sp
+    str x15, [x28, #CPU_SP]
+    ldr x15, [x28, #CPU_HOST_SP]
+    mov sp, x15
+    mov x0, x28
+    mov x1, x6
+    bl _hv_light_exception
+    mov x15, x0
+    ldr x0, [x28, #CPU_SP]        // the new EL's stack and flags
+    mov sp, x0
+    ldr x0, [x28, #CPU_NZCV]
+    msr nzcv, x0
+    ldp x0, x1, [x28, #0]
+    ldp x2, x3, [x28, #16]
+    ldp x4, x5, [x28, #32]
+    ldp x8, x9, [x28, #64]
+    ldp x10, x11, [x28, #80]
+    ldp x12, x13, [x28, #96]
+    ldr x14, [x28, #112]
+    ldp x16, x17, [x28, #128]
+    ldr x30, [x28, #240]
+    cbz x15, 3f
+    tbnz x15, #0, 2f
+    br x15
+2:  sub x15, x15, #1
+    cbz x15, 4f
+    isb                           // as in hv_ijc_thunk
+    br x15
+4:  ldr x1, [x28, #CPU_EXIT]      // x0, x1 and pc are in the HvCpu
+    br x1
+3:  ldr x0, [x28, #0x130]         // the full helper: it never comes back here, so x30 is only not the next block's address
+    mov x30, x0
+    b _hv_helper_entry
+.endm
+
+_hv_svc_thunk:
+    LIGHT_EXCEPTION
+_hv_eret_thunk:
+    LIGHT_EXCEPTION
 
 // hv_fp_enter(cpu): the guest's FPCR and FPSR into the host registers.
 _hv_fp_enter:

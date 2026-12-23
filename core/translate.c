@@ -504,6 +504,20 @@ static void put_helper(Emit *e, uint64_t pc, uint32_t insn, uint32_t op) {
     put(e, LDR_X(0, 28, 0));
 }
 
+/* An SVC or ERET, which ends the block: hv_svc_thunk or hv_eret_thunk does it and goes on to the next one. By BR, as
+   nothing comes back: the CPU's own stack of return addresses stays the guest's. */
+static void put_light(Emit *e, uint64_t pc, uint32_t insn, uint32_t op) {
+    uint32_t info = e->npool;
+    e->pool[info] = pc;
+    e->pool[info + 1] = (uint64_t)insn | (uint64_t)op << 32;
+    e->npool += 2;
+    put(e, STR_X(30, 28, HV_CPU_X(30)));
+    put(e, LDR_X(15, 28, op == HV_OP_ERET ? HV_CPU_ERET_THUNK : HV_CPU_SVC_THUNK));
+    e->fix[e->nfix++] = (LitFix){e->n, FIX_ADR, info, (uint8_t)(e->in_cold && !e->flat)};
+    put(e, 0x10000006u); /* adr x6, info */
+    put(e, BR_X(15));
+}
+
 /* d = n + imm for |imm| < 2^24; n and d are general registers, never SP. */
 static void put_add_imm(Emit *e, int d, int n, int64_t imm) {
     if (imm == 0) {
@@ -1773,11 +1787,19 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
         put_exit(e, pc + 4);
         return 1;
     case HV_INSN_EXCEPTION:
+        if ((insn & 0xffe0001f) == 0xd4000001 && !e->no_ijc) { /* SVC */
+            put_light(e, pc, insn, HV_OP_EXCEPTION);
+            return 1;
+        }
         put_helper(e, pc, insn, HV_OP_EXCEPTION);
         if ((insn & 0xffe0001f) == 0xd4000002 && (e->flags & HV_BLOCK_EL1)) return 0; /* HVC returns like a call */
         put_exit(e, pc + 4);
         return 1;
     case HV_INSN_ERET:
+        if (!e->no_ijc) {
+            put_light(e, pc, insn, HV_OP_ERET);
+            return 1;
+        }
         put_helper(e, pc, insn, HV_OP_ERET);
         put_exit(e, pc + 4);
         return 1;

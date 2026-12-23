@@ -23,7 +23,7 @@ define GFX_CHECK
 endef
 
 CORE = $(B)/classify.o $(B)/operands.o $(B)/translate.o $(B)/dispatch.o $(B)/mmu.o $(B)/memop.o \
-       $(B)/exception.o $(B)/sysreg.o $(B)/machine.o
+       $(B)/exception.o $(B)/light.o $(B)/sysreg.o $(B)/machine.o
 HOST = $(B)/jit_region.o $(B)/enter.o $(B)/disk.o
 DEV = $(B)/vgpu_metal.o $(B)/gicv3.o $(B)/timer.o $(B)/pl011.o $(B)/pl031.o $(B)/pcie.o \
       $(B)/virtio.o $(B)/virtio_blk.o $(B)/virtio_net.o $(B)/virtio_rng.o $(B)/virtio_input.o $(B)/virtio_gpu.o $(B)/virtio_snd.o $(B)/virtio_balloon.o $(B)/virtio_hvcodec.o $(B)/xhci.o $(B)/pl061.o $(B)/fdt.o $(B)/guest_ram.o $(B)/virt.o $(B)/virt_fdt.o $(B)/ocores_i2c.o $(B)/devstatus.o \
@@ -74,8 +74,8 @@ $(B)/tuxvm: host/main.c $(ENGINE) $(DEV) $(NET_OBJ) $(B)/dns_proxy.o $(B)/share.
 	    -framework Foundation -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers -framework CoreFoundation \
 	    -framework AppKit -framework QuartzCore $(GFX_LDLIBS) -o $@
 
-# mmu.c: no SIMD (hv_tlb_refill runs with the guest's SIMD registers live).
-$(B)/mmu.o: core/mmu.c core/*.h host/*.h $(B)/.gfx-stamp | $(B)
+# mmu.c, exception.c, light.c: no SIMD (hv_tlb_refill and hv_light_exception run with the guest's SIMD registers live).
+$(B)/mmu.o $(B)/exception.o $(B)/light.o: $(B)/%.o: core/%.c core/*.h host/*.h $(B)/.gfx-stamp | $(B)
 	$(CC) $(CFLAGS) -mgeneral-regs-only -c $< -o $@
 # -DHV_GFX changes host/vm.o: every object follows GFX through a stamp, so a GFX and a plain build never mix in one B or IB.
 $(B)/.gfx-stamp: FORCE | $(B)
@@ -529,7 +529,7 @@ IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/
 $(IB)/.gfx-stamp: FORCE
 	@mkdir -p $(IB)
 	@echo 'GFX=$(GFX)' | cmp -s - $@ || echo 'GFX=$(GFX)' > $@
-$(IB)/core/mmu.o: core/mmu.c core/*.h host/*.h devices/*.h $(IB)/.gfx-stamp
+$(IB)/core/mmu.o $(IB)/core/exception.o $(IB)/core/light.o: $(IB)/%.o: %.c core/*.h host/*.h devices/*.h $(IB)/.gfx-stamp
 	@mkdir -p $(dir $@)
 	$(IOS_CC) $(IOS_CFLAGS) -mgeneral-regs-only -c $< -o $@
 $(IB)/%.o: %.c core/*.h host/*.h devices/*.h $(IB)/.gfx-stamp

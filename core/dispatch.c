@@ -81,16 +81,6 @@ static void unpark(HvCpu *cpu) {
     hv_cpu_process_requests(cpu); /* what came in while it was parked */
 }
 
-static uint32_t block_flags(HvCpu *cpu) {
-    uint32_t flags = cpu->el ? HV_BLOCK_EL1 : 0;
-    if (cpu->el && cpu->spsel) flags |= HV_BLOCK_SPX;
-    if (cpu->el && (cpu->pstate_extra & HV_PSTATE_PAN)) flags |= HV_BLOCK_PAN;
-    uint32_t fpen = (cpu->cpacr_el1 >> 20) & 3;
-    if (fpen == 0 || fpen == 2 || (fpen == 1 && cpu->el == 0)) flags |= HV_BLOCK_FPOFF;
-    return flags;
-}
-
-
 /* Finding a block is lock-free (blocks are only ever added, with a release
    store, until a flush, which stops every CPU); making one takes the
    translation lock. Returns NULL if the translations must all be dropped first
@@ -274,42 +264,6 @@ static uint32_t wfe(HvCpu *cpu) {
     return 0;
 }
 
-/* After an SVC or ERET, the block the CPU goes to next, if the dispatcher has
-   nothing to do first: no request, interrupt or timer due, no flush, and the
-   block in this CPU's indirect-branch cache for the new state. hv_helper then
-   resumes there instead of leaving (a hundred thousand round trips a second). */
-static void *fast_resume(HvCpu *cpu) {
-    static int off = -1; /* HV_NO_FAST_RESUME: every exception and return goes through the dispatcher */
-    if (off < 0) off = getenv("HV_NO_FAST_RESUME") != NULL;
-    HvMachine *m = cpu->m;
-    HvPerCpu *p = cpu->pc_state;
-    if (off || !m->chain || m->trace || m->log >= 2 || !p || cpu->pc == m->stop_pc || cpu->halted || cpu->off) { if (m->stats_interval) m->stats.fr_fail[0]++; return NULL; }
-    if (__atomic_load_n(&cpu->exit_req, __ATOMIC_RELAXED) || __atomic_load_n(&m->flush_pending, __ATOMIC_RELAXED) ||
-        __atomic_load_n(&m->stw_active, __ATOMIC_RELAXED)) {
-        if (m->stats_interval) m->stats.fr_fail[1]++;
-        return NULL;
-    }
-    if ((p->irq_line && !(cpu->daif & HV_PSTATE_I)) || (p->fiq_line && !(cpu->daif & HV_PSTATE_F))) { if (m->stats_interval) m->stats.fr_fail[2]++; return NULL; }
-    if (cpu->timer_due && mach_absolute_time() >= cpu->timer_due) {
-        __atomic_store_n(&cpu->exit_req, 1, __ATOMIC_RELAXED); /* the dispatcher ticks for a kick, else only every 64 blocks */
-        if (m->stats_interval) m->stats.fr_fail[3]++;
-        return NULL;
-    }
-    uint32_t flags = block_flags(cpu);
-    int kernel = flags & HV_BLOCK_EL1;
-    uint64_t va = cpu->pc;
-    if ((int)((va >> 55) & 1) != kernel || (va & 3)) return NULL;
-    uint64_t tag = va ^ cpu->ijc_salt[kernel];
-    uint64_t *ent = p->ijc + (size_t)(flags & (HV_IJC_TABLES - 1)) * (HV_IJC_TABLE_BYTES / 8) + (size_t)hv_ijc_index(tag) * 2;
-    void *code = ent[0] == tag ? (void *)(uintptr_t)ent[1] : ent[2] == tag ? (void *)(uintptr_t)ent[3] : NULL;
-    if (!code) code = hv_ijc_resolve(cpu, va, flags); /* made already but not cached: cache it */
-    if (code) {
-        cpu->exit_reason = HV_EXIT_BRANCH;
-        if (m->stats_interval) m->stats.fast_resumes++;
-    } else if (m->stats_interval) m->stats.fr_fail[4]++;
-    return code;
-}
-
 /* Blocks call this through hv_helper_entry. Returns 1 to leave the block. */
 static uint64_t reg_hist[65536]; /* --stats: MRS/MSR/SYS by op0:op1:CRn:CRm:op2; reads low, writes high 32 bits */
 
@@ -349,7 +303,7 @@ uint32_t hv_helper(HvCpu *cpu, const HvHelperInfo *info_in) {
     /* An exception just taken (an abort, an undefined instruction, a trap): its
        vector's block, as after an SVC. */
     if (r && cpu->exit_reason == HV_EXIT_EXCEPTION) {
-        void *code = fast_resume(cpu);
+        void *code = hv_fast_resume(cpu, NULL);
         if (code) {
             cpu->helper_ret = (uint64_t)(uintptr_t)code;
             return 0;
@@ -390,7 +344,7 @@ static uint32_t helper(HvCpu *cpu, const HvHelperInfo *info_in) {
     }
     case HV_OP_ERET: {
         hv_eret(cpu);
-        void *code = fast_resume(cpu);
+        void *code = hv_fast_resume(cpu, NULL);
         if (code) {
             cpu->helper_ret = (uint64_t)(uintptr_t)code;
             return 0;
@@ -1099,7 +1053,7 @@ static int run_loop(HvCpu *cpu, int one) {
         }
         last_fault = ~0ull;
         uint32_t flushes = __atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST); /* one more at every full flush */
-        HvBlock *b = lookup(cpu, cpu->pc, pa, block_flags(cpu), code, avail);
+        HvBlock *b = lookup(cpu, cpu->pc, pa, hv_block_flags(cpu), code, avail);
         /* A full flush while translating freed the slot the last exit came through,
            and new blocks may have it now: chaining it would rewrite one of theirs. */
         if (__atomic_load_n(&m->jit_gen, __ATOMIC_SEQ_CST) != flushes) pending_chain = NULL;
@@ -1206,7 +1160,7 @@ static int run_loop(HvCpu *cpu, int one) {
         if (cpu->exit_reason == HV_EXIT_BRANCH && cpu->last_stub && m->chain) {
             pending_chain = (uint64_t *)cpu->last_stub;
             chain_pc = cpu->pc;
-            chain_flags = block_flags(cpu); /* the exiting block's state (a block ends where its state changes) */
+            chain_flags = hv_block_flags(cpu); /* the exiting block's state (a block ends where its state changes) */
         }
         last_reason = cpu->exit_reason;
         switch (cpu->exit_reason) {
