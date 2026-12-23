@@ -50,7 +50,7 @@ rm -rf "$O/Frameworks"
 mkdir -p "$O/Frameworks/VkProbe.framework"
 "${CC[@]}" -dynamiclib -Wl,-exported_symbol,_tux_vkprobe_run -o "$O/Frameworks/VkProbe.framework/VkProbe"
 framework VkProbe 17.0
-MVK=$(find "$VENUS_ROOT/src/MoltenVK/Package/Release/MoltenVK/dynamic/MoltenVK.xcframework" -path "*$([ "$T" = sim ] && echo simulator || echo ios-arm64)*" -name MoltenVK.framework | head -1)
+MVK=$(find "$VENUS_ROOT/src/MoltenVK/Package/Release/MoltenVK/dynamic/MoltenVK.xcframework" -path "*/$([ "$T" = sim ] && echo ios-arm64_x86_64-simulator || echo ios-arm64)/*" -name MoltenVK.framework | head -1)
 [ -d "$MVK" ] || die "no dynamic MoltenVK for $T: the last build-venus.sh was for another target, run it again for $T"
 mkdir -p "$O/Frameworks/MoltenVK.framework"
 cp "$MVK/MoltenVK" "$O/Frameworks/MoltenVK.framework/"
