@@ -874,6 +874,8 @@ class Agent:
             return "Tuxedo Additions are installed"
         if "No space left on device" in r.out:
             raise StepError("The disk is full", "no_space")
+        if "Could not get lock" in r.out or "lock was locked by another process" in r.out:
+            raise StepError("Another program is using the package manager", "apt")
         why = {2: "This system is not supported", 3: "The old Henge packages are installed",
                4: "The media check failed"}.get(r.rc, "The install script failed (code %d)" % r.rc)
         raise StepError(why)

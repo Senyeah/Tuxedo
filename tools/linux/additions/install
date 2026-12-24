@@ -87,8 +87,12 @@ echo "deb [signed-by=$STATE/tux-archive.gpg] file:$M/apt trixie main deps" > "$S
 aptl() {
     DEBIAN_FRONTEND=noninteractive apt-get -q -o Dir::Etc::sourcelist="$STATE/sources.list" -o Dir::Etc::sourceparts=- \
         -o Dir::State::lists="$STATE/lists" -o APT::Get::List-Cleanup=0 -o APT::Color=0 -o Dpkg::Use-Pty=0 \
-        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=120 "$@"
 }
+
+# A machine that stopped in the middle of an install leaves a dpkg journal, and apt then refuses every install.
+DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a ||
+    say "dpkg could not finish an earlier install yet."
 
 if command -v apt-get >/dev/null 2>&1 && aptl update && aptl install -y --no-install-recommends $PKGS; then
     :
