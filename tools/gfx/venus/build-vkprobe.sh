@@ -21,8 +21,18 @@ sim) SDK=iphonesimulator PLATFORM=iPhoneSimulator CC_ARGS=(-target arm64-apple-i
 esac
 O=$VENUS_ROOT/$T
 [ -f "$O/lib/libvirglrenderer.a" ] || die "no Venus libraries in $O: run tools/gfx/build-venus.sh $T"
-CC=(xcrun --sdk "$SDK" clang "${CC_ARGS[@]}" -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -O2 -fvisibility=hidden "-I$P" "-I$O/include"
-	"$P/vkprobe.c" "$P/no_gl.c" "$O/lib/libvirglrenderer.a" "$O/lib/libepoxy.a" -dead_strip
+# Mesa's encoders of the Venus protocol, so that the probe sends what a guest sends.
+# shellcheck source=../versions.env
+. "$HERE/../versions.env"
+VNP=$VENUS_ROOT/src/venus-protocol VNP_OUT=$VENUS_ROOT/work/venus-protocol
+[ -d "$VNP/.git" ] || git clone -q --depth 1 --revision "$VENUS_PROTOCOL_COMMIT" "$VENUS_PROTOCOL_REPO" "$VNP"
+[ "$(git -C "$VNP" rev-parse HEAD)" = "$VENUS_PROTOCOL_COMMIT" ] || die "$VNP is not at $VENUS_PROTOCOL_COMMIT: remove it and run again"
+if [ ! -f "$VNP_OUT/vn_protocol_driver.h" ]; then
+	mkdir -p "$VNP_OUT"
+	"$VENUS_ROOT/work/venv/bin/python" "$VNP/vn_protocol.py" --outdir "$VNP_OUT"
+fi
+CC=(xcrun --sdk "$SDK" clang "${CC_ARGS[@]}" -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -O2 -fvisibility=hidden "-I$P"
+	"-I$P/vn" -isystem "$VNP_OUT" -isystem "$VNP/include" -isystem "$O/include" "$P/vkprobe.c" "$P/venus_client.c" "$P/no_gl.c" "$O/lib/libvirglrenderer.a" "$O/lib/libepoxy.a" -dead_strip
 	-framework Foundation -framework Metal -framework QuartzCore -framework IOSurface -framework CoreGraphics -framework CoreFoundation
 	-framework VideoToolbox -framework CoreMedia -framework CoreVideo -lobjc)
 

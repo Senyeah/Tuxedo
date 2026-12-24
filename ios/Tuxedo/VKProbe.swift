@@ -21,6 +21,15 @@ enum VKProbe {
         TuxLog.flushNow()
     }
 
+    private static func footprint() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) }
+        }
+        return kr == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
     private static func run(_ which: String) {
         // iOS stops GPU work of an app that is not in front.
         var active = false
@@ -29,6 +38,15 @@ enum VKProbe {
             active = DispatchQueue.main.sync { UIApplication.shared.applicationState == .active }
         }
         say("vkprobe: asked for \(which); the app is \(active ? "active" : "NOT active after 30 s: expect GPU errors")")
+        // The app's own start touches 1.5 GB for translated code. After it, the footprint shows the drivers alone.
+        var last: UInt64 = 0, calm = 0
+        for i in 0..<60 where calm < 6 || i < 14 {
+            usleep(500_000)
+            let now = footprint()
+            calm = now < last + (1 << 20) && last < now + (1 << 20) ? calm + 1 : 0
+            last = now
+        }
+        say("vkprobe: the app's own footprint is steady at \(last >> 20) MB")
         TuxLog.logFootprint("vkprobe-start")
         let dir = Bundle.main.privateFrameworksPath ?? ""
         let path = { (name: String) in "\(dir)/\(name).framework/\(name)" }

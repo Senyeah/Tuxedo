@@ -50,7 +50,7 @@ build_moltenvk() {
 }
 
 build_virgl() {
-	local s=$SRC/virglrenderer p dload=true
+	local s=$SRC/virglrenderer p
 	clone_pin "$s" "$VIRGLRENDERER_REPO" "$VIRGLRENDERER_COMMIT"
 	for p in "$HERE"/virglrenderer-angle-timestamp.patch "$HERE"/virglrenderer-videotoolbox.patch "$HERE"/venus/virglrenderer-venus.patch; do
 		git -C "$s" apply "$p"
@@ -60,8 +60,6 @@ build_virgl() {
 		# shellcheck disable=SC2086
 		uv pip install -q --python "$VENV/bin/python" $PY_TOOLS
 	fi
-	# iOS has no dlopen of a loose library: the server calls the static driver.
-	[ "$T" = macos ] || dload=false
 	cat >"$O/lib/pkgconfig/vulkan.pc" <<EOF
 Name: vulkan
 Description: MoltenVK, static
@@ -75,7 +73,7 @@ EOF
 	PATH=$VENV/bin:$PATH PKG_CONFIG_LIBDIR=$GFX_ROOT/$T/lib/pkgconfig:$O/lib/pkgconfig \
 		meson setup "$WORK/virgl-$T" "$s" --cross-file "$WORK/cross-$T.ini" --prefix "$O" --libdir lib --default-library static \
 		--buildtype release --wrap-mode nodownload -Dtests=false -Dvtest=false -Dcheck-gl-errors=false -Dplatforms=egl \
-		-Dvideo=true -Dvenus=true -Dvulkan-dload=$dload -Drender-server-mode=thread -Drender-server-worker=thread \
+		-Dvideo=true -Dvenus=true -Dvulkan-dload=true -Drender-server-mode=thread -Drender-server-worker=thread \
 		>"$WORK/virgl-$T.setup.log"
 	PATH=$VENV/bin:$PATH ninja -j "$JOBS" -C "$WORK/virgl-$T" >"$WORK/virgl-$T.build.log" 2>&1 || die "virglrenderer: see $WORK/virgl-$T.build.log"
 	PATH=$VENV/bin:$PATH meson install -C "$WORK/virgl-$T" --no-rebuild >>"$WORK/virgl-$T.build.log"

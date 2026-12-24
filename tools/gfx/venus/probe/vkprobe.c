@@ -9,11 +9,11 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -21,6 +21,7 @@
 #include <vulkan/vulkan.h>
 
 #include "tri_spv.h"
+#include "venus_client.h"
 
 #define W 256
 #define H 256
@@ -64,92 +65,41 @@ static double footprint_mb(void) {
 
 /* ---- what Venus's server asks of the system ---- */
 
-static int shm_ok; // later parts use it
-static int shm_new(size_t len) {
-    char name[32];
-    snprintf(name, sizeof name, "/tux-%d-%x", getpid(), arc4random() & 0xffff);
-    int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (fd < 0) return -1;
-    shm_unlink(name);
-    if (ftruncate(fd, (off_t)len)) {
-        int e = errno;
-        close(fd);
-        errno = e;
-        return -1;
-    }
-    return fd;
-}
-
-// The same pages at two addresses, as virglrenderer (one) and the guest's window (two, over a reservation) map them.
-static int two_views(int fd, size_t len) {
-    uint32_t *a = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    void *win = mmap(NULL, 4 * len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
-    int ok = a != MAP_FAILED && win != MAP_FAILED;
-    if (ok) {
-        uint32_t *b = mmap((char *)win + len, len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
-        ok = b != MAP_FAILED;
-        if (ok) a[5] = 0x1234abcd, ok = b[5] == 0x1234abcd;
-        if (ok) b[len / 4 - 1] = 77, ok = a[len / 4 - 1] == 77;
-    }
-    int e = errno;
-    if (a != MAP_FAILED) munmap(a, len);
-    if (win != MAP_FAILED) munmap(win, 4 * len);
-    errno = e;
-    return ok;
-}
+// Pages that the renderer shares with a guest (virgl_shm.h, inside virglrenderer).
+extern int virgl_shm_create(uint64_t size);
+extern void *virgl_shm_ptr(int h);
+extern bool virgl_shm_map_fixed(int h, void *addr, uint64_t size);
+extern void virgl_shm_unref(int h);
 
 static void *ret_arg(void *a) { return a; }
 
 static void host_calls(void) {
-    const size_t len = 4u * (size_t)getpagesize();
-    say("shared memory: shm_open");
-    int fd = shm_new(len);
-    if (fd < 0) say("shm_open: FAIL, %s (errno %d): Venus cannot make a mappable buffer this way", strerror(errno), errno);
+    char name[32];
+    snprintf(name, sizeof name, "/tux-%d-%x", getpid(), arc4random() & 0xffff);
+    int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600), e = errno;
+    say("shm_open, which nothing here needs: %s", fd < 0 ? strerror(e) : "works");
+    if (fd >= 0) shm_unlink(name), close(fd);
+
+    // What one buffer costs the app: its pages, then the same pages again at the guest's address.
+    const size_t len = 64u << 20;
+    say("next, 64 MB of shared pages, mapped a second time over a 256 MB reservation");
+    uint8_t *win = mmap(NULL, 256u << 20, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+    double f0 = footprint_mb();
+    int h = virgl_shm_create(len);
+    uint8_t *one = virgl_shm_ptr(h), *two = win == MAP_FAILED ? NULL : win + (32u << 20);
+    if (!one || !two || !virgl_shm_map_fixed(h, two, len)) say("shared pages: FAIL");
     else {
-        say("shm_open: works; next, two mappings, one at a fixed address");
-        shm_ok = two_views(fd, len);
-        if (shm_ok) say("shm_open: PASS, both mappings show the same bytes");
-        else say("shm_open: FAIL in mmap, %s (errno %d)", strerror(errno), errno);
+        memset(one, 0x5a, len);
+        double f1 = footprint_mb();
+        int same = 1;
+        for (size_t i = 0; i < len; i += (size_t)getpagesize()) same &= two[i] == 0x5a, two[i] = 0xa5;
+        for (size_t i = 0; i < len; i += (size_t)getpagesize()) same &= one[i] == 0xa5;
+        double f2 = footprint_mb();
+        mmap(two, len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0);
+        virgl_shm_unref(h), h = -1;
+        say("shared pages: %s; footprint +%.1f MB for the pages, +%.1f MB for the second mapping, %+.1f MB after both are gone", same ? "PASS" : "FAIL, the two mappings differ", f1 - f0, f2 - f1, footprint_mb() - f0);
     }
-
-    say("descriptor over a socket pair (the server gets its buffers so)");
-    int sv[2], ok = 0;
-    if (fd >= 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
-        char byte = 1, ctl[CMSG_SPACE(sizeof(int))] = {0};
-        struct iovec iov = {&byte, 1};
-        struct msghdr m = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof ctl};
-        struct cmsghdr *c = CMSG_FIRSTHDR(&m);
-        c->cmsg_level = SOL_SOCKET, c->cmsg_type = SCM_RIGHTS, c->cmsg_len = CMSG_LEN(sizeof(int));
-        memcpy(CMSG_DATA(c), &fd, sizeof fd);
-        if (sendmsg(sv[0], &m, 0) == 1 && recvmsg(sv[1], &m, 0) == 1 && (c = CMSG_FIRSTHDR(&m)) && c->cmsg_type == SCM_RIGHTS) {
-            int got;
-            memcpy(&got, CMSG_DATA(c), sizeof got);
-            ok = two_views(got, len);
-            close(got);
-        }
-        close(sv[0]), close(sv[1]);
-    }
-    say("descriptor over a socket pair: %s", ok ? "PASS" : fd < 0 ? "not run, no shared memory" : strerror(errno));
-    if (fd >= 0) close(fd);
-
-    say("Mach memory entry (the replacement if shm_open fails)");
-    memory_object_size_t sz = len;
-    mach_port_t entry = MACH_PORT_NULL;
-    vm_address_t a = 0, b = 0;
-    kern_return_t kr = mach_make_memory_entry_64(mach_task_self(), &sz, 0, MAP_MEM_NAMED_CREATE | VM_PROT_READ | VM_PROT_WRITE, &entry, MACH_PORT_NULL);
-    if (!kr) kr = vm_map(mach_task_self(), &a, len, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
-    if (!kr) kr = vm_map(mach_task_self(), &b, len, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
-    if (!kr) {
-        *(volatile uint32_t *)a = 0x55aa;
-        say("Mach memory entry: %s", *(volatile uint32_t *)b == 0x55aa ? "PASS" : "FAIL, the two mappings differ");
-    } else say("Mach memory entry: FAIL, %s (%d)", mach_error_string(kr), kr);
-    if (a) vm_deallocate(mach_task_self(), a, len);
-    if (b) vm_deallocate(mach_task_self(), b, len);
-    if (entry) mach_port_deallocate(mach_task_self(), entry);
-
-    say("256 MB reservation (the guest's window)");
-    void *win = mmap(NULL, 256u << 20, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
-    say("256 MB reservation: %s", win == MAP_FAILED ? strerror(errno) : "PASS");
+    if (h > 0) virgl_shm_unref(h);
     if (win != MAP_FAILED) munmap(win, 256u << 20);
 
     pthread_t t[16];
@@ -175,9 +125,6 @@ typedef struct Drv {
     double compile_ms, frame_ms;
 } Drv;
 
-static PFN_vkGetInstanceProcAddr current; // for a virglrenderer built to call the driver by name (iOS)
-__attribute__((visibility("hidden"))) VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance i, const char *n) { return current ? current(i, n) : NULL; }
-
 #define I(n) ((PFN_##n)d->gipa(d->inst, #n))
 #define D(n) ((PFN_##n)I(vkGetDeviceProcAddr)(d->dev, #n))
 #define TRY(what, call) do { VkResult r_ = (call); if (r_) { snprintf(d->fail, sizeof d->fail, "%s gave VkResult %d", what, r_); say("FAIL: %s", d->fail); return -1; } } while (0)
@@ -199,7 +146,7 @@ static void load_error(Drv *d, const char *path) {
     d->fail[n] = 0;
 }
 
-static int start(Drv *d, const char *path) {
+static int load(Drv *d, const char *path) {
     double t = now_ms();
     const char *base = strrchr(path, '/');
     say("step 1: load %s", base ? base + 1 : path);
@@ -216,10 +163,12 @@ static int start(Drv *d, const char *path) {
         say("FAIL: %s", d->fail);
         return -1;
     }
-    current = d->gipa;
-    setenv("VKR_VULKAN_LIBRARY", path, 1); // the same for one that loads it (the Mac)
     say("loaded in %.1f ms; next, the instance", now_ms() - t);
-    t = now_ms();
+    return 0;
+}
+
+static int start(Drv *d) {
+    double t = now_ms();
     uint32_t n = 0;
     PFN_vkEnumerateInstanceExtensionProperties ie = (PFN_vkEnumerateInstanceExtensionProperties)d->gipa(NULL, "vkEnumerateInstanceExtensionProperties");
     ie(NULL, &n, NULL);
@@ -506,11 +455,11 @@ static int draw(Drv *d) {
 
     // Venus gives the driver shared memory for every buffer that the guest maps.
     size_t len = W * H * 4;
-    int fd = shm_ok && has(d, "VK_EXT_external_memory_host") ? shm_new(len) : -1;
-    void *shared = fd < 0 ? MAP_FAILED : mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    int h = has(d, "VK_EXT_external_memory_host") ? virgl_shm_create(len) : -1;
+    void *shared = virgl_shm_ptr(h);
     VkBuffer ibuf = VK_NULL_HANDLE;
     VkDeviceMemory imported = VK_NULL_HANDLE;
-    if (shared == MAP_FAILED) say("imported shared memory: not run (%s)", shm_ok ? "no VK_EXT_external_memory_host" : "shm_open does not work");
+    if (!shared) say("imported shared memory: not run (%s)", h < 0 ? "no VK_EXT_external_memory_host" : "no pages");
     else {
         say("next, the same frame into imported shared memory");
         d->imported = -1;
@@ -519,7 +468,6 @@ static int draw(Drv *d) {
         d->imported = bad ? -1 : 1;
         say("imported shared memory: %s, %d wrong pixels", bad ? "FAIL" : "PASS", bad);
     }
-    if (fd >= 0) close(fd);
 
     say("next, the objects are destroyed");
     D(vkDestroyFence)(d->dev, s.fence, NULL);
@@ -535,7 +483,7 @@ static int draw(Drv *d) {
     D(vkFreeMemory)(d->dev, imem, NULL);
     D(vkFreeMemory)(d->dev, bmem, NULL);
     if (imported) D(vkFreeMemory)(d->dev, imported, NULL);
-    if (shared != MAP_FAILED) munmap(shared, len);
+    if (h > 0) virgl_shm_unref(h);
     return 0;
 }
 
@@ -543,12 +491,10 @@ static int driver(const char *name, const char *path) {
     snprintf(tag, sizeof tag, "%s", name);
     Drv dd = {0}, *d = &dd;
     double before = footprint_mb();
-    current = NULL;
     say("---- start, footprint %.1f MB", before);
-    int bad = start(d, path);
+    int bad = load(d, path) || start(d);
     if (!bad) facts(d), bad = draw(d);
     double peak = footprint_mb();
-    if (!d->dev) current = NULL;
     if (bad && d->dev) say("the device stays: MoltenVK never returns from vkDeviceWaitIdle on a lost one");
     else {
         if (d->dev) D(vkDeviceWaitIdle)(d->dev), D(vkDestroyDevice)(d->dev, NULL);
@@ -568,8 +514,13 @@ static int driver(const char *name, const char *path) {
 
 /* ---- virglrenderer with Venus, its server on threads ---- */
 
+#define GPU_FENCE 0x5454ull
+static _Atomic int fence_seen;
 static void no_fence(void *c, uint32_t f) { (void)c, (void)f; }
-static void no_ctx_fence(void *c, uint32_t x, uint32_t r, uint64_t f) { (void)c, (void)x, (void)r, (void)f; }
+static void ctx_fence(void *c, uint32_t x, uint32_t r, uint64_t f) {
+    (void)c, (void)x, (void)r;
+    if (f == GPU_FENCE) atomic_store(&fence_seen, 1);
+}
 static void virgl_log(enum virgl_log_level_flags l, const char *m, void *u) {
     (void)u;
     if (l < VIRGL_LOG_LEVEL_INFO) return;
@@ -579,52 +530,73 @@ static void virgl_log(enum virgl_log_level_flags l, const char *m, void *u) {
     say("%s", b);
 }
 
-static int venus(const char *driver_name) {
+// The same triangle once more, with each Vulkan call sent as a guest sends it: Venus commands in a ring of shared memory.
+static int venus_draw(const void *caps, uint32_t size, char *why, size_t n) {
+    double t = now_ms(), f0 = footprint_mb();
+    int r = virgl_renderer_context_create_with_flags(1, CAPSET_VENUS, 7, "vkprobe");
+    if (r) return snprintf(why, n, "the context gave %d", r), -1;
+    double made = now_ms() - t;
+    say("context in %.2f ms; next, the ring", made);
+    if ((r = vnc_open(1, caps, size))) return snprintf(why, n, "the ring gave %d (%s)", r, strerror(r)), -1;
+    say("ring in %.2f ms; next, the instance", now_ms() - t - made);
+    Drv dd = {.gipa = (PFN_vkGetInstanceProcAddr)vnc_get_proc_addr}, *d = &dd;
+    int bad = start(d);
+    if (!bad) facts(d), bad = draw(d);
+    if (!bad) { // a fence on the queue's own timeline, and what a pause waits for
+        double w = now_ms();
+        if ((r = virgl_renderer_context_create_fence(1, 0, 1, GPU_FENCE))) say("queue fence: FAIL, %d", r);
+        while (!r && !atomic_load(&fence_seen) && now_ms() - w < 2000) usleep(50);
+        int got = atomic_load(&fence_seen);
+        say("queue fence: %s, %.2f ms", got ? "PASS" : "FAIL", now_ms() - w);
+        w = now_ms();
+        r = virgl_renderer_wait_vulkan_idle(2000);
+        say("wait for an idle GPU: %s, %.2f ms", r ? "FAIL" : "PASS", now_ms() - w);
+        if (!got || r) snprintf(d->fail, sizeof d->fail, "%s", got ? "the wait for an idle GPU" : "the queue's fence"), bad = 1;
+    }
+    double peak = footprint_mb();
+    if (vnc_broken()) snprintf(d->fail, sizeof d->fail, "the server refused a command or stopped to answer"), bad = 1;
+    if (!bad) D(vkDestroyDevice)(d->dev, NULL), I(vkDestroyInstance)(d->inst, NULL);
+    say("%llu Venus commands; footprint +%.1f MB with the context running, %.1f MB of blobs in use", (unsigned long long)vnc_commands(), peak - f0, virgl_renderer_get_memory_used() / 1048576.0);
+    vnc_close();
+    free(d->ext);
+    if (bad || d->triangle != 1) return snprintf(why, n, "%s", *d->fail ? d->fail : "wrong pixels"), -1;
+    snprintf(why, n, "context %.2f ms, first pipeline %.0f ms, frame %.2f ms, triangle correct, %s", made, d->compile_ms, d->frame_ms, d->level);
+    return 0;
+}
+
+static int venus(const char *driver_name, const char *path) {
     snprintf(tag, sizeof tag, "venus");
-    static struct virgl_renderer_callbacks cbs = {.version = 3, .write_fence = no_fence, .write_context_fence = no_ctx_fence};
+    static struct virgl_renderer_callbacks cbs = {.version = 3, .write_fence = no_fence, .write_context_fence = ctx_fence};
     static int cookie;
     int flags = VIRGL_RENDERER_VENUS | VIRGL_RENDERER_NO_VIRGL | VIRGL_RENDERER_RENDER_SERVER | VIRGL_RENDERER_THREAD_SYNC | VIRGL_RENDERER_ASYNC_FENCE_CB;
-    char why[120] = "";
-    if (!current) {
-        *tag = 0;
-        say("RESULT venus over %s: not run, the driver did not start", driver_name);
-        return 1;
-    }
-    uint32_t ver = 0, size = 0;
+    char why[600] = "";
+    setenv("VKR_VULKAN_LIBRARY", path, 1);
+    atomic_store(&fence_seen, 0);
     say("---- start, over %s; next, the render server as a thread of this process", driver_name);
     virgl_set_log_callback(virgl_log, NULL, NULL);
+    virgl_renderer_set_memory_limit(1024ull << 20);
     double t = now_ms();
-    int r = virgl_renderer_init(&cookie, flags, &cbs), ctx = 0, blob = 0;
+    int r = virgl_renderer_init(&cookie, flags, &cbs), bad = 1;
     if (r) snprintf(why, sizeof why, "virgl_renderer_init gave %d", r);
     else {
+        uint32_t ver = 0, size = 0;
         virgl_renderer_get_cap_set(CAPSET_VENUS, &ver, &size);
         uint32_t *caps = calloc(1, size + 16);
         if (size) virgl_renderer_fill_caps(CAPSET_VENUS, 0, caps);
         say("server in %.1f ms; capability set %d: version %u, %u bytes, wire format %u, Vulkan XML %u.%u.%u; next, a context", now_ms() - t, CAPSET_VENUS, ver, size, caps[0],
             VK_VERSION_MAJOR(caps[1]), VK_VERSION_MINOR(caps[1]), VK_VERSION_PATCH(caps[1]));
-        free(caps);
         if (!size) snprintf(why, sizeof why, "no Venus capability set");
-        else if ((r = virgl_renderer_context_create_with_flags(1, CAPSET_VENUS, 7, "vkprobe"))) snprintf(why, sizeof why, "the context gave %d", r);
-        else {
-            ctx = 1;
-            say("context made; next, a mappable buffer, as the guest's command ring");
-            struct virgl_renderer_resource_create_blob_args a = {.res_handle = 1, .ctx_id = 1, .blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D,
-                .blob_flags = VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE, .size = 4u * (uint64_t)getpagesize()};
-            void *map = NULL;
-            uint64_t len = 0;
-            if ((r = virgl_renderer_resource_create_blob(&a))) snprintf(why, sizeof why, "the buffer gave %d", r);
-            else if ((r = virgl_renderer_resource_map(1, &map, &len)) || !map) snprintf(why, sizeof why, "the buffer's mapping gave %d", r), blob = 1;
-            else memset(map, 0, len), blob = 2;
-        }
+        else bad = venus_draw(caps, size, why, sizeof why) != 0;
+        free(caps);
         say("next, the server stops");
-        if (blob == 2) virgl_renderer_resource_unmap(1);
-        if (blob) virgl_renderer_resource_unref(1);
-        if (ctx) virgl_renderer_context_destroy(1);
+        virgl_renderer_context_destroy(1);
         virgl_renderer_cleanup(&cookie);
+        double left = virgl_renderer_get_memory_used() / 1048576.0;
+        if (left > 0 && !bad) snprintf(why, sizeof why, "%.1f MB of blobs stay after the stop", left), bad = 1;
     }
     *tag = 0;
-    say("RESULT venus over %s: %s%s%s", driver_name, *why ? "FAIL, " : "PASS; server, context and mappable buffer in this process, and a clean stop", why, *why ? "" : " (no Vulkan call goes through it: that needs a guest)");
-    return *why != 0;
+    say("RESULT venus over %s: %s%s", driver_name, bad ? "FAIL, " : "PASS; ", why);
+    return bad;
 }
 
 int tux_vkprobe_run(const char *which, const char *moltenvk, const char *kosmickrisp, void (*log)(const char *)) {
@@ -642,9 +614,8 @@ int tux_vkprobe_run(const char *which, const char *moltenvk, const char *kosmick
     if (!pthread_create(&w, NULL, watch, NULL)) pthread_detach(w);
     say("begin: %s, pid %d, page size %d", which, getpid(), getpagesize());
     host_calls();
-    // Venus after its driver: a context loads the driver's functions.
-    if (m) bad += driver("moltenvk", moltenvk), bad += venus("moltenvk");
-    if (k) bad += driver("kosmickrisp", kosmickrisp), bad += venus("kosmickrisp");
+    if (m) bad += driver("moltenvk", moltenvk), bad += venus("moltenvk", moltenvk);
+    if (k) bad += driver("kosmickrisp", kosmickrisp), bad += venus("kosmickrisp", kosmickrisp);
     say("end: %d of %d parts failed", bad, 2 * (m + k));
     atomic_store(&last_ns, 0);
     return bad;

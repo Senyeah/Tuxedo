@@ -1,55 +1,624 @@
-diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
-index 2ea5898..84e8756 100644
---- a/src/venus/vkr_context.c
-+++ b/src/venus/vkr_context.c
-@@ -193,6 +193,8 @@ vkr_context_free_resource(struct hash_entry *entry)
-       munmap(res->u.data, res->size);
-    else if (res->u.fd >= 0)
-       close(res->u.fd);
-+   if (res->shm_fd >= 0)
-+      close(res->shm_fd);
-    free(res);
- }
+diff --git a/server/render_context.c b/server/render_context.c
+index 91f187c..34ff850 100644
+--- a/server/render_context.c
++++ b/server/render_context.c
+@@ -9,12 +9,18 @@
+ #include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <unistd.h>
++#ifdef __APPLE__
++#include <pthread/qos.h>
++#endif
  
-@@ -237,6 +239,7 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
-    res->res_id = res_id;
-    res->fd_type = fd_type;
-    res->size = blob_size;
-+   res->shm_fd = -1;
+ #include "util/u_thread.h"
+ #include "virgl_util.h"
  
-    /* fd and mmap_ptr cannot be valid at the same time, but allowed to be -1 and NULL */
-    assert(fd < 0 || !mmap_ptr);
-@@ -253,6 +256,14 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
+ #include "render_socket.h"
+ #include "render_state.h"
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++#include "virgl_shm.h"
++#endif
+ 
+ void
+ render_context_update_timeline(struct render_context *ctx,
+@@ -40,8 +46,11 @@ render_context_dispatch_submit_fence(struct render_context *ctx,
+    assert(req->ring_index < (uint32_t)ctx->timeline_count);
+ 
+    if (!render_state_submit_fence(ctx->ctx_id, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
+-                                  req->ring_index, req->seqno))
++                                  req->ring_index, req->seqno)) {
+       render_log("submit_fence(ring %u) failed", req->ring_index);
++      /* else the client waits for good */
++      render_context_update_timeline(ctx, req->ring_index, req->seqno);
++   }
+ 
     return true;
  }
- 
-+static void
-+vkr_context_set_resource_shm_fd(struct vkr_context *ctx, uint32_t res_id, int fd)
-+{
-+   struct vkr_resource *res = vkr_context_get_resource(ctx, res_id);
-+   if (res)
-+      res->shm_fd = os_dupfd_cloexec(fd);
-+}
-+
- static bool
- vkr_context_import_resource_from_shm(struct vkr_context *ctx,
-                                      uint32_t res_id,
-@@ -271,6 +282,7 @@ vkr_context_import_resource_from_shm(struct vkr_context *ctx,
+@@ -176,14 +185,25 @@ render_context_dispatch_import_resource(struct render_context *ctx,
+                                         const int *fds,
+                                         int fd_count)
+ {
++   /* classic 3d resource with valid size reuses the blob import path here */
++   const struct render_context_op_import_resource_request *req =
++      &request->import_resource;
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   if (req->fd_type == VIRGL_RESOURCE_FD_SHM) {
++      const int shm = virgl_shm_ref(req->shm);
++      if (shm < 0) /* the client dropped the resource since: its destroy request follows */
++         return true;
++      if (render_state_import_resource(ctx->ctx_id, req->res_id, req->fd_type, shm, req->size))
++         return true;
++      virgl_shm_unref(shm);
++      return false;
++   }
++#endif
+    if (fd_count != 1) {
+       render_log("failed to attach resource with fd_count %d", fd_count);
        return false;
     }
  
-+   vkr_context_set_resource_shm_fd(ctx, res_id, fd);
+-   /* classic 3d resource with valid size reuses the blob import path here */
+-   const struct render_context_op_import_resource_request *req =
+-      &request->import_resource;
+    return render_state_import_resource(ctx->ctx_id, req->res_id, req->fd_type, fds[0],
+                                        req->size);
+ }
+@@ -207,6 +227,16 @@ render_context_dispatch_create_resource(struct render_context *ctx,
+    if (!ok)
+       return render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
+ 
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   if (reply.fd_type == VIRGL_RESOURCE_FD_SHM) {
++      reply.shm = res_fd;
++      ok = render_socket_send_reply(&ctx->socket, &reply, sizeof(reply));
++      if (!ok)
++         virgl_shm_unref(res_fd);
++      return ok;
++   }
++#endif
++
+    ok =
+       render_socket_send_reply_with_fds(&ctx->socket, &reply, sizeof(reply), &res_fd, 1);
+    close(res_fd);
+@@ -220,11 +250,26 @@ render_context_dispatch_init(struct render_context *ctx,
+                              const int *fds,
+                              int fd_count)
+ {
++   const struct render_context_op_init_request *req = &request->init;
++   const int timeline_count = req->shmem_size / sizeof(*ctx->shmem_timelines);
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   if (fd_count > 1)
++      return false;
++
++   const int fence_eventfd = fd_count ? fds[0] : -1;
++   const int shmem_fd = virgl_shm_ref(req->shm);
++   void *shmem_ptr = virgl_shm_ptr(shmem_fd);
++   if (!shmem_ptr)
++      return false;
++
++   if (!render_state_create_context(ctx, req->flags, ctx->name_len, ctx->name)) {
++      virgl_shm_unref(shmem_fd);
++      return false;
++   }
++#else
+    if (fd_count != 1 && fd_count != 2)
+       return false;
+ 
+-   const struct render_context_op_init_request *req = &request->init;
+-   const int timeline_count = req->shmem_size / sizeof(*ctx->shmem_timelines);
+    const int shmem_fd = fds[0];
+    const int fence_eventfd = fd_count == 2 ? fds[1] : -1;
+ 
+@@ -236,6 +281,7 @@ render_context_dispatch_init(struct render_context *ctx,
+       munmap(shmem_ptr, req->shmem_size);
+       return false;
+    }
++#endif
+ 
+    ctx->shmem_fd = shmem_fd;
+    ctx->shmem_size = req->shmem_size;
+@@ -356,10 +402,15 @@ render_context_fini(struct render_context *ctx)
+    /* destroy the context first to join its sync threads and ring threads */
+    render_state_destroy_context(ctx->ctx_id);
+ 
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   if (ctx->shmem_fd >= 0)
++      virgl_shm_unref(ctx->shmem_fd);
++#else
+    if (ctx->shmem_ptr)
+       munmap(ctx->shmem_ptr, ctx->shmem_size);
+    if (ctx->shmem_fd >= 0)
+       close(ctx->shmem_fd);
++#endif
+ 
+    if (ctx->fence_eventfd >= 0)
+       close(ctx->fence_eventfd);
+@@ -390,6 +441,9 @@ render_context_set_thread_name(uint32_t ctx_id, UNUSED const char *ctx_name)
+ #pragma GCC diagnostic pop
+ 
+    u_thread_setname(thread_name);
++#ifdef __APPLE__
++   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++#endif
+ }
+ 
+ static const char *ctx_name_expansions[] = {
+diff --git a/server/render_protocol.h b/server/render_protocol.h
+index c3bd2d0..70548c2 100644
+--- a/server/render_protocol.h
++++ b/server/render_protocol.h
+@@ -131,6 +131,9 @@ struct render_context_op_init_request {
+    struct render_context_op_header header;
+    uint32_t flags; /* VIRGL_RENDERER_CONTEXT_FLAG_*/
+    size_t shmem_size;
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   int shm; /* of virgl_shm.h, in place of the shmem fd */
++#endif
+    /* followed by 1 shmem fd and optionally 1 eventfd */
+ };
+ 
+@@ -160,6 +163,9 @@ struct render_context_op_create_resource_reply {
+     * to it as a bare fd, and the guest's own idea of the format is a
+     * depth/bpp guess with no channel order in it. */
+    uint32_t export_format;
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   int shm; /* for VIRGL_RESOURCE_FD_SHM, in place of the fd; its reference goes to the client */
++#endif
+    /* followed by 1 fd if not VIRGL_RESOURCE_FD_INVALID */
+ };
+ 
+@@ -174,6 +180,9 @@ struct render_context_op_import_resource_request {
+    uint32_t res_id;
+    enum virgl_resource_fd_type fd_type;
+    uint64_t size;
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   int shm; /* for VIRGL_RESOURCE_FD_SHM, in place of the fd; the server takes its own reference */
++#endif
+    /* followed by 1 fd */
+ };
+ 
+diff --git a/server/render_state.c b/server/render_state.c
+index f0f5487..696a30c 100644
+--- a/server/render_state.c
++++ b/server/render_state.c
+@@ -6,6 +6,7 @@
+ #include "render_state.h"
+ 
+ #include <inttypes.h>
++#include <time.h>
+ 
+ #ifdef ENABLE_RENDER_SERVER_WORKER_THREAD
+ #include "c11/threads.h"
+@@ -307,6 +308,28 @@ render_state_destroy_context(uint32_t ctx_id)
+    render_state_remove_context(ctx);
+ }
+ 
++#if defined(ENABLE_SAME_PROCESS_RENDER_SERVER) && defined(ENABLE_VENUS)
++bool
++render_state_wait_idle(uint32_t timeout_ms)
++{
++   struct timespec now;
++   clock_gettime(CLOCK_MONOTONIC, &now);
++   const uint64_t start = 1000000000ull * (uint64_t)now.tv_sec + (uint64_t)now.tv_nsec;
++   const uint64_t deadline = start + 1000000ull * timeout_ms;
++
++   /* a worker can hold the lock for as long as its command takes */
++   while (mtx_trylock(&state.renderer_mutex) != thrd_success) {
++      clock_gettime(CLOCK_MONOTONIC, &now);
++      if (1000000000ull * (uint64_t)now.tv_sec + (uint64_t)now.tv_nsec >= deadline)
++         return false;
++      thrd_sleep(&(struct timespec){ .tv_nsec = 200000 }, NULL);
++   }
++   const bool idle = vkr_renderer_wait_idle(deadline);
++   mtx_unlock(&state.renderer_mutex);
++   return idle;
++}
++#endif
++
+ bool
+ render_state_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size)
+ {
+diff --git a/server/render_state.h b/server/render_state.h
+index bc562b8..1bcf512 100644
+--- a/server/render_state.h
++++ b/server/render_state.h
+@@ -23,6 +23,12 @@ render_state_create_context(struct render_context *ctx,
+ void
+ render_state_destroy_context(uint32_t ctx_id);
+ 
++#if defined(ENABLE_SAME_PROCESS_RENDER_SERVER) && defined(ENABLE_VENUS)
++/* For a guest that stands still: true once the GPU has finished all of its Vulkan work. */
++bool
++render_state_wait_idle(uint32_t timeout_ms);
++#endif
++
+ bool
+ render_state_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size);
+ 
+diff --git a/src/meson.build b/src/meson.build
+index a056590..57b372e 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -31,6 +31,10 @@ virgl_sources = [
+    'virgl_util.c',
+ ]
+ 
++if conf_data.has('ENABLE_SAME_PROCESS_RENDER_SERVER')
++   virgl_sources += 'virgl_shm.c'
++endif
++
+ vrend_sources = [
+    'vrend/iov.c',
+    'vrend/vrend_blitter.c',
+diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
+index c5417db..f412e77 100644
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -11,6 +11,9 @@
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#ifdef __APPLE__
++#include <pthread/qos.h>
++#endif
+ 
+ #include "virtgpu_drm.h"
+ 
+@@ -18,6 +21,9 @@
+ #include "util/anon_file.h"
+ #include "util/bitscan.h"
+ #include "virgl_fence.h"
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++#include "virgl_shm.h"
++#endif
+ 
+ #include "proxy_client.h"
+ 
+@@ -111,12 +117,12 @@ proxy_context_retire_timeline_fences_locked(struct proxy_context *ctx,
+                                             uint32_t cur_seqno)
+ {
+    struct proxy_timeline *timeline = &ctx->timelines[ring_idx];
+-   bool force_retire_all = false;
++   bool force_retire_all = ctx->disconnected;
+ 
+    /* check if the socket has been disconnected (i.e., the other end has
+     * crashed) if no progress is made after a while
+     */
+-   if (timeline->cur_seqno == cur_seqno && !list_is_empty(&timeline->fences)) {
++   if (!force_retire_all && timeline->cur_seqno == cur_seqno && !list_is_empty(&timeline->fences)) {
+       timeline->cur_seqno_stall_count++;
+       if (timeline->cur_seqno_stall_count < 100 ||
+           proxy_socket_is_connected(&ctx->socket))
+@@ -187,6 +193,9 @@ proxy_context_sync_thread(void *arg)
+    };
+ 
+    assert(proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB);
++#ifdef __APPLE__
++   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++#endif
+ 
+    while (!ctx->sync_thread.stop) {
+       const int ret = poll(poll_fds, ARRAY_SIZE(poll_fds), -1);
+@@ -199,6 +208,16 @@ proxy_context_sync_thread(void *arg)
+       }
+ 
+       proxy_context_retire_fences_internal(ctx);
++
++      /* The worker is gone.  poll would return at once from now on, so drop the socket and
++       * retire what is left.  A later fence fails at the send. */
++      if (poll_fds[1].fd >= 0 && (poll_fds[1].revents & (POLLHUP | POLLERR | POLLNVAL))) {
++         poll_fds[1].fd = -1;
++         mtx_lock(&ctx->timeline_mutex);
++         ctx->disconnected = true;
++         mtx_unlock(&ctx->timeline_mutex);
++         proxy_context_retire_fences_internal(ctx);
++      }
+    }
+ 
+    return 0;
+@@ -475,6 +494,22 @@ proxy_context_get_blob(struct virgl_context *base,
+       return -1;
+    }
+ 
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   if (reply.fd_type == VIRGL_RESOURCE_FD_SHM) {
++      if (virgl_shm_size(reply.shm) < blob_size) {
++         proxy_log("shm too small for blob %" PRIu64, blob_id);
++         virgl_shm_unref(reply.shm);
++         return -1;
++      }
++      blob->type = reply.fd_type;
++      blob->u.fd = reply.shm;
++      blob->map_info = reply.map_info;
++      blob->export_format = reply.export_format;
++      proxy_context_resource_add(ctx, res_id);
++      return 0;
++   }
++#endif
++
+    if (!reply_fd_count) {
+       proxy_log("invalid reply for blob %" PRIu64, blob_id);
+       return -1;
+@@ -601,8 +636,16 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource
+       .res_id = res_id,
+       .fd_type = res_fd_type,
+       .size = res_size,
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++      .shm = res_fd_type == VIRGL_RESOURCE_FD_SHM ? res_fd : -1,
++#endif
+    };
+-   if (!proxy_socket_send_request_with_fds(&ctx->socket, &req, sizeof(req), &res_fd, 1))
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   const int fd_count = res_fd_type == VIRGL_RESOURCE_FD_SHM ? 0 : 1;
++#else
++   const int fd_count = 1;
++#endif
++   if (!proxy_socket_send_request_with_fds(&ctx->socket, &req, sizeof(req), &res_fd, fd_count))
+       proxy_log("failed to attach res %d", res_id);
+ 
+    if (res_fd >= 0 && close_res_fd)
+@@ -635,10 +678,15 @@ proxy_context_destroy(struct virgl_context *base)
+       close(ctx->sync_thread.fence_eventfd);
+    }
+ 
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   if (ctx->shmem.fd >= 0)
++      virgl_shm_unref(ctx->shmem.fd);
++#else
+    if (ctx->shmem.ptr)
+       munmap(ctx->shmem.ptr, ctx->shmem.size);
+    if (ctx->shmem.fd >= 0)
+       close(ctx->shmem.fd);
++#endif
+ 
+    if (ctx->timeline_seqnos) {
+       for (uint32_t i = 0; i < PROXY_CONTEXT_TIMELINE_COUNT; i++) {
+@@ -728,6 +776,7 @@ proxy_context_init_timelines(struct proxy_context *ctx)
     return true;
  }
  
-@@ -332,6 +344,16 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
++#ifndef ENABLE_SAME_PROCESS_RENDER_SERVER
+ static int
+ alloc_memfd(const char *name, size_t size, void **out_ptr)
+ {
+@@ -753,14 +802,22 @@ fail:
+    close(fd);
+    return -1;
+ }
++#endif
+ 
+ static bool
+ proxy_context_init_shmem(struct proxy_context *ctx)
+ {
+    const size_t shmem_size = sizeof(*ctx->timeline_seqnos) * PROXY_CONTEXT_TIMELINE_COUNT;
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   ctx->shmem.fd = virgl_shm_create(shmem_size);
++   ctx->shmem.ptr = virgl_shm_ptr(ctx->shmem.fd);
++#else
+    ctx->shmem.fd = alloc_memfd("proxy-ctx", shmem_size, &ctx->shmem.ptr);
+-   if (ctx->shmem.fd < 0)
++#endif
++   if (ctx->shmem.fd < 0) {
++      proxy_log("no shared memory for a context: %s", strerror(errno));
+       return false;
++   }
+ 
+    ctx->shmem.size = shmem_size;
+ 
+@@ -780,9 +837,17 @@ proxy_context_init(struct proxy_context *ctx, uint32_t ctx_flags)
+       .header.op = RENDER_CONTEXT_OP_INIT,
+       .flags = ctx_flags,
+       .shmem_size = ctx->shmem.size,
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++      .shm = ctx->shmem.fd,
++#endif
+    };
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   const int req_fds[1] = { ctx->sync_thread.fence_eventfd_write };
++   const int req_fd_count = req_fds[0] >= 0 ? 1 : 0;
++#else
+    const int req_fds[2] = { ctx->shmem.fd, ctx->sync_thread.fence_eventfd_write };
+    const int req_fd_count = req_fds[1] >= 0 ? 2 : 1;
++#endif
+    if (!proxy_socket_send_request_with_fds(&ctx->socket, &req, sizeof(req), req_fds,
+                                            req_fd_count)) {
+       proxy_log("failed to initialize context");
+diff --git a/src/proxy/proxy_context.h b/src/proxy/proxy_context.h
+index d018b7f..ac57eee 100644
+--- a/src/proxy/proxy_context.h
++++ b/src/proxy/proxy_context.h
+@@ -52,6 +52,7 @@ struct proxy_context {
+    } shmem;
+ 
+    mtx_t timeline_mutex;
++   bool disconnected; /* the worker is gone: nothing signals a fence any more */
+    struct proxy_timeline timelines[PROXY_CONTEXT_TIMELINE_COUNT];
+    /* which timelines have fences */
+    uint64_t timeline_busy_mask;
+diff --git a/src/venus/vkr_common.h b/src/venus/vkr_common.h
+index 283794b..a90178e 100644
+--- a/src/venus/vkr_common.h
++++ b/src/venus/vkr_common.h
+@@ -17,6 +17,10 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
++#ifdef __APPLE__
++#include <pthread/qos.h>
++#endif
+ 
+ #include "c11/threads.h"
+ #include "util/hash_table.h"
+@@ -356,4 +360,22 @@ vkr_seqno_ge(uint32_t a, uint32_t b)
+    return (a - b) <= INT32_MAX;
+ }
+ 
++/* A guest frame waits for these threads, and an emulated guest keeps every core busy. */
++static inline void
++vkr_thread_set_urgent(void)
++{
++#ifdef __APPLE__
++   pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++#endif
++}
++
++static inline uint64_t
++vkr_now_ns(void)
++{
++   struct timespec now;
++   if (clock_gettime(CLOCK_MONOTONIC, &now))
++      return 0;
++   return 1000000000ull * (uint64_t)now.tv_sec + (uint64_t)now.tv_nsec;
++}
++
+ #endif /* VKR_COMMON_H */
+diff --git a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+index 2ea5898..8b6edc2 100644
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -9,7 +9,7 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
+-#include "util/anon_file.h"
++#include "vkr_shm.h"
+ #include "venus-protocol/vn_protocol_renderer_dispatches.h"
+ 
+ #define XXH_INLINE_ALL
+@@ -160,6 +160,35 @@ vkr_context_submit_fence(struct vkr_context *ctx,
+    return ok;
+ }
+ 
++static bool
++vkr_context_rings_are_quiet(struct vkr_context *ctx)
++{
++   bool quiet = true;
++   mtx_lock(&ctx->ring_mutex);
++   list_for_each_entry (struct vkr_ring, ring, &ctx->rings, head)
++      quiet = quiet && vkr_ring_is_quiet(ring);
++   mtx_unlock(&ctx->ring_mutex);
++   return quiet;
++}
++
++bool
++vkr_context_wait_idle(struct vkr_context *ctx, uint64_t deadline)
++{
++   /* a broken context reads its rings no more */
++   while (!vkr_context_get_fatal(ctx) && !vkr_context_rings_are_quiet(ctx)) {
++      if (vkr_now_ns() >= deadline)
++         return false;
++      usleep(200);
++   }
++
++   bool idle = true;
++   for (uint32_t i = 1; i < ARRAY_SIZE(ctx->sync_queues); i++) {
++      if (ctx->sync_queues[i])
++         idle = vkr_queue_wait_idle(ctx->sync_queues[i], deadline) && idle;
++   }
++   return idle;
++}
++
+ bool
+ vkr_context_submit_cmd(struct vkr_context *ctx, const void *buffer, size_t size)
+ {
+@@ -190,9 +219,11 @@ vkr_context_free_resource(struct hash_entry *entry)
+ {
+    struct vkr_resource *res = entry->data;
+    if (res->fd_type == VIRGL_RESOURCE_FD_SHM)
+-      munmap(res->u.data, res->size);
++      vkr_shm_unmap(res->u.data, res->size);
+    else if (res->u.fd >= 0)
+       close(res->u.fd);
++   if (res->shm_fd >= 0)
++      vkr_shm_close(res->shm_fd);
+    free(res);
+ }
+ 
+@@ -226,7 +257,8 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
+                                      uint64_t blob_size,
+                                      enum virgl_resource_fd_type fd_type,
+                                      int fd,
+-                                     void *mmap_ptr)
++                                     void *mmap_ptr,
++                                     int shm_fd)
+ {
+    assert(!vkr_context_get_resource(ctx, res_id));
+ 
+@@ -237,6 +269,7 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
+    res->res_id = res_id;
+    res->fd_type = fd_type;
+    res->size = blob_size;
++   res->shm_fd = shm_fd;
+ 
+    /* fd and mmap_ptr cannot be valid at the same time, but allowed to be -1 and NULL */
+    assert(fd < 0 || !mmap_ptr);
+@@ -253,6 +286,7 @@ vkr_context_import_resource_internal(struct vkr_context *ctx,
+    return true;
+ }
+ 
++/* Takes no ownership of fd: the resource gets its own. */
+ static bool
+ vkr_context_import_resource_from_shm(struct vkr_context *ctx,
+                                      uint32_t res_id,
+@@ -261,13 +295,20 @@ vkr_context_import_resource_from_shm(struct vkr_context *ctx,
+ {
+    assert(!vkr_context_get_resource(ctx, res_id));
+ 
+-   void *mmap_ptr = mmap(NULL, blob_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
+-   if (mmap_ptr == MAP_FAILED)
++   const int shm_fd = vkr_shm_dup(fd);
++   if (shm_fd < 0)
+       return false;
+ 
+-   if (!vkr_context_import_resource_internal(ctx, res_id, blob_size,
+-                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr)) {
+-      munmap(mmap_ptr, blob_size);
++   void *mmap_ptr = vkr_shm_map(shm_fd, blob_size);
++   if (!mmap_ptr) {
++      vkr_shm_close(shm_fd);
++      return false;
++   }
++
++   if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, VIRGL_RESOURCE_FD_SHM,
++                                             -1, mmap_ptr, shm_fd)) {
++      vkr_shm_unmap(mmap_ptr, blob_size);
++      vkr_shm_close(shm_fd);
+       return false;
+    }
+ 
+@@ -288,20 +329,12 @@ vkr_context_create_resource_from_shm(struct vkr_context *ctx,
+    const size_t page_size = getpagesize();
+    const uint64_t alloc_size = (blob_size + page_size - 1) & ~(page_size - 1);
+ 
+-   int fd = os_create_anonymous_file(alloc_size, "vkr-shmem");
++   int fd = vkr_shm_open(alloc_size, "vkr-shmem");
+    if (fd < 0)
+       return false;
+ 
+-   void *mmap_ptr = mmap(NULL, alloc_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
+-   if (mmap_ptr == MAP_FAILED) {
+-      close(fd);
+-      return false;
+-   }
+-
+-   if (!vkr_context_import_resource_internal(ctx, res_id, alloc_size,
+-                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr)) {
+-      munmap(mmap_ptr, alloc_size);
+-      close(fd);
++   if (!vkr_context_import_resource_from_shm(ctx, res_id, alloc_size, fd)) {
++      vkr_shm_close(fd);
+       return false;
+    }
+ 
+@@ -332,6 +365,16 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
     if (!vkr_device_memory_export_blob(mem, blob_size, blob_flags, &blob))
        return false;
  
 +   /* shm resources hold a mapping, not an fd: the fd goes aside for an import. */
 +   if (blob.type == VIRGL_RESOURCE_FD_SHM) {
 +      if (!vkr_context_import_resource_from_shm(ctx, res_id, blob_size, blob.u.fd)) {
-+         close(blob.u.fd);
++         vkr_shm_close(blob.u.fd);
 +         return false;
 +      }
 +      *out_blob = blob;
@@ -59,7 +628,16 @@ index 2ea5898..84e8756 100644
     /* If memory might get exported, store a dup'ed fd in vkr_resource for:
      * - vkAllocateMemory for dma_buf import
      * - vkGetMemoryFdPropertiesKHR for dma_buf fd properties query
-@@ -383,8 +405,12 @@ vkr_context_import_resource(struct vkr_context *ctx,
+@@ -346,7 +389,7 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
+    }
+ 
+    if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, blob.type, res_fd,
+-                                             NULL)) {
++                                             NULL, -1)) {
+       if (res_fd >= 0)
+          close(res_fd);
+       close(blob.u.fd);
+@@ -383,10 +426,14 @@ vkr_context_import_resource(struct vkr_context *ctx,
                              int fd,
                              uint64_t size)
  {
@@ -68,14 +646,17 @@ index 2ea5898..84e8756 100644
 +   if (fd_type == VIRGL_RESOURCE_FD_SHM) {
 +      if (!vkr_context_import_resource_from_shm(ctx, res_id, size, fd))
 +         return false;
-+      close(fd); /* ours on success, and the resource has its own */
++      vkr_shm_close(fd); /* ours on success, and the resource has its own */
 +      return true;
 +   }
  
-    return vkr_context_import_resource_internal(ctx, res_id, size, fd_type, fd, NULL);
+-   return vkr_context_import_resource_internal(ctx, res_id, size, fd_type, fd, NULL);
++   return vkr_context_import_resource_internal(ctx, res_id, size, fd_type, fd, NULL, -1);
  }
+ 
+ void
 diff --git a/src/venus/vkr_context.h b/src/venus/vkr_context.h
-index 12541a7..0afab4d 100644
+index 12541a7..b229f7f 100644
 --- a/src/venus/vkr_context.h
 +++ b/src/venus/vkr_context.h
 @@ -31,6 +31,9 @@ struct vkr_resource {
@@ -88,15 +669,63 @@ index 12541a7..0afab4d 100644
     size_t size;
  };
  
+@@ -123,6 +126,10 @@ vkr_context_submit_fence(struct vkr_context *ctx,
+                          uint32_t ring_idx,
+                          uint64_t fence_id);
+ 
++/* For a guest that stands still: true once its rings are read and its queues have left the GPU. */
++bool
++vkr_context_wait_idle(struct vkr_context *ctx, uint64_t deadline);
++
+ bool
+ vkr_context_submit_cmd(struct vkr_context *ctx, const void *buffer, size_t size);
+ 
 diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
-index 1c460fd..34e867b 100644
+index 1c460fd..91280ae 100644
 --- a/src/venus/vkr_device_memory.c
 +++ b/src/venus/vkr_device_memory.c
-@@ -285,6 +285,28 @@ vkr_shm_free(struct vkr_shm *shm)
+@@ -13,8 +13,8 @@
+ #include <sys/mman.h>
+ #include <unistd.h>
+ 
+-#include "util/anon_file.h"
+ #include "vkr_physical_device.h"
++#include "vkr_shm.h"
+ 
+ static bool
+ vkr_get_fd_info_from_resource_info(struct vkr_context *ctx,
+@@ -257,15 +257,15 @@ vkr_shm_alloc(uint64_t size)
+    if (!shm)
+       return NULL;
+ 
+-   shm->fd = os_create_anonymous_file(aligned_size, "vkr-host-mem");
++   shm->fd = vkr_shm_open(aligned_size, "vkr-host-mem");
+    if (shm->fd < 0) {
+       free(shm);
+       return NULL;
+    }
+ 
+-   shm->ptr = mmap(NULL, aligned_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm->fd, 0);
+-   if (shm->ptr == MAP_FAILED) {
+-      close(shm->fd);
++   shm->ptr = vkr_shm_map(shm->fd, aligned_size);
++   if (!shm->ptr) {
++      vkr_shm_close(shm->fd);
+       free(shm);
+       return NULL;
+    }
+@@ -280,11 +280,32 @@ vkr_shm_free(struct vkr_shm *shm)
+    if (!shm)
+       return;
+ 
+-   munmap(shm->ptr, shm->size);
+-   close(shm->fd);
++   vkr_shm_unmap(shm->ptr, shm->size);
++   vkr_shm_close(shm->fd);
     free(shm);
  }
  
-+/* A second mapping of a shm resource's pages, as device memory imports them. */
++/* A shm resource's pages again, for device memory that imports them. */
 +static struct vkr_shm *
 +vkr_shm_from_resource(const struct vkr_resource *res)
 +{
@@ -106,12 +735,11 @@ index 1c460fd..34e867b 100644
 +      return NULL;
 +
 +   shm->size = (res->size + page_size - 1) & ~(page_size - 1);
-+   shm->fd = res->shm_fd < 0 ? -1 : os_dupfd_cloexec(res->shm_fd);
-+   shm->ptr = shm->fd < 0 ? MAP_FAILED
-+                          : mmap(NULL, shm->size, PROT_READ | PROT_WRITE, MAP_SHARED, shm->fd, 0);
-+   if (shm->ptr == MAP_FAILED) {
++   shm->fd = res->shm_fd < 0 ? -1 : vkr_shm_dup(res->shm_fd);
++   shm->ptr = shm->fd < 0 ? NULL : vkr_shm_map(shm->fd, shm->size);
++   if (!shm->ptr) {
 +      if (shm->fd >= 0)
-+         close(shm->fd);
++         vkr_shm_close(shm->fd);
 +      free(shm);
 +      return NULL;
 +   }
@@ -121,7 +749,7 @@ index 1c460fd..34e867b 100644
  static void
  vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
                                struct vn_command_vkAllocateMemory *args)
-@@ -304,16 +326,29 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -304,16 +325,29 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
     /* translate VkImportMemoryResourceInfoMESA into VkImportMemoryFdInfoKHR in place */
     VkImportMemoryFdInfoKHR local_import_info = { .fd = -1 };
     VkImportMemoryResourceInfoMESA *res_info = NULL;
@@ -153,7 +781,7 @@ index 1c460fd..34e867b 100644
     }
  
     VkExportMemoryAllocateInfo *export_info =
-@@ -350,9 +385,10 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -350,9 +384,10 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
      * and is otherwise left to fall through to a host that supports no fd handle
      * type at all.
      */
@@ -167,7 +795,7 @@ index 1c460fd..34e867b 100644
  
     if (force_shm_import) {
        if (export_info) {
-@@ -368,7 +404,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+@@ -368,7 +403,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
        }
  
        /* Allocate shm and import it as host memory. */
@@ -176,7 +804,41 @@ index 1c460fd..34e867b 100644
        if (!shm) {
           args->ret = VK_ERROR_OUT_OF_HOST_MEMORY;
           return;
-@@ -564,6 +600,22 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
+@@ -483,8 +518,25 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+          valid_fd_types |= 1 << VIRGL_RESOURCE_FD_DMABUF;
+    }
+ 
++   uint64_t charged = 0;
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   /* shm counts itself; the rest is the app's memory too */
++   if (!shm) {
++      charged = alloc_info->allocationSize;
++      if (!virgl_shm_charge(charged)) {
++         if (local_import_info.fd >= 0)
++            close(local_import_info.fd);
++         args->ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
++         return;
++      }
++   }
++#endif
++
+    struct vkr_device_memory *mem = vkr_device_memory_create_and_add(ctx, args);
+    if (!mem) {
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++      virgl_shm_uncharge(charged);
++#endif
+       if (local_import_info.fd >= 0)
+          close(local_import_info.fd);
+       if (gbm_bo)
+@@ -502,6 +554,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    mem->shm = shm;
+    mem->allocation_size = alloc_info->allocationSize;
+    mem->memory_type_index = mem_type_index;
++   mem->charged = charged;
+ }
+ 
+ static void
+@@ -564,6 +617,22 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
        return;
     }
  
@@ -199,6 +861,46 @@ index 1c460fd..34e867b 100644
     if (res->fd_type != VIRGL_RESOURCE_FD_DMABUF) {
        args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
        return;
+@@ -615,6 +684,9 @@ void
+ vkr_device_memory_release(struct vkr_device_memory *mem)
+ {
+    vkr_shm_free(mem->shm);
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   virgl_shm_uncharge(mem->charged);
++#endif
+    if (mem->gbm_bo)
+       vkr_gbm_bo_destroy(mem->gbm_bo);
+    if (mem->udmabuf_fd >= 0)
+@@ -656,7 +728,7 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
+       mem->exported = true;
+       *out_blob = (struct virgl_context_blob){
+          .type = VIRGL_RESOURCE_FD_SHM,
+-         .u.fd = os_dupfd_cloexec(mem->shm->fd),
++         .u.fd = vkr_shm_dup(mem->shm->fd),
+          .map_info = map_info,
+       };
+       return out_blob->u.fd >= 0;
+diff --git a/src/venus/vkr_device_memory.h b/src/venus/vkr_device_memory.h
+index 1e83bab..884819d 100644
+--- a/src/venus/vkr_device_memory.h
++++ b/src/venus/vkr_device_memory.h
+@@ -9,7 +9,7 @@
+ #include "vkr_common.h"
+ 
+ struct gbm_bo;
+-/* POSIX shm imported as host memory, backing memory the guest can map */
++/* Shared memory (vkr_shm.h) imported as host memory, backing memory the guest can map */
+ struct vkr_shm {
+    int fd;
+    void *ptr;
+@@ -37,6 +37,7 @@ struct vkr_device_memory {
+ 
+    uint64_t allocation_size;
+    uint32_t memory_type_index;
++   uint64_t charged; /* against the limit of virgl_shm.h */
+ 
+    bool exported;
+ };
 diff --git a/src/venus/vkr_library.c b/src/venus/vkr_library.c
 index dc1f42c..c927f30 100644
 --- a/src/venus/vkr_library.c
@@ -242,11 +944,214 @@ index dc1f42c..c927f30 100644
  
     if (lib->GetInstanceProcAddr == NULL) {
        vkr_log("failed to load vkGetInstanceProcAddr: %s", dlerror());
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index 774705e..4f91899 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -4,6 +4,9 @@
+  */
+ 
+ #include "vkr_physical_device.h"
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++#include "virgl_shm.h"
++#endif
+ 
+ #include "venus-protocol/vn_protocol_renderer_device.h"
+ 
+@@ -165,6 +168,19 @@ vkr_physical_device_init_id_properties(struct vkr_physical_device *physical_dev)
+    vk->GetPhysicalDeviceProperties2(handle, &props2);
+ }
+ 
++/* The guest sees the heaps that the limit leaves it. */
++static void
++vkr_clamp_heaps(VkPhysicalDeviceMemoryProperties *props)
++{
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   const uint64_t limit = virgl_shm_get_limit();
++   for (uint32_t i = 0; limit && i < props->memoryHeapCount; i++)
++      props->memoryHeaps[i].size = MIN2(props->memoryHeaps[i].size, limit);
++#else
++   (void)props;
++#endif
++}
++
+ static void
+ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_dev)
+ {
+@@ -172,6 +188,7 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
+ 
+    VkPhysicalDevice handle = physical_dev->base.handle.physical_device;
+    vk->GetPhysicalDeviceMemoryProperties(handle, &physical_dev->memory_properties);
++   vkr_clamp_heaps(&physical_dev->memory_properties);
+ 
+    /* XXX When a VkMemoryType has VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, we
+     * assume any VkDeviceMemory with the memory type can be made external and
+@@ -753,6 +770,15 @@ vkr_dispatch_vkGetPhysicalDeviceMemoryProperties2(
+       vn_replace_vkGetPhysicalDeviceMemoryProperties2_args_handle(args);
+       vk->GetPhysicalDeviceMemoryProperties2(args->physicalDevice,
+                                              args->pMemoryProperties);
++      vkr_clamp_heaps(&args->pMemoryProperties->memoryProperties);
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++      VkPhysicalDeviceMemoryBudgetPropertiesEXT *budget =
++         vkr_find_struct(args->pMemoryProperties->pNext,
++                         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT);
++      const uint64_t limit = virgl_shm_get_limit();
++      for (uint32_t i = 0; budget && limit && i < VK_MAX_MEMORY_HEAPS; i++)
++         budget->heapBudget[i] = MIN2(budget->heapBudget[i], limit);
++#endif
+    }
+ }
+ 
+diff --git a/src/venus/vkr_queue.c b/src/venus/vkr_queue.c
+index 91f6ec3..6922029 100644
+--- a/src/venus/vkr_queue.c
++++ b/src/venus/vkr_queue.c
+@@ -5,6 +5,8 @@
+ 
+ #include "vkr_queue.h"
+ 
++#include <unistd.h>
++
+ #include "venus-protocol/vn_protocol_renderer_queue.h"
+ 
+ #include "vkr_context.h"
+@@ -52,6 +54,7 @@ vkr_device_alloc_queue_sync(struct vkr_device *dev,
+    }
+ 
+    sync->device_lost = false;
++   sync->idle_probe = false;
+    sync->flags = fence_flags;
+    sync->ring_idx = ring_idx;
+    sync->fence_id = fence_id;
+@@ -71,15 +74,19 @@ static inline void
+ vkr_queue_sync_retire(struct vkr_queue *queue, struct vkr_queue_sync *sync)
+ {
+    TRACE_FUNC();
+-   queue->context->retire_fence(queue->context->ctx_id, sync->ring_idx, sync->fence_id);
++   if (sync->idle_probe)
++      atomic_fetch_add(&queue->idle_probes_done, 1);
++   else
++      queue->context->retire_fence(queue->context->ctx_id, sync->ring_idx, sync->fence_id);
+    vkr_device_free_queue_sync(queue->device, sync);
+ }
+ 
+-bool
+-vkr_queue_sync_submit(struct vkr_queue *queue,
+-                      uint32_t flags,
+-                      uint32_t ring_idx,
+-                      uint64_t fence_id)
++static bool
++vkr_queue_sync_submit_internal(struct vkr_queue *queue,
++                               uint32_t flags,
++                               uint32_t ring_idx,
++                               uint64_t fence_id,
++                               bool idle_probe)
+ {
+    TRACE_FUNC();
+    struct vkr_device *dev = queue->device;
+@@ -89,6 +96,7 @@ vkr_queue_sync_submit(struct vkr_queue *queue,
+       vkr_device_alloc_queue_sync(dev, flags, ring_idx, fence_id);
+    if (!sync)
+       return false;
++   sync->idle_probe = idle_probe;
+ 
+    mtx_lock(&queue->vk_mutex);
+    VkResult result = vk->QueueSubmit(queue->base.handle.queue, 0, NULL, sync->fence);
+@@ -111,6 +119,30 @@ vkr_queue_sync_submit(struct vkr_queue *queue,
+    return true;
+ }
+ 
++bool
++vkr_queue_sync_submit(struct vkr_queue *queue,
++                      uint32_t flags,
++                      uint32_t ring_idx,
++                      uint64_t fence_id)
++{
++   return vkr_queue_sync_submit_internal(queue, flags, ring_idx, fence_id, false);
++}
++
++bool
++vkr_queue_wait_idle(struct vkr_queue *queue, uint64_t deadline)
++{
++   if (!vkr_queue_sync_submit_internal(queue, 0, 0, 0, true))
++      return false;
++
++   const uint32_t probe = atomic_fetch_add(&queue->idle_probes_sent, 1) + 1;
++   while ((int32_t)(atomic_load(&queue->idle_probes_done) - probe) < 0) {
++      if (vkr_now_ns() >= deadline)
++         return false;
++      usleep(200);
++   }
++   return true;
++}
++
+ static void
+ vkr_queue_sync_thread_fini(struct vkr_queue *queue)
+ {
+@@ -159,6 +191,7 @@ vkr_queue_thread(void *arg)
+ 
+    snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-queue-%d", ctx->ctx_id);
+    u_thread_setname(thread_name);
++   vkr_thread_set_urgent();
+ 
+    mtx_lock(&queue->sync_thread.mutex);
+    while (true) {
+diff --git a/src/venus/vkr_queue.h b/src/venus/vkr_queue.h
+index 6a3a909..fe467d8 100644
+--- a/src/venus/vkr_queue.h
++++ b/src/venus/vkr_queue.h
+@@ -11,6 +11,7 @@
+ struct vkr_queue_sync {
+    VkFence fence;
+    bool device_lost;
++   bool idle_probe; /* of vkr_queue_wait_idle, not a guest's fence */
+ 
+    uint32_t flags;
+    uint32_t ring_idx;
+@@ -48,6 +49,9 @@ struct vkr_queue {
+       thrd_t thread;
+       bool join;
+    } sync_thread;
++
++   atomic_uint idle_probes_sent;
++   atomic_uint idle_probes_done;
+ };
+ VKR_DEFINE_OBJECT_CAST(queue, VK_OBJECT_TYPE_QUEUE, VkQueue)
+ 
+@@ -66,6 +70,10 @@ struct vkr_event {
+ };
+ VKR_DEFINE_OBJECT_CAST(event, VK_OBJECT_TYPE_EVENT, VkEvent)
+ 
++/* True once all that was submitted before has left the GPU.  deadline: vkr_now_ns time. */
++bool
++vkr_queue_wait_idle(struct vkr_queue *queue, uint64_t deadline);
++
+ void
+ vkr_context_init_queue_dispatch(struct vkr_context *ctx);
+ 
 diff --git a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
-index 0b3a7e6..2c0afec 100644
+index 0b3a7e6..7eeb59e 100644
 --- a/src/venus/vkr_renderer.c
 +++ b/src/venus/vkr_renderer.c
-@@ -226,7 +226,8 @@ vkr_renderer_import_resource(uint32_t ctx_id,
+@@ -149,6 +149,17 @@ vkr_renderer_destroy_context(uint32_t ctx_id)
+    vkr_context_destroy(ctx);
+ }
+ 
++bool
++vkr_renderer_wait_idle(uint64_t deadline)
++{
++   bool idle = true;
++   if (!vkr_state.contexts.next)
++      return true;
++   list_for_each_entry (struct vkr_context, ctx, &vkr_state.contexts, head)
++      idle = vkr_context_wait_idle(ctx, deadline) && idle;
++   return idle;
++}
++
+ bool
+ vkr_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size)
+ {
+@@ -226,7 +237,8 @@ vkr_renderer_import_resource(uint32_t ctx_id,
     TRACE_FUNC();
  
     assert(res_id);
@@ -256,3 +1161,678 @@ index 0b3a7e6..2c0afec 100644
     assert(fd >= 0);
     assert(size);
  
+diff --git a/src/venus/vkr_renderer.h b/src/venus/vkr_renderer.h
+index be3ae04..d394903 100644
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -44,6 +44,10 @@ vkr_renderer_create_context(uint32_t ctx_id,
+ void
+ vkr_renderer_destroy_context(uint32_t ctx_id);
+ 
++/* See vkr_context_wait_idle.  The caller keeps other calls out. */
++bool
++vkr_renderer_wait_idle(uint64_t deadline);
++
+ bool
+ vkr_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size);
+ 
+diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
+index dc6b578..a7ab908 100644
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -178,11 +178,16 @@ vkr_ring_destroy(struct vkr_ring *ring)
+ static uint64_t
+ vkr_ring_now(void)
+ {
+-   const uint64_t ns_per_sec = 1000000000llu;
+-   struct timespec now;
+-   if (clock_gettime(CLOCK_MONOTONIC, &now))
+-      return 0;
+-   return ns_per_sec * now.tv_sec + now.tv_nsec;
++   return vkr_now_ns();
++}
++
++bool
++vkr_ring_is_quiet(const struct vkr_ring *ring)
++{
++   if (!ring->started || vkr_ring_load_head(ring) == vkr_ring_load_tail(ring))
++      return true;
++   /* asleep until the guest's notify, which cannot come while its CPUs stand still */
++   return atomic_load(ring->control.status) & VK_RING_STATUS_IDLE_BIT_MESA;
+ }
+ 
+ static void
+@@ -254,6 +259,8 @@ vkr_ring_thread(void *arg)
+ 
+    snprintf(thread_name, ARRAY_SIZE(thread_name), "vkr-ring-%d", ctx->ctx_id);
+    u_thread_setname(thread_name);
++   vkr_thread_set_urgent();
++#ifndef __APPLE__ /* there PRIO_PROCESS is the whole process, which is the VMM's */
+    if (ring->prio_valid && setpriority(PRIO_PROCESS, 0, ring->prio)) {
+ #ifdef DEBUG
+       /* Currently venus doesn't forward the CAP_SYS_NICE request upon forking, so
+@@ -263,6 +270,7 @@ vkr_ring_thread(void *arg)
+       vkr_log("failed to set ring thread priority to %d (%d)", ring->prio, errno);
+ #endif
+    }
++#endif
+ 
+    uint64_t last_submit = vkr_ring_now();
+    uint32_t relax_iter = 0;
+diff --git a/src/venus/vkr_ring.h b/src/venus/vkr_ring.h
+index cd70c14..3a66552 100644
+--- a/src/venus/vkr_ring.h
++++ b/src/venus/vkr_ring.h
+@@ -115,6 +115,10 @@ vkr_ring_destroy(struct vkr_ring *ring);
+ void
+ vkr_ring_start(struct vkr_ring *ring);
+ 
++/* Nothing left to run, for a guest that stands still. */
++bool
++vkr_ring_is_quiet(const struct vkr_ring *ring);
++
+ bool
+ vkr_ring_stop(struct vkr_ring *ring);
+ 
+diff --git a/src/venus/vkr_shm.h b/src/venus/vkr_shm.h
+new file mode 100644
+index 0000000..a6c7e51
+--- /dev/null
++++ b/src/venus/vkr_shm.h
+@@ -0,0 +1,84 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * Shared memory that the guest maps: a handle of virgl_shm.h when the server is a thread of the
++ * client's process, else a file descriptor.
++ */
++#ifndef VKR_SHM_H
++#define VKR_SHM_H
++
++#include <sys/mman.h>
++#include <unistd.h>
++
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++
++#include "virgl_shm.h"
++
++static inline int
++vkr_shm_open(uint64_t size, UNUSED const char *name)
++{
++   return virgl_shm_create(size);
++}
++
++static inline int
++vkr_shm_dup(int fd)
++{
++   return virgl_shm_ref(fd);
++}
++
++static inline void
++vkr_shm_close(int fd)
++{
++   virgl_shm_unref(fd);
++}
++
++static inline void *
++vkr_shm_map(int fd, uint64_t size)
++{
++   return size <= virgl_shm_size(fd) ? virgl_shm_ptr(fd) : NULL;
++}
++
++static inline void
++vkr_shm_unmap(UNUSED void *ptr, UNUSED uint64_t size)
++{
++}
++
++#else
++
++#include "util/anon_file.h"
++#include "util/os_file.h"
++
++static inline int
++vkr_shm_open(uint64_t size, const char *name)
++{
++   return os_create_anonymous_file(size, name);
++}
++
++static inline int
++vkr_shm_dup(int fd)
++{
++   return os_dupfd_cloexec(fd);
++}
++
++static inline void
++vkr_shm_close(int fd)
++{
++   close(fd);
++}
++
++static inline void *
++vkr_shm_map(int fd, uint64_t size)
++{
++   void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++   return ptr == MAP_FAILED ? NULL : ptr;
++}
++
++static inline void
++vkr_shm_unmap(void *ptr, uint64_t size)
++{
++   munmap(ptr, size);
++}
++
++#endif
++
++#endif /* VKR_SHM_H */
+diff --git a/src/virgl_resource.c b/src/virgl_resource.c
+index 2055527..f536b45 100644
+--- a/src/virgl_resource.c
++++ b/src/virgl_resource.c
+@@ -23,6 +23,9 @@
+  **************************************************************************/
+ 
+ #include "virgl_resource.h"
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++#include "virgl_shm.h"
++#endif
+ 
+ #include <assert.h>
+ #include <errno.h>
+@@ -39,6 +42,20 @@
+ static struct util_hash_table *virgl_resource_table;
+ static struct virgl_resource_pipe_callbacks pipe_callbacks;
+ 
++/* With the render server in this process, shm is a handle of virgl_shm.h and not an fd. */
++static void
++virgl_resource_close_fd(enum virgl_resource_fd_type fd_type, int fd)
++{
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   if (fd_type == VIRGL_RESOURCE_FD_SHM) {
++      virgl_shm_unref(fd);
++      return;
++   }
++#endif
++   (void)fd_type;
++   close(fd);
++}
++
+ static void
+ virgl_resource_destroy_func(void *val)
+ {
+@@ -48,7 +65,7 @@ virgl_resource_destroy_func(void *val)
+       pipe_callbacks.unref(res->pipe_resource, pipe_callbacks.data);
+    if ((res->fd_type != VIRGL_RESOURCE_FD_INVALID) &&
+        (res->fd_type != VIRGL_RESOURCE_OPAQUE_HANDLE))
+-      close(res->fd);
++      virgl_resource_close_fd(res->fd_type, res->fd);
+ 
+    free(res);
+ }
+@@ -145,7 +162,7 @@ virgl_resource_create_from_fd(uint32_t res_id,
+ 
+    res = virgl_resource_create(res_id);
+    if (!res) {
+-      close(fd);
++      virgl_resource_close_fd(fd_type, fd);
+       return NULL;
+    }
+ 
+@@ -266,6 +283,10 @@ virgl_resource_export_fd(struct virgl_resource *res, int *fd)
+          return VIRGL_RESOURCE_FD_INVALID;
+ 
+       return ctx->export_opaque_handle(ctx, res, fd);
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   } else if (res->fd_type == VIRGL_RESOURCE_FD_SHM) {
++      return VIRGL_RESOURCE_FD_INVALID; /* a handle means nothing outside */
++#endif
+    } else if (res->fd_type != VIRGL_RESOURCE_FD_INVALID) {
+       *fd = os_dupfd_cloexec(res->fd);
+       return *fd >= 0 ? res->fd_type : VIRGL_RESOURCE_FD_INVALID;
+diff --git a/src/virgl_shm.c b/src/virgl_shm.c
+new file mode 100644
+index 0000000..5cd565d
+--- /dev/null
++++ b/src/virgl_shm.c
+@@ -0,0 +1,256 @@
++/* SPDX-License-Identifier: MIT */
++#include "virgl_shm.h"
++
++#include <errno.h>
++#include <mach/mach.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <TargetConditionals.h>
++#if TARGET_OS_IPHONE
++#include <os/proc.h>
++#endif
++
++#include "virgl_util.h"
++
++#define SLOT_BITS 16
++#define GEN_MAX 0x7fff
++#define NO_SLOT UINT32_MAX
++/* what a single allocation must leave of the app's own limit */
++#define APP_RESERVE (384ull << 20)
++
++struct shm_slot {
++   mach_port_t entry;
++   vm_address_t ptr;
++   uint64_t size;
++   uint32_t refs; /* 0: free */
++   uint32_t gen;  /* 1..GEN_MAX, so a handle is never 0 and never negative */
++   uint32_t next_free;
++};
++
++static struct {
++   pthread_mutex_t mutex;
++   struct shm_slot *slots;
++   uint32_t count, max, free_head;
++   uint64_t used, limit;
++} shm = { .mutex = PTHREAD_MUTEX_INITIALIZER, .free_head = NO_SLOT };
++
++static uint64_t
++page_align(uint64_t size)
++{
++   const uint64_t page = (uint64_t)getpagesize();
++   return size > UINT64_MAX - page ? 0 : (size + page - 1) & ~(page - 1);
++}
++
++static struct shm_slot *
++lookup_locked(int handle)
++{
++   const uint32_t i = (uint32_t)handle & ((1u << SLOT_BITS) - 1);
++   if (handle <= 0 || i >= shm.count)
++      return NULL;
++   struct shm_slot *s = &shm.slots[i];
++   return s->refs && s->gen == (uint32_t)handle >> SLOT_BITS ? s : NULL;
++}
++
++void
++virgl_shm_set_limit(uint64_t bytes)
++{
++   pthread_mutex_lock(&shm.mutex);
++   shm.limit = bytes;
++   pthread_mutex_unlock(&shm.mutex);
++}
++
++uint64_t
++virgl_shm_get_limit(void)
++{
++   pthread_mutex_lock(&shm.mutex);
++   const uint64_t limit = shm.limit;
++   pthread_mutex_unlock(&shm.mutex);
++   return limit;
++}
++
++uint64_t
++virgl_shm_get_used(void)
++{
++   pthread_mutex_lock(&shm.mutex);
++   const uint64_t used = shm.used;
++   pthread_mutex_unlock(&shm.mutex);
++   return used;
++}
++
++bool
++virgl_shm_charge(uint64_t bytes)
++{
++#if TARGET_OS_IPHONE
++   /* iOS ends the app at its limit, whatever ours is */
++   const uint64_t left = os_proc_available_memory();
++   if (left && (left < APP_RESERVE || bytes > left - APP_RESERVE)) {
++      virgl_warn("shm: %llu MB refused, the app has %llu MB left\n",
++                 (unsigned long long)(bytes >> 20), (unsigned long long)(left >> 20));
++      return false;
++   }
++#endif
++   pthread_mutex_lock(&shm.mutex);
++   const bool ok = !shm.limit || (shm.used <= shm.limit && bytes <= shm.limit - shm.used);
++   if (ok)
++      shm.used += bytes;
++   const uint64_t used = shm.used, limit = shm.limit;
++   pthread_mutex_unlock(&shm.mutex);
++   if (!ok)
++      virgl_warn("shm: %llu MB refused, %llu of %llu MB in use\n", (unsigned long long)(bytes >> 20),
++                 (unsigned long long)(used >> 20), (unsigned long long)(limit >> 20));
++   return ok;
++}
++
++void
++virgl_shm_uncharge(uint64_t bytes)
++{
++   pthread_mutex_lock(&shm.mutex);
++   assert(shm.used >= bytes);
++   shm.used -= bytes;
++   pthread_mutex_unlock(&shm.mutex);
++}
++
++int
++virgl_shm_create(uint64_t size)
++{
++   size = page_align(size);
++   if (!size || !virgl_shm_charge(size)) {
++      errno = ENOMEM;
++      return -1;
++   }
++
++   const vm_prot_t rw = VM_PROT_READ | VM_PROT_WRITE;
++   mach_port_t entry = MACH_PORT_NULL;
++   vm_address_t ptr = 0;
++   memory_object_size_t entry_size = size;
++   /* The tag makes the pages count once in the footprint, not once for each mapping. */
++   kern_return_t kr = mach_make_memory_entry_64(
++      mach_task_self(), &entry_size, 0, MAP_MEM_NAMED_CREATE | MAP_MEM_LEDGER_TAGGED | rw, &entry,
++      MACH_PORT_NULL);
++   if (!kr && entry_size < size)
++      kr = KERN_INVALID_ARGUMENT;
++   if (!kr)
++      kr = vm_map(mach_task_self(), &ptr, size, 0, VM_FLAGS_ANYWHERE, entry, 0, FALSE, rw, rw,
++                  VM_INHERIT_NONE);
++   if (kr) {
++      virgl_warn("shm: no memory entry of %llu bytes: %s\n", (unsigned long long)size,
++                 mach_error_string(kr));
++      if (entry)
++         mach_port_deallocate(mach_task_self(), entry);
++      virgl_shm_uncharge(size);
++      errno = ENOMEM;
++      return -1;
++   }
++
++   int handle = -1;
++   pthread_mutex_lock(&shm.mutex);
++   uint32_t i = shm.free_head;
++   if (i != NO_SLOT) {
++      shm.free_head = shm.slots[i].next_free;
++   } else if (shm.count < 1u << SLOT_BITS) {
++      if (shm.count == shm.max) {
++         const uint32_t max = shm.max ? shm.max * 2 : 64;
++         struct shm_slot *slots = realloc(shm.slots, max * sizeof(*slots));
++         if (slots) {
++            shm.slots = slots;
++            shm.max = max;
++         }
++      }
++      if (shm.count < shm.max) {
++         i = shm.count++;
++         shm.slots[i].gen = 0;
++      }
++   }
++   if (i != NO_SLOT) {
++      struct shm_slot *s = &shm.slots[i];
++      *s = (struct shm_slot){
++         .entry = entry, .ptr = ptr, .size = size, .refs = 1, .gen = s->gen % GEN_MAX + 1
++      };
++      handle = (int)(s->gen << SLOT_BITS | i);
++   }
++   pthread_mutex_unlock(&shm.mutex);
++
++   if (handle < 0) {
++      vm_deallocate(mach_task_self(), ptr, size);
++      mach_port_deallocate(mach_task_self(), entry);
++      virgl_shm_uncharge(size);
++      errno = EMFILE;
++   }
++   return handle;
++}
++
++int
++virgl_shm_ref(int handle)
++{
++   pthread_mutex_lock(&shm.mutex);
++   struct shm_slot *s = lookup_locked(handle);
++   if (s)
++      s->refs++;
++   pthread_mutex_unlock(&shm.mutex);
++   return s ? handle : -1;
++}
++
++void
++virgl_shm_unref(int handle)
++{
++   struct shm_slot dead = { 0 };
++   pthread_mutex_lock(&shm.mutex);
++   struct shm_slot *s = lookup_locked(handle);
++   assert(s);
++   if (s && !--s->refs) {
++      dead = *s;
++      s->next_free = shm.free_head;
++      shm.free_head = (uint32_t)(s - shm.slots);
++   }
++   pthread_mutex_unlock(&shm.mutex);
++   if (dead.size) {
++      vm_deallocate(mach_task_self(), dead.ptr, dead.size);
++      mach_port_deallocate(mach_task_self(), dead.entry);
++      virgl_shm_uncharge(dead.size);
++   }
++}
++
++void *
++virgl_shm_ptr(int handle)
++{
++   pthread_mutex_lock(&shm.mutex);
++   struct shm_slot *s = lookup_locked(handle);
++   void *ptr = s ? (void *)s->ptr : NULL;
++   pthread_mutex_unlock(&shm.mutex);
++   return ptr;
++}
++
++uint64_t
++virgl_shm_size(int handle)
++{
++   pthread_mutex_lock(&shm.mutex);
++   struct shm_slot *s = lookup_locked(handle);
++   const uint64_t size = s ? s->size : 0;
++   pthread_mutex_unlock(&shm.mutex);
++   return size;
++}
++
++bool
++virgl_shm_map_fixed(int handle, void *addr, uint64_t size)
++{
++   size = page_align(size);
++   /* a reference of our own: the entry must not go between the lookup and the map */
++   if (virgl_shm_ref(handle) < 0)
++      return false;
++   pthread_mutex_lock(&shm.mutex);
++   const struct shm_slot s = *lookup_locked(handle);
++   pthread_mutex_unlock(&shm.mutex);
++
++   const vm_prot_t rw = VM_PROT_READ | VM_PROT_WRITE;
++   vm_address_t at = (vm_address_t)addr;
++   kern_return_t kr = KERN_INVALID_ARGUMENT;
++   if (size && size <= s.size && at % (vm_address_t)getpagesize() == 0)
++      kr = vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, s.entry, 0,
++                  FALSE, rw, rw, VM_INHERIT_NONE);
++   if (kr)
++      virgl_warn("shm: cannot map %llu of %llu bytes: %s\n", (unsigned long long)size,
++                 (unsigned long long)s.size, mach_error_string(kr));
++   virgl_shm_unref(handle);
++   return !kr;
++}
+diff --git a/src/virgl_shm.h b/src/virgl_shm.h
+new file mode 100644
+index 0000000..9b9c9c8
+--- /dev/null
++++ b/src/virgl_shm.h
+@@ -0,0 +1,50 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * Shared memory for a render server that is a thread of this process.  A sandboxed iOS app may not
++ * call shm_open, so a Mach memory entry holds the pages and an integer handle stands where other
++ * builds pass a file descriptor (VIRGL_RESOURCE_FD_SHM).  It takes no descriptor, and it is never
++ * sent with SCM_RIGHTS: the protocol carries the number.
++ */
++#ifndef VIRGL_SHM_H
++#define VIRGL_SHM_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/* Zeroed pages, size rounded up to a page.  The caller owns one reference.  -1 when over the limit. */
++int
++virgl_shm_create(uint64_t size);
++
++/* One more reference: the same handle, or -1 if it is stale. */
++int
++virgl_shm_ref(int handle);
++
++void
++virgl_shm_unref(int handle);
++
++/* The one mapping of the pages in this process, valid while the caller holds a reference. */
++void *
++virgl_shm_ptr(int handle);
++
++/* 0 for a stale handle. */
++uint64_t
++virgl_shm_size(int handle);
++
++/* Replaces what is mapped at addr (page aligned) with the first size bytes, rounded up to a page. */
++bool
++virgl_shm_map_fixed(int handle, void *addr, uint64_t size);
++
++/* The limit covers these pages and the drivers' own device memory.  0: no limit. */
++void
++virgl_shm_set_limit(uint64_t bytes);
++uint64_t
++virgl_shm_get_limit(void);
++uint64_t
++virgl_shm_get_used(void);
++bool
++virgl_shm_charge(uint64_t bytes);
++void
++virgl_shm_uncharge(uint64_t bytes);
++
++#endif /* VIRGL_SHM_H */
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 09c204c..506fab2 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -60,6 +60,10 @@
+ #include "virgl_context.h"
+ #include "virgl_fence.h"
+ #include "virgl_resource.h"
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++#include "server/render_state.h"
++#include "virgl_shm.h"
++#endif
+ #include "virgl_util.h"
+ 
+ struct global_state {
+@@ -1307,8 +1311,13 @@ int virgl_renderer_resource_map(uint32_t res_handle, void **out_map, uint64_t *o
+       }
+ 
+       switch (export_fd_type) {
+-      case VIRGL_RESOURCE_FD_DMABUF:
+       case VIRGL_RESOURCE_FD_SHM:
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++         map = virgl_shm_ptr(fd);
++         map_size = res->map_size;
++         break;
++#endif
++      case VIRGL_RESOURCE_FD_DMABUF:
+          map = mmap(NULL, res->map_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
+          map_size = res->map_size;
+          break;
+@@ -1339,6 +1348,37 @@ int virgl_renderer_resource_map(uint32_t res_handle, void **out_map, uint64_t *o
+    return ret;
+ }
+ 
++void
++virgl_renderer_set_memory_limit(uint64_t bytes)
++{
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   virgl_shm_set_limit(bytes);
++#else
++   (void)bytes;
++#endif
++}
++
++uint64_t
++virgl_renderer_get_memory_used(void)
++{
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++   return virgl_shm_get_used();
++#else
++   return 0;
++#endif
++}
++
++int
++virgl_renderer_wait_vulkan_idle(uint32_t timeout_ms)
++{
++#if defined(ENABLE_SAME_PROCESS_RENDER_SERVER) && defined(ENABLE_VENUS)
++   return render_state_wait_idle(timeout_ms) ? 0 : -ETIME;
++#else
++   (void)timeout_ms;
++   return 0;
++#endif
++}
++
+ int virgl_renderer_resource_map_fixed(uint32_t res_handle, void *addr)
+ {
+    void *map = NULL;
+@@ -1364,8 +1404,12 @@ int virgl_renderer_resource_map_fixed(uint32_t res_handle, void *addr)
+    }
+ 
+    switch (export_fd_type) {
+-      case VIRGL_RESOURCE_FD_DMABUF:
+       case VIRGL_RESOURCE_FD_SHM:
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++         map = virgl_shm_map_fixed(fd, addr, res->map_size) ? addr : MAP_FAILED;
++         break;
++#endif
++      case VIRGL_RESOURCE_FD_DMABUF:
+          map = mmap(addr, res->map_size, PROT_WRITE | PROT_READ,
+                     MAP_FIXED | MAP_SHARED, fd, 0);
+          break;
+@@ -1406,8 +1450,11 @@ int virgl_renderer_resource_unmap(uint32_t res_handle)
+       ret = vrend_renderer_resource_unmap(res->pipe_resource);
+    } else {
+       switch (res->fd_type) {
+-      case VIRGL_RESOURCE_FD_DMABUF:
+       case VIRGL_RESOURCE_FD_SHM:
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++         break; /* the pages' one mapping goes with the resource */
++#endif
++      case VIRGL_RESOURCE_FD_DMABUF:
+       case VIRGL_RESOURCE_OPAQUE_HANDLE:
+          ret = munmap(res->mapped, res->map_size);
+          break;
+@@ -1503,6 +1550,9 @@ virgl_renderer_resource_import_blob(const struct virgl_renderer_resource_import_
+       fd_type = VIRGL_RESOURCE_FD_OPAQUE;
+       break;
+    case VIRGL_RENDERER_BLOB_FD_TYPE_SHM:
++#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
++      return -EINVAL; /* an fd from outside is not a handle */
++#endif
+       fd_type = VIRGL_RESOURCE_FD_SHM;
+       break;
+    default:
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index e5f0efd..669db95 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -486,6 +486,20 @@ VIRGL_EXPORT int virgl_renderer_context_create_fence(uint32_t ctx_id,
+ VIRGL_EXPORT void virgl_renderer_context_poll(uint32_t ctx_id); /* force fences */
+ VIRGL_EXPORT int virgl_renderer_context_get_poll_fd(uint32_t ctx_id);
+ 
++/* With the render server in this process only.
++ *
++ * virgl_renderer_set_memory_limit: the most that all shared memory and all device memory of the
++ * Vulkan contexts may take.  An allocation past it fails.  0, the default: no limit.
++ * virgl_renderer_get_memory_used: how much of it is in use.
++ * virgl_renderer_wait_vulkan_idle: for a guest whose CPUs stand still.  0 once every Vulkan ring
++ * is read and the GPU has finished, -ETIME after timeout_ms. */
++VIRGL_EXPORT void
++virgl_renderer_set_memory_limit(uint64_t bytes);
++VIRGL_EXPORT uint64_t
++virgl_renderer_get_memory_used(void);
++VIRGL_EXPORT int
++virgl_renderer_wait_vulkan_idle(uint32_t timeout_ms);
++
+ /* Map a resource to an specific userspace address. If successful, the
+  * mapping is owned by the caller and is its responsibility to unmap
+  * the resource by its own means (i.e. overriding the map with
