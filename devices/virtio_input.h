@@ -11,13 +11,16 @@
    virtio_input driver expects. Events come from the host UI on any thread
    (hv_virtio_input_send) and reach the guest from the CPU thread
    (hv_virtio_input_poll, from the board's tick). The touch kind (virt board
-   only) is a touchscreen with multitouch protocol B, as QEMU's virtio-multitouch. */
-enum { HV_VINPUT_KEYBOARD, HV_VINPUT_MOUSE, HV_VINPUT_TOUCH };
+   only) is a touchscreen with multitouch protocol B, as QEMU's virtio-multitouch. The pointer kind
+   (virt board only) is a mouse that reports a place and not a motion, as QEMU's virtio-tablet. */
+enum { HV_VINPUT_KEYBOARD, HV_VINPUT_MOUSE, HV_VINPUT_TOUCH, HV_VINPUT_POINTER };
 
 #define HV_EV_SYN 0
 #define HV_EV_KEY 1
 #define HV_EV_REL 2
 #define HV_EV_ABS 3
+#define HV_ABS_X 0
+#define HV_ABS_Y 1
 #define HV_REL_X 0
 #define HV_REL_Y 1
 #define HV_REL_HWHEEL 6
@@ -79,6 +82,8 @@ void hv_virtio_input_wheel(HvVirtioInput *d, int horizontal, int32_t hi);
 void hv_virtio_input_touch(HvVirtioInput *d, int slot, int phase, int x, int y);
 void hv_virtio_input_touch_frame(HvVirtioInput *d);
 void hv_virtio_input_touch_cancel(HvVirtioInput *d);
+/* Any thread, HV_VINPUT_POINTER only: the pointer is at x, y (0 to HV_TOUCH_MAX over the whole scanout, clamped). */
+void hv_virtio_input_pointer(HvVirtioInput *d, int x, int y);
 /* CPU thread: hand queued events to the guest's buffers. */
 void hv_virtio_input_poll(HvVirtioInput *d);
 

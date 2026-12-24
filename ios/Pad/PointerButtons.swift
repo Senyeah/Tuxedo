@@ -13,6 +13,7 @@ final class PointerButtons {
         case accessibility  // VoiceOver's "Hold"
         case volume         // Tuxedo's volume buttons: a physical key, so the keyboard leaves it held
         case mouse          // a hardware mouse or trackpad
+        case pointer        // a click that UIKit gives with its place, as in iPhone Mirroring
     }
 
     private let send: (Int, Bool) -> Void

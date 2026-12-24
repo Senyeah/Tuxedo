@@ -74,11 +74,6 @@ struct TouchMappingTests {
         precondition(slots.releaseAll() == Array(0..<10) && slots.isEmpty)
         precondition(slots.take(7) == 0)
 
-        // A pointer's click is a contact while no mouse device has the pointer.
-        precondition(PointerClick.verdict(secondary: false, mouseHasPointer: false) == .contact)
-        precondition(PointerClick.verdict(secondary: false, mouseHasPointer: true) != .contact) // the mouse sends its own button
-        precondition(PointerClick.verdict(secondary: true, mouseHasPointer: false) == .notSent("secondary button"))
-
         // A mouse device has the pointer from its first motion until it goes. One that only sends buttons never has it.
         var owner = PointerOwner()
         precondition(!owner.mouseHasPointer && !owner.has(7))

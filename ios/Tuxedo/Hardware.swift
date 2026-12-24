@@ -258,6 +258,7 @@ final class HardwareMouse {
         reverse = defaults.bool(forKey: Self.reverseKey)
         releaseButtons()
         owner.reset()
+        MirroredPointer.sessionStarted()
         unmovedLogged = 0
         PointerLock.pointerFree = false
         let swapButtons = defaults.bool(forKey: PhysicalMouseButtons.swapKey)
@@ -411,8 +412,9 @@ final class HardwareMouse {
     }
 
     /// A device that has not moved the pointer does not know where it is: UIKit's event for the same click or scroll has the place.
-    private func ownsEvent(_ device: Int, _ name: String, _ what: String) -> Bool {
-        if owner.has(device) { return true }
+    /// Its other buttons count while hover keeps the guest's pointer at the place. `live` is nil for a left button or a scroll.
+    private func ownsEvent(_ device: Int, _ name: String, _ what: String, live: Bool? = nil) -> Bool {
+        if owner.has(device) || live == true { return true }
         if unmovedLogged < 12 {
             unmovedLogged += 1
             TuxLog.log("input", "mouse \(what) from \(name) not sent: the device has not moved the pointer")
@@ -421,7 +423,8 @@ final class HardwareMouse {
     }
 
     private func button(_ physicalButton: Int32, _ pressed: Bool, _ from: String, _ device: Int) {
-        guard ownsEvent(device, from, "button \(physicalButton) \(pressed ? "down" : "up")") else { return }
+        guard ownsEvent(device, from, "button \(physicalButton) \(pressed ? "down" : "up")",
+                        live: physicalButton == 0 ? nil : MirroredPointer.placeIsLive) else { return }
         guard let guestButton = buttons.event(physicalButton, pressed: pressed, device: device) else {
             TuxLog.log("input", "physical mouse button: raw=\(physicalButton) \(pressed ? "down" : "up") from \(from) dropped")
             return

@@ -63,7 +63,9 @@ static void test_memory_map(void) {
         check(what, rd32(&m, VIRT_PCIE_ECAM + ((uint64_t)s << 15)), ids[s]);
     }
     check("the touchscreen is in slot 9", b.touch && b.touch->vio.pci.slot == 9, 1);
-    check("ECAM slot 10 is empty", rd32(&m, VIRT_PCIE_ECAM + (10ull << 15)), 0xffffffff);
+    check("the pointer with a place is in slot 10", b.pointer && b.pointer->vio.pci.slot == 10, 1);
+    check("ECAM slot 10 is an input device", rd32(&m, VIRT_PCIE_ECAM + (10ull << 15)), 0x10521af4);
+    check("ECAM slot 11 is empty", rd32(&m, VIRT_PCIE_ECAM + (11ull << 15)), 0xffffffff);
     check("ECAM bus 1 is empty", rd32(&m, VIRT_PCIE_ECAM + (1ull << 20)), 0xffffffff);
     check("PCI I/O window reads as all ones", rd32(&m, VIRT_PCIE_PIO + 0x10), 0xffffffff);
     wr32(&m, VIRT_PCIE_PIO + 0x10, 0);
@@ -2052,6 +2054,34 @@ static void test_touch(void) {
     b.mouse->vio.config_write(&b.mouse->vio, 0, 0x10, 2);
     check("touch: the mouse keeps INPUT_PROP_POINTER", b.mouse->vio.config[2] == 1 && b.mouse->vio.config[8] == 1, 1);
 
+    /* The pointer with a place: x, y and the mouse buttons that make udev call it a mouse. */
+    HvVirtioInput *ap = b.pointer;
+    check("pointer: the device after the touchscreen", ap && ap->kind == HV_VINPUT_POINTER, 1);
+    ap->vio.config_write(&ap->vio, 0, 0x11 | HV_EV_ABS << 8, 2);
+    check("pointer: ABS_X and ABS_Y only", ap->vio.config[2] == 1 && ap->vio.config[8] == 3, 1);
+    ap->vio.config_write(&ap->vio, 0, 0x11 | HV_EV_KEY << 8, 2);
+    check("pointer: left, right and middle buttons", ap->vio.config[2] == HV_BTN_MIDDLE / 8 + 1 && ap->vio.config[8 + HV_BTN_LEFT / 8] == 7, 1);
+    ap->vio.config_write(&ap->vio, 0, 0x11 | HV_EV_REL << 8, 2);
+    check("pointer: no relative axes", ap->vio.config[2], 0);
+    ap->vio.config_write(&ap->vio, 0, 0x10, 2);
+    check("pointer: no properties, so it is not a touchscreen or a pad", ap->vio.config[2], 0);
+    for (int axis = 0; axis < 3; axis++) {
+        uint32_t v[5];
+        ap->vio.config_write(&ap->vio, 0, 0x12 | axis << 8, 2);
+        memcpy(v, ap->vio.config + 8, sizeof v);
+        if (axis < 2) check("pointer: axis 0 to 32767", ap->vio.config[2] == 20 && v[0] == 0 && v[1] == 32767, 1);
+        else check("pointer: no third axis", ap->vio.config[2], 0);
+    }
+    uint32_t at = ap->tail;
+    hv_virtio_input_pointer(ap, 100, 40000);
+    check("pointer: x, y and a report", ap->tail - at, 3);
+    check("pointer: x", ap->ring[at % HV_VINPUT_RING].type == HV_EV_ABS && ap->ring[at % HV_VINPUT_RING].code == HV_ABS_X && ap->ring[at % HV_VINPUT_RING].value == 100, 1);
+    check("pointer: y is clamped", ap->ring[(at + 1) % HV_VINPUT_RING].code == HV_ABS_Y && ap->ring[(at + 1) % HV_VINPUT_RING].value == 32767, 1);
+    check("pointer: the report ends", ap->ring[(at + 2) % HV_VINPUT_RING].type, HV_EV_SYN);
+    hv_virtio_input_pointer(b.mouse, 1, 1);
+    hv_virtio_input_pointer(t, 1, 1);
+    check("pointer: the mouse and the touchscreen take no place", b.mouse->head == b.mouse->tail && t->head == t->tail, 1);
+
     touch_expect("touch: nothing before a frame", "");
     hv_virtio_input_touch(t, 0, 0, 100, 200);
     touch_expect("touch: a contact waits for its frame", "");
@@ -2588,7 +2618,7 @@ static void test_create_limits(void) {
         check("folders: the virtio-fs device", vb.fs != NULL, 1);
         check("folders: every other device keeps its slot",
               vb.rng->vio.pci.slot == 1 && vb.usb->pci.slot == 2 && vb.touch->vio.pci.slot == touch_slot, 1);
-        check("folders: virtio-fs after the touchscreen", vb.fs && vb.fs->vio.pci.slot == touch_slot + 1, 1);
+        check("folders: virtio-fs after the pointer", vb.fs && vb.fs->vio.pci.slot == vb.pointer->vio.pci.slot + 1 && vb.pointer->vio.pci.slot == touch_slot + 1, 1);
         check("folders: 0x1af4:0x105a", vb.fs ? rd32(&mm, VIRT_PCIE_ECAM + ((uint64_t)vb.fs->vio.pci.slot << 15)) : 0, 0x105a1af4);
         hv_virt_destroy(&vb);
         hv_machine_free(&mm);
@@ -2603,7 +2633,7 @@ static void test_create_limits(void) {
     if (hv_machine_init(&mm, 1 << 20) == 0 && hv_virt_create(&vb, &mm, cc, 1, 64ull << 20, NULL, NULL, 0) == 0) {
         check("balloon: HV_BALLOON adds it", vb.balloon != NULL, 1);
         check("balloon: Linux may deflate it on OOM", vb.balloon && (vb.balloon->vio.features & HV_VIRTIO_BALLOON_F_DEFLATE_ON_OOM) != 0, 1);
-        check("balloon: after the touchscreen, which keeps its slot", vb.balloon && vb.balloon->vio.pci.slot == vb.touch->vio.pci.slot + 1, 1);
+        check("balloon: after the touchscreen and the pointer, which keep their slots", vb.balloon && vb.balloon->vio.pci.slot == vb.touch->vio.pci.slot + 2, 1);
         hv_virt_destroy(&vb);
         hv_machine_free(&mm);
     }

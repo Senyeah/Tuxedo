@@ -17,7 +17,7 @@
 #define CFG_EV_BITS 0x11
 #define CFG_ABS_INFO 0x12
 
-static const char *const kind_names[] = {"keyboard", "mouse", "touch"};
+static const char *const kind_names[] = {"keyboard", "mouse", "touch", "pointer"};
 
 static void set_bit(uint8_t *bits, unsigned n) {
     bits[n / 8] |= (uint8_t)(1u << (n % 8));
@@ -31,9 +31,10 @@ static void answer(HvVirtioInput *d) {
     memset(c + 2, 0, 6 + 128);
     uint32_t size = 0;
     int kbd = d->kind == HV_VINPUT_KEYBOARD, mouse = d->kind == HV_VINPUT_MOUSE, touch = d->kind == HV_VINPUT_TOUCH;
+    int pointer = d->kind == HV_VINPUT_POINTER;
     switch (select) {
     case CFG_ID_NAME: {
-        const char *name = kbd ? "TuxVM Keyboard" : touch ? "TuxVM Touchscreen" : "TuxVM Mouse";
+        const char *name = kbd ? "TuxVM Keyboard" : touch ? "TuxVM Touchscreen" : pointer ? "TuxVM Pointer" : "TuxVM Mouse";
         size = (uint32_t)strlen(name);
         memcpy(data, name, size);
         break;
@@ -44,7 +45,7 @@ static void answer(HvVirtioInput *d) {
         break;
     case CFG_ID_DEVIDS: { /* bustype BUS_VIRTUAL, vendor, product, version */
         /* HV_KBD_PRODUCT tries other product ids (experiment). */
-        uint16_t prod = (uint16_t)(kbd ? (getenv("HV_KBD_PRODUCT") ? atoi(getenv("HV_KBD_PRODUCT")) : 1) : touch ? 3 : 2);
+        uint16_t prod = (uint16_t)(kbd ? (getenv("HV_KBD_PRODUCT") ? atoi(getenv("HV_KBD_PRODUCT")) : 1) : touch ? 3 : pointer ? 4 : 2);
         uint16_t ids[4] = {0x06, 0x0627, prod, 1};
         memcpy(data, ids, sizeof ids);
         size = sizeof ids;
@@ -78,6 +79,15 @@ static void answer(HvVirtioInput *d) {
             set_bit(data, HV_REL_WHEEL_HI_RES);
             set_bit(data, HV_REL_HWHEEL_HI_RES);
             size = 2;
+        } else if (pointer && subsel == HV_EV_KEY) { /* udev takes x, y and a mouse button for a mouse; with no button it is nothing */
+            set_bit(data, HV_BTN_LEFT);
+            set_bit(data, HV_BTN_RIGHT);
+            set_bit(data, HV_BTN_MIDDLE);
+            size = HV_BTN_MIDDLE / 8 + 1;
+        } else if (pointer && subsel == HV_EV_ABS) {
+            set_bit(data, HV_ABS_X);
+            set_bit(data, HV_ABS_Y);
+            size = 1;
         } else if (touch && subsel == HV_EV_KEY) {
             set_bit(data, HV_BTN_TOUCH);
             size = HV_BTN_TOUCH / 8 + 1;
@@ -91,8 +101,9 @@ static void answer(HvVirtioInput *d) {
         break;
     case CFG_ABS_INFO: { /* min, max, fuzz, flat, res */
         uint32_t info[5] = {0};
-        if (!touch) break;
-        if (subsel == HV_ABS_MT_SLOT) info[1] = HV_TOUCH_SLOTS - 1;
+        if (pointer && (subsel == HV_ABS_X || subsel == HV_ABS_Y)) info[1] = HV_TOUCH_MAX;
+        else if (!touch) break;
+        else if (subsel == HV_ABS_MT_SLOT) info[1] = HV_TOUCH_SLOTS - 1;
         else if (subsel == HV_ABS_MT_TRACKING_ID) info[1] = 65535;
         else if (subsel == HV_ABS_MT_POSITION_X || subsel == HV_ABS_MT_POSITION_Y) info[1] = HV_TOUCH_MAX;
         else break;
@@ -283,6 +294,16 @@ void hv_virtio_input_wheel(HvVirtioInput *d, int horizontal, int32_t hi) {
         if (whole) send_locked(d, HV_EV_REL, notch, whole);
         send_locked(d, HV_EV_SYN, 0, 0);
     }
+    pthread_mutex_unlock(&d->mu);
+    hv_machine_wake(d->vio.m);
+}
+
+void hv_virtio_input_pointer(HvVirtioInput *d, int x, int y) {
+    if (!d || d->kind != HV_VINPUT_POINTER) return;
+    pthread_mutex_lock(&d->mu);
+    send_locked(d, HV_EV_ABS, HV_ABS_X, axis(x));
+    send_locked(d, HV_EV_ABS, HV_ABS_Y, axis(y));
+    send_locked(d, HV_EV_SYN, 0, 0);
     pthread_mutex_unlock(&d->mu);
     hv_machine_wake(d->vio.m);
 }

@@ -488,7 +488,7 @@ static const char *tempstr(int cdeg, char *buf) {
 /* HV_INPUT_FILE lines for the virt board: rel DX DY, rclick, msleep MS, tpframe (ends a touch batch), mode WxH [SCALE] (live display mode).
    vgpustats prints the guest's cursor updates, cursor images, scanout flushes and the presenter's presents so far.
    Device status: battery LEVEL unplugged|charging|full|unknown, temp battery|soc|skin DEGREES|unknown, brightness F, volume F, tz NAME, and status (prints it). HV_STATUS_LOG=1 logs the guest's requests.
-   Touchscreen: ts SLOT PHASE X Y, tsframe, tscancel, tsmode 0|1.
+   Touchscreen: ts SLOT PHASE X Y, tsframe, tscancel, tsmode 0|1. Pointer with a place: abs X Y (0 to 32767).
    Remote screen USB devices: rplug 0|1, rts SLOT PHASE X Y, rtsframe, rtscancel, rmouse DX DY BUTTONS WHEEL120 PAN120.
    Files folders: folder add NAME PATH ro|cow|rw, folder remove NAME, folder offline NAME, folder online NAME, folders;
    folder touch NAME (the original changed), folder export NAME and folder discard NAME (asks to the guest's helper).
@@ -586,6 +586,10 @@ static int virt_input(const char *line) {
     } else if (!strncmp(line, "tpclick ", 8)) {
         hv_virt_machine_lock();
         hv_vm_touch_button(atoi(line + 8));
+        hv_virt_machine_unlock();
+    } else if (sscanf(line, "abs %d %d", &a, &b) == 2) {
+        hv_virt_machine_lock();
+        hv_vm_pointer_to(a, b);
         hv_virt_machine_unlock();
     } else if (!strncmp(line, "ts ", 3)) { /* touchscreen: ts SLOT 0|1|2 X Y (0 to 32767), then tsframe */
         int slot, phase, px, py;

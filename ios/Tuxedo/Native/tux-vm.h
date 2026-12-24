@@ -176,6 +176,8 @@ void tux_vm_touch_button(int down); /* the pad's full press (a click) */
 void tux_vm_screen_touch(int slot, int phase, int x, int y);
 void tux_vm_screen_touch_frame(void);
 void tux_vm_screen_touch_cancel(void);
+/* A Linux machine's pointer goes to x, y (0..32767 over the whole guest picture). tux_vm_mouse_button after it is in order with it. */
+void tux_vm_pointer_to(int x, int y);
 /* The remote screen's USB devices: a touchscreen and a mouse that plug into the guest together
    (none at boot). Input before the guest has set them up is dropped. Any time. */
 void tux_vm_remote_plug(int on);

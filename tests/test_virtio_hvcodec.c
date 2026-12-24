@@ -237,7 +237,7 @@ static void setup(void) {
         if (rd32(VIRT_PCIE_ECAM + ((uint64_t)s << 15)) == ((0x1040u + HVCD_DEVICE_ID) << 16 | 0x1af4)) slot = s;
     check("the device is on the bus", slot >= 0, 1);
     if (slot < 0) exit(1);
-    check("after every other device", slot, b.touch->vio.pci.slot + 1);
+    check("after every other device", slot, b.pointer->vio.pci.slot + 1);
     uint64_t cfg = VIRT_PCIE_ECAM + ((uint64_t)slot << 15);
     check("class: multimedia, other", rd32(cfg + 8) >> 8, 0x048000);
     check("subsystem id is the virtio type", rd32(cfg + 0x2c) >> 16, HVCD_DEVICE_ID);

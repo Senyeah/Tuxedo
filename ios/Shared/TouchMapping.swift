@@ -76,18 +76,3 @@ struct PointerOwner {
     mutating func mouseGone(_ device: Int) { moved.remove(device) }
     mutating func reset() { moved.removeAll() }
 }
-
-/// A click of a pointer that UIKit alone has: a contact at its place.
-/// A mouse sends its own buttons through GameController, so its clicks are not sent twice.
-enum PointerClick {
-    enum Verdict: Equatable {
-        case contact
-        case notSent(String)
-    }
-
-    static func verdict(secondary: Bool, mouseHasPointer: Bool) -> Verdict {
-        if mouseHasPointer { return .notSent("a mouse device has the pointer") }
-        if secondary { return .notSent("secondary button") } // a hold of the primary button opens the menu
-        return .contact
-    }
-}

@@ -465,7 +465,7 @@ static int create_virt(const HvVmConfig *c, uint64_t ram_size, char *err, size_t
     hv_virt_reset(&virt);
     if (c->kernel && hv_linux_boot(&virt, c->kernel, c->initrd, c->cmdline, NULL, err, errlen) != 0) return -1;
     devs = (HvBoardDevs){.gic = virt.gic, .uart = virt.uart, .gpio = virt.gpio, .usb = virt.usb,
-                         .keyboard = virt.keyboard, .mouse = virt.mouse, .touch = virt.touch, .net = virt.net, .snd = virt.snd,
+                         .keyboard = virt.keyboard, .mouse = virt.mouse, .touch = virt.touch, .pointer = virt.pointer, .net = virt.net, .snd = virt.snd,
                          .balloon = virt.balloon, .blk = virt.blk,
                          .ram = virt.mem.host, .ram_pa = VIRT_MEM, .ram_size = virt.mem.size};
     virt.poll = board_poll;
@@ -931,11 +931,19 @@ static dispatch_queue_t pointer_queue(void) {
     return q;
 }
 
+/* On the pointer queue: the device that moved the guest's pointer last, and the device each held button went to.
+   A button goes to the device that moved, so the guest reads the place and the button in order. */
+static int pointer_has_place;
+static HvVirtioInput *button_dev[5];
+
 static void stop_pointer(void) {
     atomic_store(&input_stopping, 1);
     /* The bridge excludes new input. Finish a click already in progress and
        discard queued input before releasing the keyboard and mouse. */
-    dispatch_sync(pointer_queue(), ^{});
+    dispatch_sync(pointer_queue(), ^{
+        pointer_has_place = 0;
+        memset(button_dev, 0, sizeof button_dev); /* the devices go with the machine */
+    });
 }
 
 void hv_vm_key(uint16_t code, int down) { hv_xhci_key_linux(devs.usb, code, down); }
@@ -944,6 +952,7 @@ void hv_vm_key_hid(uint8_t usage, int down) { hv_xhci_key(devs.usb, usage, down)
 
 static void move_now(void *ctx) {
     if (atomic_load(&input_stopping)) return;
+    pointer_has_place = 0;
     int64_t packed = (int64_t)(intptr_t)ctx;
     int32_t dx = (int32_t)(packed >> 32), dy = (int32_t)packed;
     if (dx) hv_virtio_input_send(devs.mouse, HV_EV_REL, HV_REL_X, dx);
@@ -966,13 +975,35 @@ void hv_vm_mouse_move(int dx, int dy) {
     dispatch_async_f(pointer_queue(), (void *)(intptr_t)packed, move_now);
 }
 
+static void pointer_to_now(void *ctx) {
+    if (atomic_load(&input_stopping)) return;
+    intptr_t v = (intptr_t)ctx;
+    pointer_has_place = devs.pointer != NULL;
+    hv_virtio_input_pointer(devs.pointer, (int)(v >> 16), (int)(v & 0xffff));
+}
+
+void hv_vm_pointer_to(int x, int y) {
+    pointer_image(0);
+    x = x < 0 ? 0 : x > HV_TOUCH_MAX ? HV_TOUCH_MAX : x;
+    y = y < 0 ? 0 : y > HV_TOUCH_MAX ? HV_TOUCH_MAX : y;
+    dispatch_async_f(pointer_queue(), (void *)((intptr_t)x << 16 | y), pointer_to_now);
+}
+
 static void button_now(void *ctx) {
     if (atomic_load(&input_stopping)) return;
     intptr_t v = (intptr_t)ctx;
     int button = (int)(v >> 1), down = (int)(v & 1);
     static const uint16_t codes[] = {HV_BTN_LEFT, HV_BTN_RIGHT, HV_BTN_MIDDLE, HV_BTN_SIDE, HV_BTN_EXTRA};
-    hv_virtio_input_send(devs.mouse, HV_EV_KEY, codes[button], down);
-    hv_virtio_input_send(devs.mouse, HV_EV_SYN, 0, 0);
+    HvVirtioInput *d = devs.mouse;
+    if (down) {
+        if (pointer_has_place && button < 3) d = devs.pointer; /* the pointer device has no back and forward */
+        button_dev[button] = d;
+    } else if (button_dev[button]) { /* the release goes where the press went, or libinput keeps the button down */
+        d = button_dev[button];
+        button_dev[button] = NULL;
+    }
+    hv_virtio_input_send(d, HV_EV_KEY, codes[button], down);
+    hv_virtio_input_send(d, HV_EV_SYN, 0, 0);
 }
 
 void hv_vm_mouse_button(int button, int down) {

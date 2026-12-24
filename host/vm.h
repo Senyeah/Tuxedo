@@ -60,6 +60,7 @@ typedef struct HvBoardDevs {
     HvXhci *usb;
     HvVirtioInput *keyboard, *mouse;
     HvVirtioInput *touch; /* virt only */
+    HvVirtioInput *pointer; /* virt only */
     HvVirtioNet *net;
     HvVirtioSnd *snd;
     HvVirtioBalloon *balloon;
@@ -166,6 +167,10 @@ void hv_vm_touch_button(int down); /* the pad's full press (a click) */
 void hv_vm_screen_touch(int slot, int phase, int x, int y);
 void hv_vm_screen_touch_frame(void);
 void hv_vm_screen_touch_cancel(void); /* every contact lifts */
+/* The virt board's pointer with a place: x, y 0 to 32767 over the whole guest picture, clamped. The guest's one
+   pointer goes there. hv_vm_mouse_button then sends left, right and middle through this device, until the mouse
+   moves again: the guest reads two devices in no fixed order, and one device in order. */
+void hv_vm_pointer_to(int x, int y);
 /* The remote screen's USB devices (a touchscreen on xHCI port 3 and a mouse on port 4, plugged in
    together; none at boot). Plugging is applied on the CPU thread, so the guest sees it a moment later.
    Input is dropped while the guest has not configured the device. */

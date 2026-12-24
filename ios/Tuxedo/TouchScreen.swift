@@ -4,7 +4,7 @@ import UIKit
 
 /// The Linux picture as a touchscreen (LINUX-PLAN-12): each finger is a contact on the guest's virtio
 /// touchscreen, at its place in the picture. Taps, holds and gestures are the guest's to make.
-/// Only fingers count: a real trackpad or mouse goes through HardwareMouse, and a pointer with no mouse device
+/// Only fingers count: a real trackpad or mouse goes through HardwareMouse, and a pointer that only UIKit has
 /// through MirroredPointer. Four fingers still show the session's hidden controls, as on the trackpad.
 /// The surface itself is in ios/Shared.
 struct TouchScreen: UIViewRepresentable {
@@ -19,9 +19,10 @@ struct TouchScreen: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface(sink: EngineTouchSink())
-        view.pointerClick = MirroredPointer.click
-        context.coordinator.attach(to: view)
-        context.coordinator.onMouseTookOver = { [weak view] in view?.cancelPointers() }
+        let pointer = context.coordinator
+        pointer.attach(to: view)
+        pointer.picture = { [weak view] in view?.picture ?? .zero }
+        view.onPointer = { [weak pointer] phase, p, secondary in pointer?.touch(phase, at: p, secondary: secondary) }
         var logged = 0
         view.onContactDown = { slot, x, y in
             guard logged < 12 else { return }
@@ -37,7 +38,10 @@ struct TouchScreen: UIViewRepresentable {
         view.picture = guestRect
         view.onPan = pan
     }
-    static func dismantleUIView(_ view: Surface, coordinator: MirroredPointerInput) { view.cancelAll() }
+    static func dismantleUIView(_ view: Surface, coordinator: MirroredPointerInput) {
+        view.cancelAll()
+        coordinator.cancel()
+    }
 }
 
 /// The phone's sink: the guest's virtio touchscreen.

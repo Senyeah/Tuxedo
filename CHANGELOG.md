@@ -68,6 +68,11 @@ Every change keeps its original author in the git history.
 - Face ID is asked once for each launch of the app. A return from the background does not ask again. A locked phone does.
 - Settings has an "External display" section: the screen's size and rate, the modes it offers, the overscan setting, and the size and scale that Linux uses on it.
 
+### iPhone Mirroring
+- The Mac's pointer controls Linux in iPhone Mirroring. A hover moves the Linux pointer to the same place, a click or a secondary click presses its button there, and a wheel or trackpad scroll turns its wheel. Before, the app dropped each of these.
+- The guest has a new virtio-input device, `TuxVM Pointer` (PCI slot 10), that reports a place and not a motion, as QEMU's virtio-tablet does. The balloon, the Files folders, the swap disk and the codec device are one slot later.
+- A mouse device has the pointer only after it has moved it. iPhone Mirroring lists the Mac's devices as mice that send buttons and no motion, and some Bluetooth devices list a mouse that sends nothing. A left button from such a device is not sent, because UIKit's click has the place.
+
 ### iPhone mouse
 - An iPhone now asks for pointer lock while a machine runs (private API, `PhonePointerLock` in `ios/Tuxedo/Hardware.swift`). UIKit sends the request only on an iPad or a Mac. The app writes it into the scene's client settings directly. The iOS 27.0 simulator grants it to an iPhone. With the lock, the iPhone's pointer is hidden and stays in its place, so a click can't reach the Home bar. Not tested on a phone. Settings has the switch "Capture an external mouse".
 - The edge push stops while the pointer is locked.

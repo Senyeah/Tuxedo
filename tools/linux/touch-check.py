@@ -16,6 +16,9 @@ touchscreen with ts / tsframe / tscancel lines in HV_INPUT_FILE. In the guest it
   two contacts that move apart, and a cancel that lifts both;
 - a full-screen Wayland client (touchprobe.py) gets wl_touch down events within 2 logical pixels of
   each tap at 10% and 90% of each axis, then again after `mode 1200x2616 2` (600 x 1308 logical).
+It also checks the pointer with a place (abs X Y lines): dmesg names "TuxVM Pointer" in PCI slot 10, udev marks
+it ID_INPUT_MOUSE=1 and nothing else, libinput reads each place and then its button, and a button lands within
+2 logical pixels of each place in the Wayland client, in both modes.
 Then, unless --no-qemu, the same image on QEMU (hvf) with -device virtio-multitouch-pci, and
 evcaps.py on both: the differences between the two devices are printed.
 
@@ -188,7 +191,7 @@ def main():
     append = f"console=ttyAMA0 earlycon=pl011,0x9000000 root=PARTUUID={partuuid} rw"
     with tempfile.TemporaryDirectory(prefix="touch-", dir=args.work_dir) as tmp:
         clone, infile, err, share = (os.path.join(tmp, n) for n in ("disk.img", "input", "stderr", "share"))
-        open(infile, "w").close()
+        open(infile, "w").write("sound route iphone silent\n")  # a test makes no sound on the Mac
         os.mkdir(share)  # tux-display reads the scale from the share (as in the app)
         r = subprocess.run(["/bin/cp", "-c", image, clone], capture_output=True, text=True)
         if r.returncode:
@@ -211,6 +214,55 @@ def main():
     print("PASS")
 
 
+def pointer_positions(p, infile, size, label):
+    """The pointer goes to 10% and 90% of each axis; a button of the mouse must then be within 2 logical pixels."""
+    W, H = size
+    spots = ((0.1, 0.5), (0.9, 0.5), (0.5, 0.1), (0.5, 0.9), (0.5, 0.5))
+    # labwc does not pass the first pointer click on the probe to it, from the mouse or from the pointer: the mouse spends it here.
+    before = len(probe_lines(p))
+    feed(infile, ["rel 4 4", "msleep 80", "rclick", "msleep 300"])
+    time.sleep(2)
+    first = [l for l in probe_lines(p)[before:] if l.startswith("button ")]
+    print(f"     the mouse's click before the places: the client got {len(first) // 2} of 1")
+    before = len(probe_lines(p))
+    lines = []
+    for fx, fy in spots:
+        lines += [f"abs {at(fx)} {at(fy)}", "msleep 80", "rclick", "msleep 200"]
+    feed(infile, lines)
+    time.sleep(0.45 * len(spots) + 3)
+    seen = probe_lines(p)[before:]
+    got = [l for l in seen if l.startswith("button ")]
+    presses = [tuple(map(float, l.split()[1:3])) for l in got if l.split()[3] == "1"]
+    if len(presses) != len(spots):
+        raise Fail(f"{label}: {len(presses)} button presses for {len(spots)} places; the probe printed:\n" + "\n".join(seen))
+    worst = 0.0
+    for (fx, fy), (x, y) in zip(spots, presses):
+        ex, ey = at(fx) * W / (MAXV + 1), at(fy) * H / (MAXV + 1)
+        err = max(abs(x - ex), abs(y - ey))
+        worst = max(worst, err)
+        print(f"     pointer to {fx:.0%}, {fy:.0%}: wl_pointer button at {x:.2f}, {y:.2f}; expected {ex:.2f}, {ey:.2f}")
+        if err > 2:
+            raise Fail(f"{label}: the pointer at {fx:.0%},{fy:.0%} clicked at {x:.2f},{y:.2f}, expected {ex:.2f},{ey:.2f}")
+    print(f"ok   {label}: 5 places on {W}x{H} logical pixels, largest error {worst:.2f} px")
+    return worst
+
+
+def pointer_device(p):
+    """The pointer with a place: the kernel has it in slot 10, udev calls it a mouse and libinput a pointer."""
+    out, _ = sh(p, "sudo dmesg | grep -E 'TuxVM Pointer'")
+    if not re.search(r"input: TuxVM Pointer as /devices/.*/0000:00:0a\.0/", out):
+        raise Fail("dmesg has no TuxVM Pointer in PCI slot 10:\n" + out.strip())
+    node, _ = sh(p, "for e in /sys/class/input/event*; do grep -qx 'TuxVM Pointer' $e/device/name && echo /dev/input/${e##*/}; done; true")
+    node = node.strip()
+    if not re.fullmatch(r"/dev/input/event\d+", node):
+        raise Fail(f"no event node for the pointer: {node!r}")
+    out, _ = sh(p, f"udevadm info --query=property --name={node} | grep -E '^ID_INPUT'")
+    print(f"--- udev {node} ---\n" + out.strip())
+    if "ID_INPUT_MOUSE=1" not in out or re.search(r"ID_INPUT_(TOUCHSCREEN|TOUCHPAD|TABLET)=1", out):
+        raise Fail("udev does not mark the pointer as a mouse and nothing else")
+    return node
+
+
 def run(p, args, infile, err):
     out, _ = sh(p, "sudo dmesg | grep -E 'TuxVM Touchscreen'")
     print("--- dmesg ---\n" + out.strip())
@@ -224,6 +276,7 @@ def run(p, args, infile, err):
     print(f"--- udev {node} ---\n" + out.strip())
     if "ID_INPUT_TOUCHSCREEN=1" not in out:
         raise Fail("udev does not mark the device ID_INPUT_TOUCHSCREEN=1")
+    pnode = pointer_device(p)
     _, rc1 = sh(p, "command -v libinput")
     _, rc2 = sh(p, "command -v evtest")
     if rc1 or rc2:
@@ -236,7 +289,11 @@ def run(p, args, infile, err):
     print("--- libinput list-devices ---\n" + (block.group(0).strip() if block else out[-1500:]))
     if not block or not re.search(r"Capabilities:\s+touch", block.group(0)):
         raise Fail("libinput does not list TuxVM Touchscreen with the capability touch")
-    warn = [l for l in out.splitlines() if re.search(r"Touchscreen.*(bug|error|ignor)", l, re.I)]
+    pblock = re.search(r"Device:\s+TuxVM Pointer\n(?:.+\n)+", out + "\n")
+    print(pblock.group(0).strip() if pblock else "no TuxVM Pointer")
+    if not pblock or not re.search(r"Capabilities:\s+pointer", pblock.group(0)):
+        raise Fail("libinput does not list TuxVM Pointer with the capability pointer")
+    warn = [l for l in out.splitlines() if re.search(r"(Touchscreen|Pointer).*(bug|error|ignor)", l, re.I)]
     print("libinput warnings for the device: " + ("; ".join(warn) if warn else "none"))
     send_file(p, os.path.join(HERE, "evcaps.py"), "/tmp/evcaps.py")
     caps, _ = sh(p, "sudo python3 /tmp/evcaps.py")
@@ -299,18 +356,37 @@ def run(p, args, infile, err):
     checks_print([("tscancel lifts both contacts", sum(e[0] == "DOWN" for e in evs) == 2
                    and sum(e[0] in ("UP", "CANCEL") for e in evs) == 2)], cap)
 
+    # The pointer with a place, as libinput reads it: each place, then each button, in the order they were sent.
+    cap, _ = libinput_run(p, pnode, infile, [f"abs {at(0.25)} {at(0.5)}", "rclick", "msleep 100",
+                                             f"abs {at(0.75)} {at(0.25)}", "rclick", "msleep 100"], 3)
+    saved.append(cap)
+    pev = []
+    for l in cap.splitlines():
+        m = re.search(r"POINTER_MOTION_ABSOLUTE.*?([\d.]+)/\s*([\d.]+)\s*$", l)
+        if m:
+            pev.append(("to", float(m.group(1)), float(m.group(2))))
+        m = re.search(r"POINTER_BUTTON.*BTN_RIGHT.*(pressed|released)", l)
+        if m:
+            pev.append((m.group(1),))
+    want = [("to", 25.0, 50.0), ("pressed",), ("released",), ("to", 75.0, 25.0), ("pressed",), ("released",)]
+    checks_print([("pointer: two places and two right clicks, each button after its place",
+                   len(pev) == len(want) and all(a[0] == b[0] and (a[0] != "to" or max(abs(a[1] - b[1]), abs(a[2] - b[2])) < 0.01)
+                                                  for a, b in zip(pev, want)))], cap)
+
     send_file(p, os.path.join(HERE, "touchprobe.py"), "/tmp/touchprobe.py")
     first = output(p, "1920x1080", "1.000000")
     sh(p, f"({ENV} nohup python3 -u /tmp/touchprobe.py > /tmp/tp.log 2>&1 &)")
     wait_configure(p, first)
     print(f"ok   probe: full screen at {first[0]}x{first[1]} logical (1920x1080, scale 1)")
     e1 = positions(p, infile, first, "position at 1920x1080 scale 1")
+    pointer_positions(p, infile, first, "pointer place at 1920x1080 scale 1")
     feed(infile, ["mode 1200x2616 2"])
     turned = output(p, "1200x2616", "2.000000")
     wait_configure(p, turned)
     time.sleep(1)
     print(f"ok   probe: full screen at {turned[0]}x{turned[1]} logical after mode 1200x2616 2")
     e2 = positions(p, infile, turned, "position at 1200x2616 scale 2")
+    pointer_positions(p, infile, turned, "pointer place at 1200x2616 scale 2")
     buttons = [l for l in probe_lines(p) if l.startswith("button ")]
     print(f"     pointer buttons the probe saw (labwc mouse emulation): {len(buttons)}")
     if args.save:

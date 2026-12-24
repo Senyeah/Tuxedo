@@ -14,7 +14,7 @@ import UIKit
 ///  - In each mode a quick two-finger tap is a right click.
 /// Clicks go through PointerButtons, so a tap during a held key or volume button cannot drop it.
 /// Only fingers count: a real trackpad or mouse goes through HardwareMouse, which shares the owners.
-/// A pointer with no mouse device (MirroredPointer) clicks on the picture as a touch contact, at its place.
+/// A pointer that only UIKit has (MirroredPointer) moves the guest's pointer to its place on the picture.
 struct Trackpad: UIViewRepresentable {
     /// Four fingers tapped together: the session shows its hidden controls.
     static let revealTap = Notification.Name("tux.trackpad.revealTap")
@@ -52,9 +52,8 @@ struct Trackpad: UIViewRepresentable {
         private var holding = false
         private var holdTimer: Timer?
 
-        /// The guest picture under the pad. Empty: a pointer's click is never a contact.
+        /// The guest picture under the pad. Empty: UIKit's pointer has no place here.
         var picture = CGRect.zero
-        private var pointer: UITouch?
         private let pointerInput = MirroredPointerInput()
 
         /// The pad's look and haptics, told after the guest. nil: the surface plays its own clicks.
@@ -73,36 +72,12 @@ struct Trackpad: UIViewRepresentable {
             addInteraction(UIPointerInteraction(delegate: self))
             addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered)))
             pointerInput.attach(to: self)
-            pointerInput.onMouseTookOver = { [weak self] in self?.pointerCancel() }
+            pointerInput.picture = { [weak self] in self?.picture ?? .zero }
         }
 
-        private func pointerDown(_ t: UITouch, _ event: UIEvent?) {
-            let p = t.location(in: self)
-            guard pointer == nil, TouchMapping.startsInside(p, picture),
-                  MirroredPointer.click(secondary: event?.buttonMask.contains(.secondary) ?? false, at: p) == .contact else { return }
-            pointer = t
-            pointerSend(0, t)
-        }
-
-        private func pointerSend(_ phase: Int32, _ t: UITouch) {
-            let g = TouchMapping.position(t.preciseLocation(in: self), in: picture)
-            tux_vm_screen_touch(0, phase, Int32(g.x), Int32(g.y))
-            tux_vm_screen_touch_frame()
-        }
-
-        private func pointerCancel() {
-            guard pointer != nil else { return }
-            pointer = nil
-            tux_vm_screen_touch_cancel()
-        }
-
-        /* Linux has no cancel for one contact: a cancelled click lifts. */
-        private func pointerUp(_ touches: Set<UITouch>) {
-            guard let p = pointer, touches.contains(p) else { return }
-            pointer = nil
-            tux_vm_screen_touch(0, 2, 0, 0)
-            tux_vm_screen_touch_frame()
-            StickyKeys.shared.used()
+        private func pointer(_ touches: Set<UITouch>, _ phase: Int, _ event: UIEvent?) {
+            let secondary = event?.buttonMask.contains(.secondary) ?? false
+            for t in touches where t.type == .indirectPointer { pointerInput.touch(phase, at: t.location(in: self), secondary: secondary) }
         }
 
         /// The pad's surface: its keys use up this surface's gesture.
@@ -152,7 +127,7 @@ struct Trackpad: UIViewRepresentable {
                 typesLogged += 1
                 TuxLog.log("input", "touch began: type \(t.type.rawValue), buttons \(event?.buttonMask.rawValue ?? 0)")
             }
-            for t in touches where t.type == .indirectPointer { pointerDown(t, event) }
+            pointer(touches, 0, event)
             let touches = touches.filter { $0.type != .indirectPointer }
             guard !touches.isEmpty else { return }
             let first = fingers.isEmpty
@@ -196,7 +171,7 @@ struct Trackpad: UIViewRepresentable {
         }
 
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-            if let p = pointer, touches.contains(p) { pointerSend(1, p) }
+            pointer(touches, 1, event)
             var moved: [(Int32, UITouch)] = []
             let ts = Self.ms(event?.timestamp ?? touches.first?.timestamp ?? 0)
             for t in touches where t.type != .indirectPointer {
@@ -220,12 +195,18 @@ struct Trackpad: UIViewRepresentable {
             }
         }
 
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { lift(touches) }
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { lift(touches, cancelled: true) }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            pointer(touches, 2, event)
+            lift(touches)
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            pointer(touches, 2, event)
+            lift(touches, cancelled: true)
+        }
 
         /// A cancelled touch (a system gesture, a call) ends a hold, and is never a tap or a gesture.
         private func lift(_ touches: Set<UITouch>, cancelled: Bool = false) {
-            pointerUp(touches)
             var lifted: [Int32] = []
             fingers.removeAll { finger in
                 guard touches.contains(finger.touch), finger.touch.type != .indirectPointer else { return false }
@@ -295,7 +276,7 @@ struct Trackpad: UIViewRepresentable {
 
         /// Forgets every finger, after the session lifted them in the guest. The pad's look lets go of them too.
         func reset() {
-            pointerCancel()
+            pointerInput.cancel()
             cancelHold()
             let time = ProcessInfo.processInfo.systemUptime // the touches' clock
             for f in fingers { feedback?.padFingerUp(Int(f.id), time: time) }

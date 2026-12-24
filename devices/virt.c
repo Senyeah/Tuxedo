@@ -33,6 +33,7 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
     hv_virtio_input_poll(b->keyboard);
     hv_virtio_input_poll(b->mouse);
     hv_virtio_input_poll(b->touch);
+    hv_virtio_input_poll(b->pointer);
     hv_virtio_gpu_poll(b->gpu);
     for (int i = 0; i < HV_SND_DEVICES; i++) {
         hv_virtio_snd_poll(b->sound[i]);
@@ -91,6 +92,7 @@ int hv_virt_create(HvVirt *b, HvMachine *m, HvCpu *cpus, int ncpus, uint64_t ram
         for (int i = 1; i < HV_SND_DEVICES; i++) b->sound[i] = hv_virtio_snd_create_dev(m, b->pcie, HV_VSND_CONTROLS, i, 0);
     }
     b->touch = hv_virtio_input_create(m, b->pcie, HV_VINPUT_TOUCH);
+    b->pointer = hv_virtio_input_create(m, b->pcie, HV_VINPUT_POINTER);
     if (root && !b->blk) return -1;
     if (getenv("HV_BALLOON")) {
         b->balloon = hv_virtio_balloon_create(m, b->pcie, b->mem.host, VIRT_MEM, ram_size, b->mem.fd);
@@ -228,6 +230,7 @@ void hv_virt_destroy(HvVirt *b) {
     if (b->keyboard) { pthread_mutex_destroy(&b->keyboard->mu); free(b->keyboard); }
     if (b->mouse) { pthread_mutex_destroy(&b->mouse->mu); free(b->mouse); }
     if (b->touch) { pthread_mutex_destroy(&b->touch->mu); free(b->touch); }
+    if (b->pointer) { pthread_mutex_destroy(&b->pointer->mu); free(b->pointer); }
     hv_virtio_gpu_destroy(b->gpu);
     if (b->usb) { pthread_mutex_destroy(&b->usb->mu); free(b->usb); }
     if (b->gic) { pthread_mutex_destroy(&b->gic->mu); free(b->gic); }

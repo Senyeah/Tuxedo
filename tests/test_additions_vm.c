@@ -110,7 +110,7 @@ int main(void) {
         check("fs_always: the virtio-fs device is there", always.fs > 0, 1);
         check("fs_always: 0x1af4:0x105a", always.fs_id, 0x105a1af4);
         check("fs_always: no other device moves", same_slots(&none, &always), 1);
-        check("fs_always: after the touchscreen", always.fs, always.touch + 1);
+        check("fs_always: after the touchscreen and the pointer", always.fs, always.touch + 2);
         check("fs_always: the fdt is the same size", always.fdt_size, none.fdt_size);
         check("fs_always: the fdt differs only in /chosen's random seeds", fdt_differs_only_in_seeds(&none, &always), 1);
         check("fs_always: no user folders", hv_fs_folder_count(), 0);
@@ -146,12 +146,12 @@ int main(void) {
         hv_vm_destroy();
     }
 
-    /* Folders alone still make the device, as before; with both it is one device after the touchscreen. */
+    /* Folders alone still make the device, as before; with both it is one device after the touchscreen and the pointer. */
     HvVmFolder f = {NULL, "docs", docs, HV_FS_RW};
     HvVmConfig with_folder = plain;
     with_folder.folders = &f, with_folder.nfolders = 1;
     if (make(&with_folder, &folder) == 0) {
-        check("a folder: the device", folder.fs, folder.touch + 1);
+        check("a folder: the device", folder.fs, folder.touch + 2);
         check("a folder: slots as without it", same_slots(&none, &folder), 1);
         check("a folder: counted", hv_fs_folder_count(), 1);
         hv_vm_destroy();
