@@ -86,7 +86,11 @@ struct SessionLayoutTests {
                         check(!overlaps(area, g.screen) || kind == .external, "\(n): the pad covers the picture")
                         check(area.height >= 60, "\(n): the pad is \(area.height) high")
                     }
-                    if g.place == .bar { check(g.bar.maxY == p.size.height && g.bar.height >= p.safe.bottom + 52 && g.controls.allSatisfy { g.bar.contains($0) && $0.minY == g.bar.minY + 14 }, "\(n): the bar is \(g.bar)") }
+                    if g.place == .bar { check(g.bar.maxY == p.size.height && g.bar.height >= p.safe.bottom + 52 && (g.controls + [g.handle]).allSatisfy { g.bar.contains($0) && $0.minY == g.bar.minY }, "\(n): the bar is \(g.bar)")
+                        // Nothing to touch in the home bar's zone or in the 8 points above it.
+                        for c in g.controls + [g.handle] { check(c.maxY <= p.size.height - p.safe.bottom - 8, "\(n): \(c) is in the home bar's zone") }
+                        check(g.handle.width >= 44 && g.handle.height >= 44 && !g.controls.contains { overlaps($0, g.handle) }, "\(n): the handle is \(g.handle)")
+                    }
                 }
             }
             // The keyboard does not move the phone's picture or the bar's room.
@@ -141,7 +145,7 @@ struct SessionLayoutTests {
         let far = SessionGeometry.panned(moved, by: CGSize(width: 9999, height: 9999), screen: z.screen, visible: z.visible)
         check(far == CGPoint(x: z.visible.width / z.screen.width / 2, y: z.visible.height / z.screen.height / 2), "a pan stops at the picture's corner: \(far)")
 
-        // The row swiped away: the pad and the console end at the grabber's strip, phone Linux keeps its size, and the bar has not moved.
+        // The row swiped away: the pad and the console end at the handle's strip, phone Linux keeps its size, and the bar has not moved.
         for p in phones {
             for kind in Kind.allCases {
                 let shown = SessionGeometry.make(input(p, kind)), hidden = SessionGeometry.make(input(p, kind, barHidden: true))
@@ -150,17 +154,18 @@ struct SessionLayoutTests {
                     check(hidden == shown, "\(n): a rail does not hide")
                     continue
                 }
-                check(hidden.bar == shown.bar && hidden.controls == shown.controls, "\(n): the bar moved to \(hidden.bar)")
-                let strip = CGRect(x: 0, y: hidden.bar.minY + DrawerMotion.travel, width: p.size.width, height: p.size.height)
-                check(strip.minY <= p.size.height - 14, "\(n): the grabber is at \(strip.minY)")
-                check(!overlaps(hidden.screen, strip), "\(n): the grabber covers the picture \(hidden.screen)")
+                check(hidden.bar == shown.bar && hidden.controls == shown.controls && hidden.handle == shown.handle, "\(n): the bar moved to \(hidden.bar)")
+                let strip = CGRect(x: 0, y: hidden.bar.minY + 20, width: p.size.width, height: p.size.height)
+                check(hidden.hiddenTop == (kind == .phoneLinux ? hidden.bar.minY : strip.minY), "\(n): the bar's touches start at \(hidden.hiddenTop)")
+                check(strip.minY + 24 <= p.size.height - p.safe.bottom - 8, "\(n): the handle's strip is at \(strip.minY)")
+                check(!overlaps(hidden.screen, strip), "\(n): the handle's strip covers the picture \(hidden.screen)")
                 if let area = hidden.pad { check(!overlaps(area, strip) && area.maxY == strip.minY, "\(n): the pad \(area)") }
                 if kind == .phoneLinux {
                     check(hidden.screen == shown.screen, "\(n): Linux's size changed")
                     continue
                 }
                 let gained = max(hidden.screen.height - shown.screen.height, (hidden.pad?.height ?? 0) - (shown.pad?.height ?? 0))
-                check(gained > 48 || p.name.hasPrefix("iPad"), "\(n): \(gained) points gained")
+                check(gained >= 20 || p.name.hasPrefix("iPad"), "\(n): \(gained) points gained")
             }
         }
 
@@ -180,6 +185,7 @@ struct SessionLayoutTests {
                 }
             }
         }
+        check(TabPlace(edge: .bottom).rect(full: island.size, safe: island.safe, windowBottom: 34, cameraLeft: true).maxY == 832, "the tab at the bottom is clear of the home bar's zone")
         check(TabPlace.nearest(to: CGPoint(x: 5, y: 400), full: island.size).edge == .left, "nearest left")
         check(TabPlace.nearest(to: CGPoint(x: 200, y: 870), full: island.size).edge == .bottom, "nearest bottom")
         let saved = TabPlace(edge: .top, along: 0.25)

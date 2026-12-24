@@ -105,11 +105,13 @@ final class VitalsFeed: ObservableObject {
 /// Debug builds only: launch environment for screenshots and measurements.
 ///   TUX_UI_VITALS=1        made-up figures
 ///   TUX_UI_EAR=POINTS      the room beside the camera is this wide
+///   TUX_UI_EAR_DROP=POINTS the indicators are this much lower, over the picture
 ///   TUX_VITALS_COST=1      the processor time of the samples, into the log each 30 seconds
 enum VitalsDebug {
     private static let env = ProcessInfo.processInfo.environment
     static let demo = env["TUX_UI_VITALS"] != nil
     static let ear = env["TUX_UI_EAR"].flatMap(Double.init).map { CGFloat($0) }
+    static let drop = CGFloat(env["TUX_UI_EAR_DROP"].flatMap(Double.init) ?? 0)
     private static let cost = env["TUX_VITALS_COST"] != nil
     private static var spent: UInt64 = 0, samples: UInt64 = 0
     @MainActor static var draws = 0

@@ -2,7 +2,7 @@
 import SwiftUI
 import UIKit
 
-/// Whether the control row is swiped away. It stays across machines and launches.
+/// Whether the control row is hidden. It stays across machines and launches.
 @MainActor
 final class DrawerState: ObservableObject {
     static let shared = DrawerState()
@@ -28,52 +28,55 @@ final class DrawerState: ObservableObject {
     }
 }
 
-/// The control row under the picture, with a grabber like the home bar. It follows the finger down and up.
+/// The control row under the picture and its handle, all above the home bar's zone. The row follows the finger down and up.
 /// Everything here takes its touches: none reaches Linux.
 struct ControlsDrawer: View {
     @ObservedObject var state: DrawerState
     var controls: [SessionControl]
-    /// The controls' places and the bar's, with the row shown.
-    var frames: [CGRect]
-    var bar: CGRect
+    var layout: SessionGeometry
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Here and not in the session's view: a drag lays out nothing else.
     @State private var drag: CGFloat = 0
     @GestureState private var held = false
 
     @ViewBuilder var body: some View {
+        let bar = layout.bar
         let offset = DrawerMotion.offset(hidden: state.hidden, drag: drag)
         ZStack(alignment: .topLeading) {
             UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18, style: .continuous)
                 .fill(Color.black)
-                .frame(width: bar.width, height: bar.height + 40) // the spring may lift it past its place
-            grabber
-                .frame(width: bar.width, height: DrawerMotion.grabberHeight)
-                .accessibilityElement(children: .ignore)
-                .accessibilityHidden(true)
-            SessionControls(controls: controls, frames: frames.map { $0.offsetBy(dx: -bar.minX, dy: -bar.minY) }, named: true)
+                .padding(.top, (DisplayModePolicy.barRow - DisplayModePolicy.handleStrip) * DrawerMotion.progress(offset: offset))
+            SessionControls(controls: controls, frames: layout.controls.map { $0.offsetBy(dx: -bar.minX, dy: -bar.minY) }, named: true, away: state.hidden)
                 .frame(width: bar.width, height: bar.height, alignment: .topLeading)
                 .opacity(DrawerMotion.controlsOpacity(offset: offset))
                 .transaction { if reduceMotion { $0.animation = .easeInOut(duration: 0.2) } }
                 .geometryGroup() // the fade is for the opacity only: the place changes at once
+                .offset(y: offset)
                 .allowsHitTesting(!state.hidden)
-                .accessibilityHidden(state.hidden)
         }
         .frame(width: bar.width, height: bar.height, alignment: .top)
-        .contentShape(Rectangle())
+        .contentShape(Below(top: state.hidden ? layout.hiddenTop - bar.minY : 0))
         .highPriorityGesture(swipe)
         .onChange(of: held) { _, now in // a cancelled drag has no end
             if !now, drag != 0 { withAnimation(DrawerState.animation(reduceMotion: reduceMotion)) { drag = 0 } }
         }
-        .offset(y: offset)
         .position(x: bar.midX, y: bar.midY)
-        spokenGrabber
+        handle(offset: offset)
     }
 
-    /// Apart from the drawn one: inside the bar its frame became the whole bar's, which ends below the screen, and VoiceOver lost it.
-    private var spokenGrabber: some View {
-        Color.clear
-            .frame(width: bar.width, height: DrawerMotion.grabberHeight)
+    /// Outside the bar: inside it, VoiceOver gave it the whole bar's frame, which ends below the screen.
+    private func handle(offset: CGFloat) -> some View {
+        let frame = layout.handle
+        return Chevron(up: DrawerMotion.progress(offset: offset))
+            .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+            .frame(width: 14, height: 6)
+            .frame(width: 40, height: DisplayModePolicy.handleStrip)
+            .background(Color(white: held ? 0.34 : 0.2), in: Capsule())
+            .position(x: frame.width / 2, y: DrawerMotion.handleY(offset: offset))
+            .frame(width: frame.width, height: frame.height)
+            .contentShape(Rectangle())
+            .onTapGesture { toggle() }
+            .highPriorityGesture(swipe)
             .accessibilityElement()
             .accessibilityLabel("Controls")
             .accessibilityValue(state.hidden ? "Hidden" : "Shown")
@@ -81,27 +84,36 @@ struct ControlsDrawer: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { toggle() }
             .accessibilityAction(named: state.hidden ? "Show Controls" : "Hide Controls") { toggle() }
-            .allowsHitTesting(false)
-            .position(x: bar.midX, y: bar.minY + DrawerMotion.grabberHeight / 2 + DrawerMotion.offset(hidden: state.hidden, drag: 0))
+            .position(x: frame.midX, y: frame.midY)
     }
 
-    private var grabber: some View {
-        Capsule()
-            .fill(Color.white.opacity(held ? 0.75 : 0.5))
-            .frame(width: 134, height: 5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture { toggle() }
+    /// Down at 0, flat halfway, up at 1.
+    private struct Chevron: Shape {
+        var up: CGFloat
+        var animatableData: CGFloat { get { up } set { up = newValue } }
+        func path(in r: CGRect) -> Path {
+            Path { p in
+                p.move(to: CGPoint(x: r.minX, y: r.minY + r.height * up))
+                p.addLine(to: CGPoint(x: r.midX, y: r.maxY - r.height * up))
+                p.addLine(to: CGPoint(x: r.maxX, y: r.minY + r.height * up))
+            }
+        }
+    }
+
+    private struct Below: Shape {
+        var top: CGFloat
+        func path(in rect: CGRect) -> Path { Path(CGRect(x: rect.minX, y: rect.minY + top, width: rect.width, height: max(rect.height - top, 0))) }
     }
 
     private func toggle() { state.set(hidden: !state.hidden, reduceMotion: reduceMotion) }
 
     private var swipe: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named("session"))
-            .updating($held) { _, held, _ in held = true }
-            .onChanged { drag = $0.translation.height }
+        DragGesture(minimumDistance: DrawerMotion.slack, coordinateSpace: .named("session"))
+            .updating($held) { now, held, _ in held = starts(now) }
+            .onChanged { if starts($0) { drag = DrawerMotion.drag($0.translation.height) } }
             .onEnded { end in
-                let offset = DrawerMotion.offset(hidden: state.hidden, drag: end.translation.height)
+                guard starts(end) else { return }
+                let offset = DrawerMotion.offset(hidden: state.hidden, drag: DrawerMotion.drag(end.translation.height))
                 let hide = DrawerMotion.settlesHidden(offset: offset, velocity: end.velocity.height)
                 if hide == state.hidden {
                     withAnimation(DrawerState.animation(reduceMotion: reduceMotion)) { drag = 0 }
@@ -111,4 +123,6 @@ struct ControlsDrawer: View {
                 }
             }
     }
+
+    private func starts(_ drag: DragGesture.Value) -> Bool { DrawerMotion.starts(at: drag.startLocation.y - layout.bar.minY) }
 }

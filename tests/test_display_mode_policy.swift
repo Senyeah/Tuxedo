@@ -162,7 +162,7 @@ struct DisplayModePolicyTests {
             let m = DisplayModePolicy.phoneMode(window: window, insets: room(window, safe, windowBottom, whole: whole, controls: controls), nativeScale: 3)
             return "\(m.w)x\(m.h)"
         }
-        let bar = DisplayModePolicy.barHeight
+        let bar = DisplayModePolicy.barRow + DisplayModePolicy.homeClearance
         precondition(bar >= 44)
         let upright = DisplayInsets(top: 62, left: 0, bottom: 34, right: 0)
         let keyboardHiding = DisplayInsets(top: 62, left: 0, bottom: 56, right: 0)
@@ -172,8 +172,8 @@ struct DisplayModePolicyTests {
         precondition(phoneSize(keyboardUp, windowBottom: 34) == "1200x2208")
         precondition(room(phone, upright, 34).top == 51 && room(phone, upright, 34).bottom == 34 + bar)
         precondition(phoneSize(upright, windowBottom: 34, controls: false) == "1200x2360") // full screen: the bar's room is Linux's
-        // No home bar: the grabber's strip takes room of its own.
-        precondition(room(CGSize(width: 375, height: 667), DisplayInsets(top: 20), 0).bottom == DisplayModePolicy.grabberHeight + bar)
+        // No home bar: the least bottom takes room of its own.
+        precondition(room(CGSize(width: 375, height: 667), DisplayInsets(top: 20), 0).bottom == DisplayModePolicy.leastBottom + bar)
         let notch = DisplayInsets(top: 47, left: 0, bottom: 34, right: 0)
         precondition(room(phone, notch, 34).top == 47)
         precondition(room(phone, upright, 34, whole: true) == DisplayInsets(bottom: 34 + bar))

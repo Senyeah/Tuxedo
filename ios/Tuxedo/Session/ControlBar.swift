@@ -18,6 +18,8 @@ struct SessionControls: View {
     var controls: [SessionControl]
     var frames: [CGRect]
     var named: Bool
+    /// The row is away: VoiceOver finds none of them. On the whole row the modifier did nothing.
+    var away = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -43,6 +45,7 @@ struct SessionControls: View {
         }
         .disabled(c.disabled)
         .opacity(c.disabled ? 0.4 : 1)
+        .accessibilityHidden(away)
         .accessibilityLabel(c.title)
         .accessibilityHint(c.hint ?? "")
         .accessibilityAddTraits(c.open ? .isSelected : [])
