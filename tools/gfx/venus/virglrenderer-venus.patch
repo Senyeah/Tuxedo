@@ -1,5 +1,5 @@
 diff --git a/server/render_context.c b/server/render_context.c
-index 91f187c..34ff850 100644
+index 91f187c..ceb606d 100644
 --- a/server/render_context.c
 +++ b/server/render_context.c
 @@ -9,12 +9,18 @@
@@ -80,12 +80,13 @@ index 91f187c..34ff850 100644
     ok =
        render_socket_send_reply_with_fds(&ctx->socket, &reply, sizeof(reply), &res_fd, 1);
     close(res_fd);
-@@ -220,11 +250,26 @@ render_context_dispatch_init(struct render_context *ctx,
+@@ -220,11 +250,27 @@ render_context_dispatch_init(struct render_context *ctx,
                               const int *fds,
                               int fd_count)
  {
 +   const struct render_context_op_init_request *req = &request->init;
-+   const int timeline_count = req->shmem_size / sizeof(*ctx->shmem_timelines);
++   /* the last word is not a timeline: render_context_fini */
++   const int timeline_count = req->shmem_size / sizeof(*ctx->shmem_timelines) - 1;
 +#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
 +   if (fd_count > 1)
 +      return false;
@@ -109,7 +110,7 @@ index 91f187c..34ff850 100644
     const int shmem_fd = fds[0];
     const int fence_eventfd = fd_count == 2 ? fds[1] : -1;
  
-@@ -236,6 +281,7 @@ render_context_dispatch_init(struct render_context *ctx,
+@@ -236,6 +282,7 @@ render_context_dispatch_init(struct render_context *ctx,
        munmap(shmem_ptr, req->shmem_size);
        return false;
     }
@@ -117,10 +118,14 @@ index 91f187c..34ff850 100644
  
     ctx->shmem_fd = shmem_fd;
     ctx->shmem_size = req->shmem_size;
-@@ -356,10 +402,15 @@ render_context_fini(struct render_context *ctx)
+@@ -356,10 +403,19 @@ render_context_fini(struct render_context *ctx)
     /* destroy the context first to join its sync threads and ring threads */
     render_state_destroy_context(ctx->ctx_id);
  
++   /* no fence passes from here on: tell the client */
++   if (ctx->shmem_ptr)
++      render_context_update_timeline(ctx, (uint32_t)ctx->timeline_count, 1);
++
 +#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
 +   if (ctx->shmem_fd >= 0)
 +      virgl_shm_unref(ctx->shmem_fd);
@@ -133,7 +138,7 @@ index 91f187c..34ff850 100644
  
     if (ctx->fence_eventfd >= 0)
        close(ctx->fence_eventfd);
-@@ -390,6 +441,9 @@ render_context_set_thread_name(uint32_t ctx_id, UNUSED const char *ctx_name)
+@@ -390,6 +446,9 @@ render_context_set_thread_name(uint32_t ctx_id, UNUSED const char *ctx_name)
  #pragma GCC diagnostic pop
  
     u_thread_setname(thread_name);
@@ -251,7 +256,7 @@ index a056590..57b372e 100644
     'vrend/iov.c',
     'vrend/vrend_blitter.c',
 diff --git a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
-index c5417db..f412e77 100644
+index c5417db..c515527 100644
 --- a/src/proxy/proxy_context.c
 +++ b/src/proxy/proxy_context.c
 @@ -11,6 +11,9 @@
@@ -274,7 +279,17 @@ index c5417db..f412e77 100644
  
  #include "proxy_client.h"
  
-@@ -111,12 +117,12 @@ proxy_context_retire_timeline_fences_locked(struct proxy_context *ctx,
+@@ -28,6 +34,9 @@ struct proxy_fence {
+    struct list_head head;
+ };
+ 
++/* After the timelines: the worker sets it when it ends.  Darwin's poll can miss the hangup. */
++#define WORKER_GONE_WORD PROXY_CONTEXT_TIMELINE_COUNT
++
+ static inline void
+ proxy_context_resource_add(struct proxy_context *ctx, uint32_t res_id)
+ {
+@@ -111,12 +120,12 @@ proxy_context_retire_timeline_fences_locked(struct proxy_context *ctx,
                                              uint32_t cur_seqno)
  {
     struct proxy_timeline *timeline = &ctx->timelines[ring_idx];
@@ -289,7 +304,12 @@ index c5417db..f412e77 100644
        timeline->cur_seqno_stall_count++;
        if (timeline->cur_seqno_stall_count < 100 ||
            proxy_socket_is_connected(&ctx->socket))
-@@ -187,6 +193,9 @@ proxy_context_sync_thread(void *arg)
+@@ -183,10 +192,14 @@ proxy_context_sync_thread(void *arg)
+       },
+       [1] = {
+          .fd = ctx->socket.fd,
++         .events = POLLHUP, /* Darwin reports it only when asked */
+       },
     };
  
     assert(proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB);
@@ -299,14 +319,15 @@ index c5417db..f412e77 100644
  
     while (!ctx->sync_thread.stop) {
        const int ret = poll(poll_fds, ARRAY_SIZE(poll_fds), -1);
-@@ -199,6 +208,16 @@ proxy_context_sync_thread(void *arg)
+@@ -199,6 +212,17 @@ proxy_context_sync_thread(void *arg)
        }
  
        proxy_context_retire_fences_internal(ctx);
 +
 +      /* The worker is gone.  poll would return at once from now on, so drop the socket and
 +       * retire what is left.  A later fence fails at the send. */
-+      if (poll_fds[1].fd >= 0 && (poll_fds[1].revents & (POLLHUP | POLLERR | POLLNVAL))) {
++      if (poll_fds[1].fd >= 0 && ((poll_fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) ||
++                                  proxy_context_load_timeline_seqno(ctx, WORKER_GONE_WORD))) {
 +         poll_fds[1].fd = -1;
 +         mtx_lock(&ctx->timeline_mutex);
 +         ctx->disconnected = true;
@@ -316,7 +337,45 @@ index c5417db..f412e77 100644
     }
  
     return 0;
-@@ -475,6 +494,22 @@ proxy_context_get_blob(struct virgl_context *base,
+@@ -295,7 +319,6 @@ proxy_context_submit_fence(struct virgl_context *base,
+                            uint64_t fence_id)
+ {
+    struct proxy_context *ctx = (struct proxy_context *)base;
+-   const uint64_t old_busy_mask = ctx->timeline_busy_mask;
+ 
+    if (ring_idx >= PROXY_CONTEXT_TIMELINE_COUNT)
+       return -EINVAL;
+@@ -312,6 +335,12 @@ proxy_context_submit_fence(struct virgl_context *base,
+    if (proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB)
+       mtx_lock(&ctx->timeline_mutex);
+ 
++   if (ctx->disconnected) {
++      mtx_unlock(&ctx->timeline_mutex);
++      proxy_context_free_fence(ctx, fence);
++      return -EPIPE;
++   }
++
+    list_addtail(&fence->head, &timeline->fences);
+    ctx->timeline_busy_mask |= 1ull << ring_idx;
+ 
+@@ -340,8 +369,15 @@ proxy_context_submit_fence(struct virgl_context *base,
+    if (proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB)
+       mtx_lock(&ctx->timeline_mutex);
+ 
++   /* The sync thread saw the worker go, and retires every fence in the list. */
++   if (ctx->disconnected) {
++      mtx_unlock(&ctx->timeline_mutex);
++      return 0;
++   }
++
+    list_del(&fence->head);
+-   ctx->timeline_busy_mask = old_busy_mask;
++   if (list_is_empty(&timeline->fences))
++      ctx->timeline_busy_mask &= ~(1ull << ring_idx);
+ 
+    if (proxy_renderer.flags & VIRGL_RENDERER_ASYNC_FENCE_CB)
+       mtx_unlock(&ctx->timeline_mutex);
+@@ -475,6 +511,22 @@ proxy_context_get_blob(struct virgl_context *base,
        return -1;
     }
  
@@ -339,7 +398,7 @@ index c5417db..f412e77 100644
     if (!reply_fd_count) {
        proxy_log("invalid reply for blob %" PRIu64, blob_id);
        return -1;
-@@ -601,8 +636,16 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource
+@@ -601,8 +653,16 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource
        .res_id = res_id,
        .fd_type = res_fd_type,
        .size = res_size,
@@ -357,7 +416,7 @@ index c5417db..f412e77 100644
        proxy_log("failed to attach res %d", res_id);
  
     if (res_fd >= 0 && close_res_fd)
-@@ -635,10 +678,15 @@ proxy_context_destroy(struct virgl_context *base)
+@@ -635,10 +695,15 @@ proxy_context_destroy(struct virgl_context *base)
        close(ctx->sync_thread.fence_eventfd);
     }
  
@@ -373,7 +432,15 @@ index c5417db..f412e77 100644
  
     if (ctx->timeline_seqnos) {
        for (uint32_t i = 0; i < PROXY_CONTEXT_TIMELINE_COUNT; i++) {
-@@ -728,6 +776,7 @@ proxy_context_init_timelines(struct proxy_context *ctx)
+@@ -714,6 +779,7 @@ static bool
+ proxy_context_init_timelines(struct proxy_context *ctx)
+ {
+    atomic_uint *timeline_seqnos = ctx->shmem.ptr;
++   atomic_init(&timeline_seqnos[WORKER_GONE_WORD], 0);
+    for (uint32_t i = 0; i < ARRAY_SIZE(ctx->timelines); i++) {
+       atomic_init(&timeline_seqnos[i], 0);
+ 
+@@ -728,6 +794,7 @@ proxy_context_init_timelines(struct proxy_context *ctx)
     return true;
  }
  
@@ -381,7 +448,7 @@ index c5417db..f412e77 100644
  static int
  alloc_memfd(const char *name, size_t size, void **out_ptr)
  {
-@@ -753,14 +802,22 @@ fail:
+@@ -753,14 +820,22 @@ fail:
     close(fd);
     return -1;
  }
@@ -390,7 +457,8 @@ index c5417db..f412e77 100644
  static bool
  proxy_context_init_shmem(struct proxy_context *ctx)
  {
-    const size_t shmem_size = sizeof(*ctx->timeline_seqnos) * PROXY_CONTEXT_TIMELINE_COUNT;
+-   const size_t shmem_size = sizeof(*ctx->timeline_seqnos) * PROXY_CONTEXT_TIMELINE_COUNT;
++   const size_t shmem_size = sizeof(*ctx->timeline_seqnos) * (PROXY_CONTEXT_TIMELINE_COUNT + 1);
 +#ifdef ENABLE_SAME_PROCESS_RENDER_SERVER
 +   ctx->shmem.fd = virgl_shm_create(shmem_size);
 +   ctx->shmem.ptr = virgl_shm_ptr(ctx->shmem.fd);
@@ -405,7 +473,7 @@ index c5417db..f412e77 100644
  
     ctx->shmem.size = shmem_size;
  
-@@ -780,9 +837,17 @@ proxy_context_init(struct proxy_context *ctx, uint32_t ctx_flags)
+@@ -780,9 +855,17 @@ proxy_context_init(struct proxy_context *ctx, uint32_t ctx_flags)
        .header.op = RENDER_CONTEXT_OP_INIT,
        .flags = ctx_flags,
        .shmem_size = ctx->shmem.size,
@@ -435,6 +503,18 @@ index d018b7f..ac57eee 100644
     struct proxy_timeline timelines[PROXY_CONTEXT_TIMELINE_COUNT];
     /* which timelines have fences */
     uint64_t timeline_busy_mask;
+diff --git a/src/proxy/proxy_socket.c b/src/proxy/proxy_socket.c
+index dd30b11..38f6500 100644
+--- a/src/proxy/proxy_socket.c
++++ b/src/proxy/proxy_socket.c
+@@ -74,6 +74,7 @@ proxy_socket_is_connected(const struct proxy_socket *socket)
+ {
+    struct pollfd poll_fd = {
+       .fd = socket->fd,
++      .events = POLLHUP, /* Darwin reports it only when asked */
+    };
+ 
+    while (true) {
 diff --git a/src/venus/vkr_common.h b/src/venus/vkr_common.h
 index 283794b..a90178e 100644
 --- a/src/venus/vkr_common.h
@@ -1324,6 +1404,76 @@ index 0000000..a6c7e51
 +#endif
 +
 +#endif /* VKR_SHM_H */
+diff --git a/src/virgl_fence.c b/src/virgl_fence.c
+index 801c805..b0dcbfe 100644
+--- a/src/virgl_fence.c
++++ b/src/virgl_fence.c
+@@ -26,7 +26,9 @@ struct virgl_fence {
+ 
+ static struct virgl_fence last_signalled_fence = { .fd = -1 };
+ static struct hash_table_u64 *virgl_fence_table;
+-static mtx_t virgl_fence_table_lock;
++static mtx_t virgl_fence_table_lock = _MTX_INITIALIZER_NP;
++/* A render server in this process shares the table with its client, and ends first. */
++static int virgl_fence_table_users;
+ 
+ static void virgl_fence_table_cleanup_cb(struct hash_entry *entry)
+ {
+@@ -39,30 +41,40 @@ static void virgl_fence_table_cleanup_cb(struct hash_entry *entry)
+ void
+ virgl_fence_table_cleanup(void)
+ {
+-   _mesa_hash_table_u64_destroy(virgl_fence_table,
+-                                virgl_fence_table_cleanup_cb);
+-
+-   virgl_fence_table = NULL;
++   mtx_lock(&virgl_fence_table_lock);
++   assert(virgl_fence_table_users > 0);
++   if (--virgl_fence_table_users == 0) {
++      _mesa_hash_table_u64_destroy(virgl_fence_table,
++                                   virgl_fence_table_cleanup_cb);
+ 
+-   mtx_destroy(&virgl_fence_table_lock);
++      virgl_fence_table = NULL;
+ 
+-   if (last_signalled_fence.fd >= 0)
+-      close(last_signalled_fence.fd);
++      if (last_signalled_fence.fd >= 0)
++         close(last_signalled_fence.fd);
++      last_signalled_fence.fd = -1;
++   }
++   mtx_unlock(&virgl_fence_table_lock);
+ }
+ 
+ int
+ virgl_fence_table_init(void)
+ {
+-   virgl_fence_table = _mesa_hash_table_u64_create(NULL);
+-   if (!virgl_fence_table)
+-      return -ENOMEM;
++   int ret = 0;
+ 
+-   mtx_init(&virgl_fence_table_lock, mtx_plain);
++   mtx_lock(&virgl_fence_table_lock);
++   if (!virgl_fence_table_users) {
++      virgl_fence_table = _mesa_hash_table_u64_create(NULL);
++      if (!virgl_fence_table)
++         ret = -ENOMEM;
+ 
+-   last_signalled_fence.id = 0;
+-   last_signalled_fence.fd = -1;
++      last_signalled_fence.id = 0;
++      last_signalled_fence.fd = -1;
++   }
++   if (!ret)
++      virgl_fence_table_users++;
++   mtx_unlock(&virgl_fence_table_lock);
+ 
+-   return 0;
++   return ret;
+ }
+ 
+ static void virgl_fence_table_retire_cb(UNUSED const void *key, void *data,
 diff --git a/src/virgl_resource.c b/src/virgl_resource.c
 index 2055527..f536b45 100644
 --- a/src/virgl_resource.c

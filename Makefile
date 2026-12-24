@@ -851,6 +851,19 @@ test-vgpu-virgl:
 	else echo "test-vgpu-virgl: skipped: no graphics libraries in $(GFX_DIR)"; fi
 .PHONY: test-vgpu-virgl
 
+# The Vulkan commands behind the same device (VENUS=1), with the driver in VKR_VULKAN_LIBRARY (default: MoltenVK of build-venus.sh).
+# Needs tools/gfx/build-venus.sh macos, and build-vkprobe.sh macos for Mesa's encoders of the Venus protocol.
+VK_PROBE = tools/gfx/venus/probe
+VK_PROTO = $(VENUS_ROOT)/work/venus-protocol
+$(B)/test_vgpu_venus: tests/test_vgpu_venus.c $(VK_PROBE)/venus_client.c $(VK_PROBE)/vkprobe.c $(ENGINE) $(filter-out $(B)/vgpu_virgl.o,$(DEV)) $(B)/vgpu_virgl.o $(VM) $(B)/audio_mac.o $(NET_OBJ) $(B)/dns_proxy.o $(GFX_LIBS)
+	$(CC) $(CFLAGS) -std=gnu11 -Wno-missing-field-initializers -I$(VK_PROBE) -I$(VK_PROBE)/vn -isystem $(VK_PROTO) -isystem $(VENUS_ROOT)/src/venus-protocol/include -isystem $(GFX_DIR)/include $^ $(SLIRP_LIBS) $(METAL_LIBS) $(GFX_FRAMEWORKS) -framework AudioToolbox -o $@
+
+test-vgpu-venus:
+	@if [ -n "$(VENUS)" ] && [ -d "$(GFX_DIR)" ] && [ -f "$(VK_PROTO)/vn_protocol_driver.h" ]; then $(MAKE) --no-print-directory $(B)/test_vgpu_venus && ulimit -s 65520 && \
+	  VKR_VULKAN_LIBRARY="$${VKR_VULKAN_LIBRARY:-$(GFX_DIR)/lib/libMoltenVK.dylib}" $(B)/test_vgpu_venus; \
+	else echo "test-vgpu-venus: skipped: needs VENUS=1, build-venus.sh macos and build-vkprobe.sh macos"; fi
+.PHONY: test-vgpu-venus
+
 # Crafted guest input to the VideoToolbox back end, called directly: overlapping AV1 tiles, and VP9 key frames that code
 # another size than their descriptor. The private headers come from GFX_ROOT's virglrenderer source and macOS build tree.
 # Linked without VideoToolbox, CoreMedia and CoreVideo: the library names them itself, so an app's link line need not.

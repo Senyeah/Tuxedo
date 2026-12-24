@@ -44,8 +44,8 @@ static Mem mems[64];
 static _Atomic uint32_t *word(size_t off) { return (_Atomic uint32_t *)(void *)(ring.mem + off); }
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
-static void *blob(uint32_t res, uint64_t id, uint64_t size) {
-    struct virgl_renderer_resource_create_blob_args a = {.res_handle = res, .ctx_id = ring.ctx, .blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D,
+static void *direct_blob(uint32_t ctx, uint32_t res, uint64_t id, uint64_t size) {
+    struct virgl_renderer_resource_create_blob_args a = {.res_handle = res, .ctx_id = ctx, .blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D,
         .blob_flags = VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE, .blob_id = id, .size = size};
     void *map = NULL;
     uint64_t len;
@@ -56,13 +56,18 @@ static void *blob(uint32_t res, uint64_t id, uint64_t size) {
     }
     return map;
 }
-static void unblob(uint32_t res) {
+static void direct_unblob(uint32_t ctx, uint32_t res) {
     virgl_renderer_resource_unmap(res);
-    virgl_renderer_ctx_detach_resource((int)ring.ctx, (int)res);
+    virgl_renderer_ctx_detach_resource((int)ctx, (int)res);
     virgl_renderer_resource_unref(res);
 }
+static int direct_submit(uint32_t ctx, const void *cmd, size_t len) { return virgl_renderer_submit_cmd((void *)(uintptr_t)cmd, (int)ctx, (int)(len / 4)); }
+static const VncTransport direct = {direct_blob, direct_unblob, direct_submit};
+static VncTransport way;
 
-int vnc_submit_raw(const void *cmd, size_t len) { return virgl_renderer_submit_cmd((void *)(uintptr_t)cmd, (int)ring.ctx, (int)(len / 4)); }
+static void *blob(uint32_t res, uint64_t id, uint64_t size) { return way.blob(ring.ctx, res, id, size); }
+static void unblob(uint32_t res) { way.unblob(ring.ctx, res); }
+int vnc_submit_raw(const void *cmd, size_t len) { return way.submit(ring.ctx, cmd, len); }
 
 static void notify(void) {
     uint8_t b[64];
@@ -114,7 +119,8 @@ void vn_ring_submit_command(struct vn_ring *r, struct vn_ring_submit_command *s)
     s->answered = 1;
 }
 
-int vnc_open(uint32_t ctx, const void *caps, size_t caps_len) {
+int vnc_open(uint32_t ctx, const void *caps, size_t caps_len, const VncTransport *t) {
+    way = t ? *t : direct;
     const struct { uint32_t wire, xml, ser, proto, blob0, mask[32]; } *c = caps;
     if (caps_len < sizeof *c || c->wire != vn_info_wire_format_version()) return EPROTO;
     memcpy(vnc_ext_mask, c->mask, sizeof vnc_ext_mask);

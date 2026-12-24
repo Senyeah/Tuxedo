@@ -43,7 +43,7 @@ __attribute__((format(printf, 1, 2))) static void say(const char *fmt, ...) {
     va_end(ap);
     snprintf(line, sizeof line, "vkprobe: %s%s%s", tag, *tag ? ": " : "", msg);
     atomic_store(&last_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-    sink(line);
+    if (sink) sink(line);
 }
 // A call into a driver can hang for good: say so once, because no other line will.
 static void *watch(void *a) {
@@ -512,6 +512,17 @@ static int driver(const char *name, const char *path) {
     return bad != 0;
 }
 
+int tux_vkprobe_draw(void *(*gipa)(void *, const char *), int destroy, char *why, size_t n) {
+    Drv dd = {.gipa = (PFN_vkGetInstanceProcAddr)gipa}, *d = &dd;
+    int bad = start(d) || draw(d) || d->triangle != 1;
+    if (destroy && d->dev) D(vkDestroyDevice)(d->dev, NULL);
+    if (destroy && d->inst) I(vkDestroyInstance)(d->inst, NULL);
+    free(d->ext);
+    snprintf(why, n, "%s", bad ? *d->fail ? d->fail : "wrong pixels" : "");
+    return bad;
+}
+void tux_vkprobe_sink(void (*log)(const char *)) { sink = log; }
+
 /* ---- virglrenderer with Venus, its server on threads ---- */
 
 #define GPU_FENCE 0x5454ull
@@ -537,7 +548,7 @@ static int venus_draw(const void *caps, uint32_t size, char *why, size_t n) {
     if (r) return snprintf(why, n, "the context gave %d", r), -1;
     double made = now_ms() - t;
     say("context in %.2f ms; next, the ring", made);
-    if ((r = vnc_open(1, caps, size))) return snprintf(why, n, "the ring gave %d (%s)", r, strerror(r)), -1;
+    if ((r = vnc_open(1, caps, size, NULL))) return snprintf(why, n, "the ring gave %d (%s)", r, strerror(r)), -1;
     say("ring in %.2f ms; next, the instance", now_ms() - t - made);
     Drv dd = {.gipa = (PFN_vkGetInstanceProcAddr)vnc_get_proc_addr}, *d = &dd;
     int bad = start(d);
