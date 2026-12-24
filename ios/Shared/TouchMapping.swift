@@ -55,22 +55,26 @@ struct TouchSlots<Key: Hashable> {
     }
 }
 
-/// Who has the pointer: a mouse device that has sent an event through GameController, or UIKit alone, as in
-/// iPhone Mirroring. A device that is only connected does not count: some Bluetooth devices list a mouse and never use it.
+/// Who has the pointer: a mouse device that has moved it through GameController, or UIKit alone.
+/// A device that sends buttons and no motion does not count: iPhone Mirroring lists the Mac's devices so, and UIKit
+/// alone knows where their pointer is. Some Bluetooth devices also list a mouse and never use it.
 struct PointerOwner {
-    private var spoken = Set<Int>()
+    private var moved = Set<Int>()
 
-    var mouseHasPointer: Bool { !spoken.isEmpty }
+    var mouseHasPointer: Bool { !moved.isEmpty }
 
-    /// True when the mouse takes the pointer over with this event.
-    mutating func mouseSpoke(_ device: Int) -> Bool {
-        let first = spoken.isEmpty
-        spoken.insert(device)
+    /// This device's buttons and scroll are the guest's.
+    func has(_ device: Int) -> Bool { moved.contains(device) }
+
+    /// True when a mouse takes the pointer over with this motion.
+    mutating func mouseMoved(_ device: Int) -> Bool {
+        let first = moved.isEmpty
+        moved.insert(device)
         return first
     }
 
-    mutating func mouseGone(_ device: Int) { spoken.remove(device) }
-    mutating func reset() { spoken.removeAll() }
+    mutating func mouseGone(_ device: Int) { moved.remove(device) }
+    mutating func reset() { moved.removeAll() }
 }
 
 /// A click of a pointer that UIKit alone has: a contact at its place.

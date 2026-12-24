@@ -232,12 +232,13 @@ final class HardwareMouse {
     private var owner = PointerOwner()
     /// Connected mouse devices, also one that never sends an event.
     var attached: Int { mice.count }
-    /// A mouse device sent an event: its buttons and scroll come through GameController.
+    /// A mouse device moved the pointer: its buttons and scroll come through GameController.
     var hasPointer: Bool { owner.mouseHasPointer }
+    private var unmovedLogged = 0
 
-    private func spoke(_ device: Int) {
-        guard owner.mouseSpoke(device) else { return }
-        TuxLog.log("input", "pointer: a mouse device has it")
+    private func movedPointer(_ device: Int, _ name: String) {
+        guard owner.mouseMoved(device) else { return }
+        TuxLog.log("input", "pointer: a mouse device has it (\(name))")
         PointerLock.pointerFree = false
         locked = PointerLock.locked
         MirroredPointer.mouseTookOver()
@@ -257,6 +258,7 @@ final class HardwareMouse {
         reverse = defaults.bool(forKey: Self.reverseKey)
         releaseButtons()
         owner.reset()
+        unmovedLogged = 0
         PointerLock.pointerFree = false
         let swapButtons = defaults.bool(forKey: PhysicalMouseButtons.swapKey)
         buttons = PhysicalMouseButtons(swapsRightAndMiddle: swapButtons)
@@ -344,7 +346,7 @@ final class HardwareMouse {
         TuxLog.log("input", "mouse: \(mouse.vendorName ?? "?"), right button \(input.rightButton != nil), middle \(input.middleButton != nil), \(aux.count) extra, pressed \(input.leftButton.isPressed) \(input.rightButton?.isPressed ?? false) \(input.middleButton?.isPressed ?? false), try \(tries)")
         let name = mouse.vendorName ?? "?", key = Self.key(mouse)
         input.mouseMovedHandler = { [weak self] _, dx, dy in
-            if dx != 0 || dy != 0 { self?.spoke(key) } // zeros also come while the pointer is held at an edge
+            if dx != 0 || dy != 0 { self?.movedPointer(key, name) } // iPhone Mirroring's devices send only zeros
             self?.moved(dx, dy)
         }
         input.leftButton.pressedChangedHandler = { [weak self] _, _, pressed in self?.button(0, pressed, name, key) }
@@ -356,8 +358,8 @@ final class HardwareMouse {
             extra.pressedChangedHandler = { [weak self] _, _, pressed in self?.button(physical, pressed, name, key) }
         }
         input.scroll.valueChangedHandler = { [weak self] _, first, second in
-            self?.spoke(key)
-            self?.scrolled(first, second)
+            guard let self, self.ownsEvent(key, name, "scroll") else { return } // UIKit's scroll has it (MirroredPointerInput)
+            self.scrolled(first, second)
         }
         // The press that made AssistiveTouch's device appear came before these handlers
         if input.leftButton.isPressed { button(0, true, name, key) }
@@ -401,15 +403,25 @@ final class HardwareMouse {
 
     /// Runs for every delta, also the near-zero ones that come while the system pointer is held at an edge.
     private func pushAtEdge(_ dx: Float, _ dy: Float) {
-        guard !Device.isPad, !locked else { return } // a locked pointer stays where it was, possibly at an edge
+        guard !Device.isPad, !locked, owner.mouseHasPointer else { return } // a locked pointer stays where it was, possibly at an edge
         let (x, y) = edge.motion(Double(dx * speed), Double(-dy * speed), now: CACurrentMediaTime())
         guard x != 0 || y != 0 else { return }
         tux_vm_mouse_move(x, y)
         pushed += Int(abs(x) + abs(y))
     }
 
+    /// A device that has not moved the pointer does not know where it is: UIKit's event for the same click or scroll has the place.
+    private func ownsEvent(_ device: Int, _ name: String, _ what: String) -> Bool {
+        if owner.has(device) { return true }
+        if unmovedLogged < 12 {
+            unmovedLogged += 1
+            TuxLog.log("input", "mouse \(what) from \(name) not sent: the device has not moved the pointer")
+        }
+        return false
+    }
+
     private func button(_ physicalButton: Int32, _ pressed: Bool, _ from: String, _ device: Int) {
-        spoke(device)
+        guard ownsEvent(device, from, "button \(physicalButton) \(pressed ? "down" : "up")") else { return }
         guard let guestButton = buttons.event(physicalButton, pressed: pressed, device: device) else {
             TuxLog.log("input", "physical mouse button: raw=\(physicalButton) \(pressed ? "down" : "up") from \(from) dropped")
             return

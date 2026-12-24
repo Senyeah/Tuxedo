@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import UIKit
 
-/// The Mac's pointer in iPhone Mirroring. While no mouse device sends an event, its clicks and scrolls come only as
-/// UIKit's events: a click is a contact on the guest's touchscreen at its place, and a scroll turns the guest's wheel.
+/// The Mac's pointer in iPhone Mirroring. Its mouse devices send buttons and no motion, so only UIKit's events have
+/// the place: a click is a contact on the guest's touchscreen there, and a scroll turns the guest's wheel.
+/// This holds while no mouse device has moved the pointer (PointerOwner).
 enum MirroredPointer {
     static let tookOver = Notification.Name("tux.pointer.mouseTookOver")
     private static var logged = 0
@@ -24,7 +25,7 @@ enum MirroredPointer {
         return verdict
     }
 
-    /// A mouse device sent its first event: a click that is down goes on as the mouse's button.
+    /// A mouse device moved the pointer for the first time: a click that is down is the mouse's from here.
     static func mouseTookOver() { NotificationCenter.default.post(name: tookOver, object: nil) }
 
     /// What tells a mirrored session from the phone in the hand, for the owner's log.

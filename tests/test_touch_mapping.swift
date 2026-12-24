@@ -79,16 +79,17 @@ struct TouchMappingTests {
         precondition(PointerClick.verdict(secondary: false, mouseHasPointer: true) != .contact) // the mouse sends its own button
         precondition(PointerClick.verdict(secondary: true, mouseHasPointer: false) == .notSent("secondary button"))
 
-        // A mouse device has the pointer from its first event until it goes. One that is only connected never has it.
+        // A mouse device has the pointer from its first motion until it goes. One that only sends buttons never has it.
         var owner = PointerOwner()
-        precondition(!owner.mouseHasPointer)
-        precondition(owner.mouseSpoke(7) && owner.mouseHasPointer) // the takeover
-        precondition(!owner.mouseSpoke(7) && !owner.mouseSpoke(8)) // no second takeover
+        precondition(!owner.mouseHasPointer && !owner.has(7))
+        precondition(owner.mouseMoved(7) && owner.mouseHasPointer) // the takeover
+        precondition(owner.has(7) && !owner.has(8)) // the other device's buttons are still not the guest's
+        precondition(!owner.mouseMoved(7) && !owner.mouseMoved(8)) // no second takeover
         owner.mouseGone(7)
-        precondition(owner.mouseHasPointer) // the other one still speaks
+        precondition(owner.mouseHasPointer && owner.has(8) && !owner.has(7))
         owner.mouseGone(8)
         owner.mouseGone(99)
-        precondition(!owner.mouseHasPointer && owner.mouseSpoke(7))
+        precondition(!owner.mouseHasPointer && owner.mouseMoved(7))
         owner.reset()
         precondition(!owner.mouseHasPointer)
 
