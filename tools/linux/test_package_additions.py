@@ -288,8 +288,9 @@ class Media(unittest.TestCase):
         apps = {p for a in self.j("actions.json")["apps"] if a.get("media") for p in a["packages"]}
         self.assertEqual(apps, {"tux-insights"})
         self.assertTrue(apps <= set(main), "a media app is not in pool/main")
-        self.assertEqual(v["packages"], {k: x for k, x in main.items() if k not in apps}, "an app on the media is never out of date")
-        self.assertEqual(v["optional"], ["tux-codec-dkms"], "the app skips this package in its list of missing ones")
+        self.assertEqual(v["packages"], main, "each Tuxedo package of the media has its version here")
+        self.assertEqual(v["optional"], ["tux-codec-dkms", "tux-insights"], "the app skips these in its list of missing ones")
+        self.assertTrue(apps <= set(v["optional"]), "an app on the media is never missing")
         self.assertTrue(set(v["optional"]) <= set(v["packages"]))
         self.assertEqual(v["additions"].split("+")[0], main["tux-guest"])
         self.assertEqual(v["deps_bytes"], sum(p.stat().st_size for p in self.pool("deps")))

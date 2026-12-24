@@ -16,7 +16,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 . "$HERE/versions.env"
 SUITE=$DEBIAN_SUITE
-ADDITIONS_REV=5
+ADDITIONS_REV=1
 DEPS_MAX_BYTES=25000000
 EXTRA_DEPS="openssh-server"
 die() { echo "package-additions.sh: $*" >&2; exit 1; }
@@ -37,7 +37,7 @@ if [ "${1:-}" = --inner ]; then
     (cd "$A" && find desktop-labwc desktop-plasma swap -type f ! -name .DS_Store | LC_ALL=C sort | while read -r f; do
         mkdir -p "$T/$(dirname "$f")" && cp "$f" "$T/$f"; done)
 
-    # main: the five Tuxedo debs and nothing else (tux-insights is an app: never in versions.json)
+    # main: the five Tuxedo debs and nothing else
     n=0
     for deb in /add/stage/*.deb; do
         pkg=$(dpkg-deb -f "$deb" Package)
@@ -157,8 +157,9 @@ versions = {
     "deps_bytes": int(os.environ["DEPS_BYTES"]),
     "deps_count": sum(1 for v in debs.values() if v[0].startswith("pool/deps/")),
     "deps_order": rel_order,
-    "optional": ["tux-codec-dkms"],  # install skips it on a stock image (it needs dkms, gcc and the headers): never "missing"
-    "packages": {p: debs[p][1] for p in ("tux-guest", "tux-va", "tux-ffmpeg", "tux-codec-dkms")},
+    # install can skip these (the codec needs dkms, gcc and the headers; Insights is an app): never "missing", but out of date when older
+    "optional": ["tux-codec-dkms", "tux-insights"],
+    "packages": {p: debs[p][1] for p in ("tux-guest", "tux-va", "tux-ffmpeg", "tux-codec-dkms", "tux-insights")},
     "protocol": json.load(open(T + "/actions.json"))["protocol"],
     "snapshot": snap,
     "suite": os.environ["DEBIAN_SUITE"],

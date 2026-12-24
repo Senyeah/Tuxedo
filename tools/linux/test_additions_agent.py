@@ -556,7 +556,7 @@ class Caps(Case):
         a = c["account"]
         self.assertEqual((a["name"], a["uid"], a["exists"], a["password_set"], a["configured"], a["sudo"], a["autologin"]),
                          ("tux", 1000, True, False, False, True, "root"))
-        self.assertEqual(c["installed"], {"tux-guest": "1.11.0", "tux-va": None, "tux-ffmpeg": None, "tux-codec-dkms": None})
+        self.assertEqual(c["installed"], {"tux-guest": "1.11.0", "tux-va": None, "tux-ffmpeg": None, "tux-codec-dkms": None, "tux-insights": None})
         self.assertEqual((c["desktop"], c["image"], c["legacy"]), ("none", "console", False))
         self.assertEqual(set(c), CAPS_KEYS)
         self.assertIn("firefox", c["apps"])

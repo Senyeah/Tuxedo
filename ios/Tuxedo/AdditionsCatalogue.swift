@@ -11,8 +11,8 @@ struct AdditionsVersions: Equatable {
     var optional = AdditionsVersions.defaultOptional
     var built = ""
 
-    /// For a media with no "optional" field: tux-codec-dkms needs dkms, gcc and the kernel headers.
-    static let defaultOptional: Set<String> = ["tux-codec-dkms"]
+    /// For a media with no "optional" field: tux-codec-dkms needs dkms, gcc and the kernel headers, and tux-insights is an app.
+    static let defaultOptional: Set<String> = ["tux-codec-dkms", "tux-insights"]
 
     /// nil when the data is not a JSON object.
     static func decode(_ data: Data) -> AdditionsVersions? {

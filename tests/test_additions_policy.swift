@@ -116,8 +116,12 @@ struct AdditionsPolicyTests {
         let installed = ["tux-guest": "1.10.2", "tux-va": "1.0.1", "tux-ffmpeg": "9.0.2-tux2"]
         let bundled = versionSet.packages
         check("optional read from the media", versionSet.optional == ["tux-codec-dkms"])
-        check("no optional field: tux-codec-dkms is optional",
-              AdditionsVersions.decode(Data(#"{"packages":{"tux-guest":"1.11.0"}}"#.utf8))?.optional == ["tux-codec-dkms"])
+        check("no optional field: tux-codec-dkms and tux-insights are optional",
+              AdditionsVersions.decode(Data(#"{"packages":{"tux-guest":"1.11.0"}}"#.utf8))?.optional == ["tux-codec-dkms", "tux-insights"])
+        check("an older tux-insights is out of date",
+              AdditionsPolicy.outdated(installed: ["tux-guest": "1.15.0", "tux-insights": "1.0.0"], bundled: ["tux-guest": "1.15.0", "tux-insights": "1.1.0"]) == ["tux-insights"])
+        check("an absent tux-insights is not missing",
+              AdditionsPolicy.missing(installed: ["tux-guest": "1.15.0"], bundled: ["tux-guest": "1.15.0", "tux-insights": "1.1.0"]).isEmpty)
         check("an empty optional field: nothing is optional",
               AdditionsVersions.decode(Data(#"{"packages":{},"optional":[]}"#.utf8))?.optional == [])
         check("optional of the wrong type is skipped",
