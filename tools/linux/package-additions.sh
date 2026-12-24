@@ -16,7 +16,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 . "$HERE/versions.env"
 SUITE=$DEBIAN_SUITE
-ADDITIONS_REV=4
+ADDITIONS_REV=5
 DEPS_MAX_BYTES=25000000
 EXTRA_DEPS="openssh-server"
 die() { echo "package-additions.sh: $*" >&2; exit 1; }

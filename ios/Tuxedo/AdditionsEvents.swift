@@ -92,7 +92,7 @@ struct AdditionsFeed: Equatable {
             return .badMedia(n: e["n"] as? Int ?? 0, why: e["why"] as? String ?? "")
         case "launch-error": // the guest could not start the agent (for example a full disk): same end as bad media
             let why = e["why"] as? String ?? ""
-            return .badMedia(n: e["n"] as? Int ?? 0, why: "The guest could not start the installer" + (why.isEmpty ? "." : ": " + why))
+            return .badMedia(n: e["n"] as? Int ?? 0, why: "Linux could not start the agent" + (why.isEmpty ? "." : ": " + why))
         default:
             return nil
         }

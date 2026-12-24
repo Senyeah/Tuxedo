@@ -30,6 +30,9 @@ Boot 4:
   i  cancel: the remaining steps are skipped
   f  bad media (one changed byte; one unlisted file): a bad-media event, `sh install` exits 4, no job runs; good media again
   h  eject while a job runs (the job finishes), then eject while idle (the agent exits and the mount goes)
+Boot 6 (u), --image is any image from 1.11.0 to the version before the media's: the update of the app, one additions.install job
+  with no password, brings tux-guest to the media's version; also after the package lock was held, with tuxvm stopped for
+  100 s in the middle (an app in the background), after a power cut in the middle of dpkg, and the new version runs after a restart
 Exit 1 on a failed scenario. The password and the key of the test are made for the run.
 """
 import argparse
@@ -37,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -152,6 +156,10 @@ class Machine:
         if t == "log":
             return "log"
         return t
+
+    def fresh(self, since):
+        self.pump()
+        return self.events[since:]
 
     def mark(self):
         self.pump()
@@ -843,6 +851,107 @@ def sc_h(m, media):
     ok(f"h: eject while idle: the agent exited and the mount was gone within {t} s")
 
 
+UPDATE = [{"action": "additions.install"}]
+
+
+def installed(m):
+    return m.need("dpkg-query -W -f='${Version}' tux-guest", what="the version of tux-guest")
+
+
+def sc_u(m, media, old):
+    """The app's update of a running guest: insert, the report of its agent, one job."""
+    boot = m.wait_event(lambda e: e["t"] == "report" and e["n"] == 0, 90, "the boot report")
+    if boot["caps"]["installed"]["tux-guest"] != old:
+        raise Fail(f"the boot report says {boot['caps']['installed']}, want {old}")
+    k = m.mark()
+    n = m.insert(media)
+    t = time.monotonic()
+    m.wait_report(k, n, 150)
+    ready = time.monotonic() - t
+    # another program holds the package lock for 15 s: the job waits for it
+    m.need("rm -f /run/held; (python3 -c \"import fcntl,time; f=open('/var/lib/dpkg/lock-frontend','w'); fcntl.lockf(f, fcntl.LOCK_EX); "
+           "open('/run/held','w'); time.sleep(15)\" >/dev/null 2>&1 &) ; for i in $(seq 50); do [ -e /run/held ] && break; sleep 0.1; done; test -e /run/held", what="hold the dpkg lock")
+    t = time.monotonic()
+    jid, k, done = m.job(UPDATE, 600)
+    took = time.monotonic() - t
+    m.expect_steps(jid, k, ["ok"], "the update")
+    rep = [e for e in m.events[k:] if e["t"] == "report"]
+    if done["ok"] is not True or rep[-1]["caps"]["installed"]["tux-guest"] != GV or rep[-1]["n"] != n:
+        raise Fail(f"after the update: done {done}, report {rep[-1]['n']} {rep[-1]['caps']['installed']}")
+    if m.events.index(rep[-1]) > m.events.index(done):
+        raise Fail("the report with the new versions must come before done")
+    if installed(m) != GV:
+        raise Fail("dpkg does not have the new version")
+    log = "".join(e["text"] for e in m.events[k:] if e["t"] == "log")
+    if took < 10:
+        raise Fail(f"the job took {took:.0f} s: it did not wait for the lock")
+    ok(f"u: tux-guest {old} -> {GV} by one additions.install job with no password; the agent was ready {ready:.0f} s after the insert, "
+       f"the job took {took:.0f} s with the lock held for 15 s; the report with the new version came before done; {len(log)} log bytes")
+    # what still runs the old code: started before the package changed
+    out = m.need("systemctl show -p ActiveEnterTimestampMonotonic --value tux-status.service; "
+                 "systemctl show -p ActiveEnterTimestampMonotonic --value tux-files.service; systemctl is-active tux-status tux-files", what="unit times")
+    a, b = [int(x) for x in out.split()[:2]]
+    if not a < b:
+        raise Fail(f"tux-status {a} and tux-files {b}: want tux-files restarted and tux-status not")
+    ok("u: tux-files restarted with the package; tux-status still runs the old version, so Linux needs a restart")
+    jid, k, done = m.job(UPDATE, 300)
+    m.expect_steps(jid, k, ["ok"], "a second update")
+    if "nothing to do" not in "".join(e["text"] for e in m.events[k:] if e["t"] == "log"):
+        raise Fail("the second update must say nothing to do")
+    ok("u: a second update changes nothing")
+
+
+def sc_u_restart(m):
+    ev = m.wait_event(lambda e: e["t"] == "report" and e["n"] == 0, 90, "the boot report")
+    if ev["caps"]["installed"]["tux-guest"] != GV:
+        raise Fail(f"the boot report after the restart: {ev['caps']['installed']}")
+    m.need("systemctl is-active tux-status tux-files tux-power", lambda o: o.split() == ["active"] * 3, "the services after the restart")
+    ok(f"u: after a restart the boot report says tux-guest {GV}, and tux-status, tux-files and tux-power run")
+
+
+def sc_u_pause(m, media, old):
+    """iOS holds the app, and the machine with it: every thread of the host stops for longer than the app's 90 s limit."""
+    n = m.insert(media)
+    m.wait_report(0, n, 150)
+    jid, k, _ = m.job(UPDATE, wait=False)
+    m.wait_event(lambda e: e["t"] == "step" and e["job"] == jid and e["status"] == "running", 60, "the step running", k)
+    m.p.kill(signal.SIGSTOP)
+    time.sleep(100)
+    m.p.kill(signal.SIGCONT)
+    done = m.wait_event(lambda e: e["t"] == "done" and e["job"] == jid, 600, "done after the pause", k)
+    if done["ok"] is not True or installed(m) != GV:
+        raise Fail(f"after the pause: {done}")
+    ok(f"u: the host stopped for 100 s in the middle of the job; the job ended ok with tux-guest {GV}")
+
+
+def cut_power(m, media, when):
+    """Kills tuxvm when the log of an update shows `when`."""
+    n = m.insert(media)
+    m.wait_report(0, n, 150)
+    jid, k, _ = m.job(UPDATE, wait=False)
+    end = time.monotonic() + 300
+    while when not in "".join(e["text"] for e in m.fresh(k) if e["t"] == "log"):
+        if time.monotonic() > end:
+            raise Fail(f"the log never showed {when!r}")
+        if any(e["t"] == "done" for e in m.events[k:]):
+            raise Fail(f"the job ended before {when!r}")
+        time.sleep(0.02)
+    m.p.terminate(force=True)
+
+
+def sc_u_after_cut(m, media, when):
+    before, _ = m.sh("dpkg-query -W -f='${db:Status-Abbrev}${Version} ' tux-guest tux-ffmpeg tux-va; dpkg --audit | head -c 300; ls /var/lib/dpkg/updates")
+    k = m.mark()
+    n = m.insert(media)
+    m.wait_report(k, n, 150)
+    jid, k, done = m.job(UPDATE, 600)
+    m.expect_steps(jid, k, ["ok"], "the update after the cut")
+    if done["ok"] is not True or installed(m) != GV:
+        raise Fail(f"after the cut: {done}")
+    m.need("dpkg --audit", lambda o: o == "", "dpkg --audit is clean")
+    ok(f"u: power cut at {when!r} (then: {' '.join(before.split())[:200]}); the next update ended ok, dpkg --audit is clean")
+
+
 # ---------------------------------------------------------------- main
 
 def prep(run, m, media, key):
@@ -893,7 +1002,7 @@ def main():
     try:
         boot1 = args.boot1_disk
         if not boot1 and not any(run.want(k) for k in "abj"):
-            if args.only - set("k"):
+            if args.only - set("ku"):
                 sys.exit("additions-check: --only without a, b or j needs --boot1-disk")
             boot1 = image  # only k: it starts from the old image itself
         if not boot1:
@@ -975,6 +1084,43 @@ def main():
             m.boot()
             run.scenario("k", m, sc_k, media)
             m.kill()
+        # ---- boot 6: the update of the app, from an image that has an agent
+        if "u" in args.only:
+            disk = run.clone(image, "boot6")
+            m = Machine(args, disk, args.tmp, "boot6")
+            machines.append(m)
+            m.boot()
+            old = installed(m)
+            if old == GV or old.startswith("1.10."):
+                sys.exit(f"additions-check: u needs an image with an older tux-guest from 1.11.0, and this one has {old}")
+            run.scenario("u", m, sc_u, media, old)
+            if m.alive():
+                m.poweroff()
+            m = Machine(args, disk, args.tmp, "boot6b")
+            machines.append(m)
+            m.boot()
+            run.scenario("u-restart", m, sc_u_restart)
+            if m.alive():
+                m.poweroff()
+            if args.save_boot1:
+                subprocess.run(["/bin/cp", "-c", disk, args.save_boot1], check=True)
+            m = Machine(args, run.clone(image, "boot7"), args.tmp, "boot7")
+            machines.append(m)
+            m.boot()
+            run.scenario("u-pause", m, sc_u_pause, media, old)
+            m.kill()
+            for i, when in enumerate(("Unpacking tux-guest", "Setting up tux-guest")):
+                disk = run.clone(image, f"boot8{i}")
+                m = Machine(args, disk, args.tmp, f"boot8{i}")
+                machines.append(m)
+                m.boot()
+                run.scenario(f"u-cut{i}", m, cut_power, media, when)
+                m.kill()
+                m = Machine(args, disk, args.tmp, f"boot9{i}")
+                machines.append(m)
+                m.boot()
+                run.scenario(f"u-after{i}", m, sc_u_after_cut, media, when)
+                m.kill()
     except (Fail, pexpect.TIMEOUT, pexpect.EOF, subprocess.CalledProcessError) as e:
         print(f"FAIL: {type(e).__name__}: {e}", file=sys.stderr)
         for m in machines:

@@ -421,7 +421,7 @@ struct MachinePageBody: View {
         case .additions:
             let live = held ? owner.additions.state.caps : nil
             return PageRows.additions(caps: live ?? machine.additionsReport?.caps, versions: owner.additions.versions,
-                                      legacy: machine.guestUser == nil)
+                                      legacy: machine.guestUser == nil, restart: held && owner.additions.restartNeeded)
         }
     }
 

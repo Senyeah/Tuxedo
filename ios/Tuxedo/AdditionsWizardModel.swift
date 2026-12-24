@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 
-/// The steps of the Tuxedo Additions wizard (docs/guest-additions-design.md, section 8).
+/// The pages of the Tuxedo Additions wizard: one page of choices with the account first, the pages it opens, then the job.
 enum AdditionsStep: String, CaseIterable, Identifiable {
-    case connect, overview, account, additions, desktop, applications, ssh, swap, review, progress, done
+    case connect, account, applications, ssh, swap, progress, done
 
     var id: String { rawValue }
 
+    /// Pushed over the choices, as Hardware is over New Machine.
+    var isPage: Bool { [.applications, .ssh, .swap].contains(self) }
+
     var title: String {
         switch self {
-        case .connect: return "Connect"
-        case .overview: return "Overview"
-        case .account: return "Account"
-        case .additions: return "Tuxedo Additions"
-        case .desktop: return "Desktop"
         case .applications: return "Applications"
         case .ssh: return "SSH"
-        case .swap: return "Swap"
-        case .review: return "Review"
-        case .progress: return "Progress"
-        case .done: return "Done"
+        case .swap: return "Swap Disk"
+        case .connect, .account, .progress, .done: return AdditionsText.sectionTitle
         }
     }
 }
@@ -44,14 +40,14 @@ struct AdditionsWizardModel {
     var guestProtocol: Int?
     var versions: AdditionsVersions?
     var catalogue: AdditionsCatalogue?
-    var step: AdditionsStep
-    /// The account step opens with the question (Set up, Not now) when the app started the wizard by itself.
-    var showsIntro: Bool
+    /// connect, account, progress or done.
+    private(set) var step: AdditionsStep
+    /// The page over the choices.
+    var path: [AdditionsStep]
 
     var accountMode = AdditionsAccountMode.unchanged
     var userName = AdditionsPolicy.defaultUser
     var password = ""
-    var confirm = ""
     var sudo = true
     var autologin = true
     var lockRoot = true
@@ -76,13 +72,14 @@ struct AdditionsWizardModel {
     private(set) var defaultsApplied = false
 
     init(caps: AdditionsCaps? = nil, guestProtocol: Int? = nil, versions: AdditionsVersions? = nil,
-         catalogue: AdditionsCatalogue? = nil, start: AdditionsStep? = nil, intro: Bool = false) {
+         catalogue: AdditionsCatalogue? = nil, start: AdditionsStep? = nil) {
         self.caps = caps
         self.guestProtocol = guestProtocol
         self.versions = versions
         self.catalogue = catalogue
-        step = caps == nil ? .connect : (start ?? .overview)
-        showsIntro = intro && caps != nil
+        step = caps == nil ? .connect : .account
+        path = start.map { $0.isPage ? [$0] : [] } ?? []
+        if start == .progress || start == .done { step = start! }
         if caps != nil { applyDefaults() }
     }
 
@@ -96,7 +93,7 @@ struct AdditionsWizardModel {
         caps = new
         if !defaultsApplied { applyDefaults() }
         enforceCaps()
-        if step == .connect { step = .overview }
+        if step == .connect { step = .account }
     }
 
     private mutating func applyDefaults() {
@@ -149,7 +146,7 @@ struct AdditionsWizardModel {
         return nil
     }
 
-    // MARK: Which steps show
+    // MARK: What shows
 
     /// What Tuxedo Additions would do in the guest: install what is missing, or update what is older.
     var additionsAction: AdditionsAction {
@@ -159,56 +156,36 @@ struct AdditionsWizardModel {
         return .none
     }
 
-    /// The packages the Tuxedo Additions step would change: not the ones that are current.
+    /// The packages the tools step would change: not the ones that are current.
     var additionsChanges: [AdditionsPolicy.Change] {
         guard let caps, let versions else { return [] }
         return AdditionsPolicy.changes(installed: caps.installed, bundled: versions.packages, optional: versions.optional)
     }
 
-    var showsAdditionsStep: Bool { additionsAction != .none }
-    var showsDesktopStep: Bool { !(catalogue?.desktops.isEmpty ?? true) }
-    var showsApplicationsStep: Bool { !(catalogue?.apps.isEmpty ?? true) }
+    var showsAdditions: Bool { additionsAction != .none }
+    var showsDesktops: Bool { !(catalogue?.desktops.isEmpty ?? true) }
 
-    /// The steps before the job runs, in order. Connect shows only until there is a report; Tuxedo Additions only when
-    /// the guest has less than the app's set; Desktop whenever the media offers one (a guest with a desktop can switch).
-    var flow: [AdditionsStep] {
-        var list: [AdditionsStep] = []
-        if caps == nil { list.append(.connect) }
-        list += [.overview, .account]
-        if showsAdditionsStep { list.append(.additions) }
-        if showsDesktopStep { list.append(.desktop) }
-        if showsApplicationsStep { list.append(.applications) }
-        list.append(.ssh)
-        if caps?.swap != nil { list.append(.swap) }
-        list.append(.review)
-        return list
+    /// The pages that the choices open. Swap: only for an agent that reports it.
+    var pages: [AdditionsStep] {
+        (catalogue?.apps.isEmpty ?? true ? [] : [.applications]) + [.ssh] + (caps?.swap == nil ? [] : [.swap])
     }
 
-    var next: AdditionsStep? {
-        guard let i = flow.firstIndex(of: step), i + 1 < flow.count else { return nil }
-        return flow[i + 1]
+    /// The value beside the link to a page.
+    func summary(_ page: AdditionsStep) -> String {
+        switch page {
+        case .applications:
+            let n = apps.count
+            return n == 0 ? "None" : n == 1 ? chosenApps[0].title : "\(n)"
+        case .ssh: return sshEnabled ? "Port \(sshPortText)" : "Off"
+        case .swap: return swapDisk ? "On" : "Off"
+        case .connect, .account, .progress, .done: return ""
+        }
     }
-
-    var back: AdditionsStep? {
-        guard let i = flow.firstIndex(of: step), i > 0, !(step == .account && showsIntro) else { return nil }
-        return flow[i - 1]
-    }
-
-    var canGoNext: Bool { next != nil && blocker == nil && problems(for: step).isEmpty }
-
-    mutating func goNext() {
-        if step == .account { showsIntro = false }
-        if canGoNext, let next { step = next }
-    }
-
-    mutating func goBack() { if let back { step = back } }
-
-    /// The person chose Set up on the introduction.
-    mutating func acceptIntro() { showsIntro = false }
 
     /// The job is set. The password leaves the model: the job holds it now.
     mutating func jobStarted() {
         wipeSecrets()
+        path = []
         step = .progress
     }
 
@@ -218,10 +195,7 @@ struct AdditionsWizardModel {
     }
 
     /// Swift cannot overwrite a String's bytes; the model drops its copies at once (the job's byte array is wiped apart).
-    mutating func wipeSecrets() {
-        password = ""
-        confirm = ""
-    }
+    mutating func wipeSecrets() { password = "" }
 
     // MARK: Account
 
@@ -229,6 +203,10 @@ struct AdditionsWizardModel {
         guard let a = caps?.account, a.exists, let name = a.name, !name.isEmpty else { return nil }
         return name
     }
+
+    /// The agent turns the images' tux, while it has no password, into the new account: uid 1000, the home and ~/Tux move.
+    var renamesStock: Bool { accountMode == .new && hasStockAccount && userName != AdditionsPolicy.defaultUser }
+    var hasStockAccount: Bool { caps?.account.map { $0.exists && $0.name == AdditionsPolicy.defaultUser && !$0.passwordSet } ?? false }
 
     var accountModes: [AdditionsAccountMode] {
         (existingName == nil ? [] : [.existing]) + [.new, .unchanged]
@@ -258,9 +236,7 @@ struct AdditionsWizardModel {
         var selected: Bool
         /// nil: the person can pick it. Else why not.
         var disabledReason: String?
-        /// Short marks on the tile: "Installed", "Needs network".
-        var marks: [String]
-        /// A line for the tile; nil: the view writes its own.
+        /// The line under the title.
         var detail: String? = nil
     }
 
@@ -272,27 +248,20 @@ struct AdditionsWizardModel {
     func desktopInstalled(_ id: String) -> Bool { caps?.desktops.contains(id) ?? false }
 
     var desktopChoices: [Choice] {
-        let keep = currentDesktop == "none" ? "Keep console" : "Keep \(catalogue?.desktop(currentDesktop)?.title ?? currentDesktop)"
-        var list = [Choice(id: Self.keepConsoleID, title: keep, sizeMB: 0, selected: desktop == nil, disabledReason: nil, marks: [],
-                           detail: currentDesktop == "none" ? "No desktop. Use the console." : "No change.")]
-        for d in catalogue?.desktops ?? [] {
-            let current = currentDesktop == d.id
+        let keep = currentDesktop == "none" ? "Console" : catalogue?.desktop(currentDesktop)?.title ?? currentDesktop
+        var list = [Choice(id: Self.keepConsoleID, title: keep, sizeMB: 0, selected: desktop == nil, disabledReason: nil,
+                           detail: AdditionsText.current)]
+        for d in catalogue?.desktops ?? [] where d.id != currentDesktop {
             let installed = desktopInstalled(d.id)
             var reason: String?
-            var marks: [String] = []
             var detail: String?
-            if current {
-                reason = AdditionsText.current
-                marks = [AdditionsText.current]
-            } else if installed {
-                marks = [AdditionsText.installed]
-                detail = "Installed. Use it from the next start."
+            if installed {
+                detail = AdditionsText.installed
             } else if !network {
                 reason = AdditionsText.noNetwork
-                marks = [AdditionsText.needsNetwork]
             }
             list.append(Choice(id: d.id, title: d.title, sizeMB: installed ? 0 : d.sizeMB, selected: desktop == d.id,
-                               disabledReason: reason, marks: marks, detail: detail))
+                               disabledReason: reason, detail: detail))
         }
         return list
     }
@@ -307,8 +276,7 @@ struct AdditionsWizardModel {
         (catalogue?.apps ?? []).filter { $0.group == group }.map { a in
             let installed = caps?.apps[a.id] == true
             return Choice(id: a.id, title: a.title, sizeMB: a.sizeMB, selected: apps.contains(a.id),
-                          disabledReason: installed ? AdditionsText.installed : (network ? nil : AdditionsText.noNetwork),
-                          marks: installed ? [AdditionsText.installed] : (network ? [] : [AdditionsText.needsNetwork]))
+                          disabledReason: installed ? AdditionsText.installed : (network ? nil : AdditionsText.noNetwork))
         }
     }
 
@@ -328,44 +296,34 @@ struct AdditionsWizardModel {
         return AdditionsPolicy.validPort(p, range: limits.portMin...max(limits.portMin, limits.portMax)) ? p : nil
     }
 
-    /// The plus and minus buttons: one step, kept inside the catalogue's range. A text that is not a port starts at the
-    /// default port.
-    mutating func stepPort(_ delta: Int) {
-        let limits = catalogue?.ssh ?? AdditionsCatalogue.SSHLimits()
-        let low = limits.portMin, high = max(low, limits.portMax)
-        let now = AdditionsPolicy.port(sshPortText) ?? limits.defaultPort
-        sshPortText = String(min(max(now + delta, low), high))
-    }
-
     var sshKeyTrimmed: String { AdditionsPolicy.trimmedKey(sshKey) }
 
     // MARK: Checks
 
+    /// What stops the job, for one page. `account` has the account and the host name.
     func problems(for step: AdditionsStep) -> [String] {
         var out: [String] = []
         switch step {
         case .account:
             if accountMode == .new && !AdditionsPolicy.validUserName(userName) { out.append(AdditionsText.userNameRule) }
             if accountMode != .unchanged {
-                if let p = AdditionsPolicy.passwordProblem(password, confirm: confirm) { out.append(p) }
-                if !sudo && lockRoot { out.append("No one could use root. Allow sudo, or leave root sign-in on.") }
+                if let p = AdditionsPolicy.passwordProblem(password, confirm: password) { out.append(p) }
+                if !sudo && lockRoot { out.append(AdditionsText.sudoOrRoot) }
             }
             if !hostName.isEmpty && !AdditionsPolicy.validHostName(hostName) { out.append(AdditionsText.hostNameRule) }
         case .ssh:
             guard sshEnabled else { break }
             if sshPort == nil { out.append(AdditionsText.portRule) }
             if !sshKeyTrimmed.isEmpty && !AdditionsPolicy.validAuthorizedKey(sshKeyTrimmed) { out.append(AdditionsText.keyRule) }
-            if sshKeyTrimmed.isEmpty && (!sshPasswordLogin || !accountWillHavePassword) {
-                out.append("SSH needs a key or a password. Add a key, or set a password and allow password login.")
-            }
-        case .review:
-            for s in [AdditionsStep.account, .ssh] { out += problems(for: s) }
-            if jobSteps().isEmpty { out.append("There is nothing to do. Go back and choose something.") }
-        default:
+            if sshKeyTrimmed.isEmpty && (!sshPasswordLogin || !accountWillHavePassword) { out.append(AdditionsText.sshNeedsLogin) }
+        case .connect, .applications, .swap, .progress, .done:
             break
         }
         return out
     }
+
+    /// Everything that stops the job, in the order of the pages.
+    var problems: [String] { problems(for: .account) + problems(for: .ssh) }
 
     // MARK: The job
 
@@ -395,7 +353,7 @@ struct AdditionsWizardModel {
 
     /// nil while a step has a problem or there is nothing to do.
     func job(id: String = AdditionsJob.newID()) -> AdditionsJob? {
-        guard blocker == nil, problems(for: .review).isEmpty else { return nil }
+        guard blocker == nil, problems.isEmpty, !jobSteps().isEmpty else { return nil }
         return AdditionsJob(id: id, steps: jobSteps(), rebootAfter: restartsAfter)
     }
 
@@ -429,36 +387,36 @@ struct AdditionsWizardModel {
         jobSteps().map { s in
             switch s {
             case .additionsInstall:
-                return ReviewLine(title: s.title(catalogue), detail: additionsAction == .update ? "Update the guest's tools to the app's version." : "Add the guest's tools the app carries.")
+                return ReviewLine(title: s.title(catalogue), detail: additionsChanges.map(AdditionsUpdate.line).joined(separator: "\n"))
             case let .userSetup(name, password, sudo, autologin, lockRoot):
                 var parts = [password == nil ? "no new password" : "new password"]
                 parts.append(sudo ? "sudo on" : "sudo off")
-                parts.append(autologin ? "signs in automatically" : "sign-in prompt")
-                if lockRoot { parts.append("root sign-in ends") }
+                parts.append(autologin ? "console autologin" : "console login prompt")
+                if lockRoot { parts.append("root locked") }
                 return ReviewLine(title: "Account \(name)", detail: parts.joined(separator: ", "))
             case .hostnameSet(let name):
                 return ReviewLine(title: s.title(catalogue), detail: name)
             case .desktopInstall(let id):
                 let d = catalogue?.desktop(id)
-                if desktopInstalled(id) { return ReviewLine(title: "Use \(d?.title ?? id)", detail: "It is installed. The machine starts it after a restart.") }
-                return ReviewLine(title: s.title(catalogue), detail: d.map { "About \(AdditionsCatalogue.sizeText($0.sizeMB)) to download." } ?? "")
+                if desktopInstalled(id) { return ReviewLine(title: "Switch to \(d?.title ?? id)", detail: "No download") }
+                return ReviewLine(title: s.title(catalogue), detail: d.map { "\(AdditionsCatalogue.sizeText($0.sizeMB)) download" } ?? "")
             case .appsInstall(let ids):
                 // The title names one or two applications: the detail then gives the size, not the same names again.
                 guard ids.count > 2 else {
                     let mb = ids.reduce(0) { $0 + (catalogue?.app($1)?.sizeMB ?? 0) }
-                    return ReviewLine(title: s.title(catalogue), detail: mb > 0 ? "About \(AdditionsCatalogue.sizeText(mb)) to download." : "")
+                    return ReviewLine(title: s.title(catalogue), detail: mb > 0 ? "\(AdditionsCatalogue.sizeText(mb)) download" : "")
                 }
                 return ReviewLine(title: s.title(catalogue), detail: ids.map { catalogue?.app($0)?.title ?? $0 }.joined(separator: ", "))
             case let .sshConfigure(enabled, port, passwordAuth, _, key):
-                guard enabled else { return ReviewLine(title: s.title(catalogue), detail: "SSH stops.") }
-                var parts = ["port \(port)", passwordAuth ? "password login on" : "password login off", "root login off"]
-                if key != nil { parts.append("one key added") }
+                guard enabled else { return ReviewLine(title: s.title(catalogue), detail: "Stops ssh.service") }
+                var parts = ["port \(port)", passwordAuth ? "password login" : "keys only", "no root login"]
+                if key != nil { parts.append("adds 1 key") }
                 return ReviewLine(title: s.title(catalogue), detail: parts.joined(separator: ", "))
             case .systemUpdate:
-                return ReviewLine(title: s.title(catalogue), detail: "Install the updates Debian has. The size is not known.")
+                return ReviewLine(title: s.title(catalogue), detail: "apt-get upgrade")
             case .swapDevice(let remove):
-                let size = swapEstimateMB > 0 ? "Up to \(AdditionsCatalogue.sizeText(Int(swapEstimateMB))) at /dev/vda0" : "At /dev/vda0"
-                return ReviewLine(title: s.title(catalogue), detail: remove.isEmpty ? size + "." : size + ". Removes " + remove.joined(separator: ", ") + ".")
+                let size = swapEstimateMB > 0 ? "/dev/vda0, up to \(AdditionsCatalogue.sizeText(Int(swapEstimateMB)))" : "/dev/vda0"
+                return ReviewLine(title: s.title(catalogue), detail: remove.isEmpty ? size : size + "\nRemoves " + remove.joined(separator: ", "))
             }
         }
     }
@@ -470,50 +428,30 @@ struct AdditionsWizardModel {
         return d + chosenApps.reduce(0) { $0 + $1.sizeMB }
     }
 
-    var estimateText: String? {
-        guard estimateMB > 0 else { return nil }
-        return "About \(AdditionsCatalogue.sizeText(estimateMB)) to download" + (systemUpdate ? ", and the system updates." : ".")
+    /// Under the choices: the download and the room for it.
+    var spaceText: String? {
+        guard let free = caps?.diskFreeMB else { return nil }
+        let room = "\(AdditionsCatalogue.sizeText(free)) free in Linux."
+        return estimateMB > 0 ? "\(AdditionsCatalogue.sizeText(estimateMB)) download. " + room : room
     }
 
-    /// What the person should know before they start. These do not stop the job.
-    var warnings: [String] {
+    var lacksSpace: Bool { caps?.diskFreeMB.map { estimateMB > $0 } ?? false }
+
+    /// What the person should know before the job. These do not stop it.
+    var accountWarnings: [String] {
+        guard accountMode != .unchanged else { return [] }
         var out: [String] = []
-        if accountMode != .unchanged && !autologin && !accountWillHavePassword { out.append(AdditionsText.noPasswordWarning) }
-        if let free = caps?.diskFreeMB, estimateMB > 0, estimateMB > free {
-            out.append("The machine has \(AdditionsCatalogue.sizeText(free)) free. This needs more.")
-        }
-        if let name = accountName, name != AdditionsPolicy.defaultUser { out.append(AdditionsText.tuxMountNote) }
+        if !autologin && !accountWillHavePassword { out.append(AdditionsText.noPasswordWarning) }
+        if accountMode == .new, userName != AdditionsPolicy.defaultUser, !renamesStock { out.append(AdditionsText.tuxMountNote) }
         return out
     }
 
-    // MARK: Overview
-
-    struct Row: Equatable {
-        var label: String
-        var value: String
+    var spaceWarning: String? {
+        guard lacksSpace, let free = caps?.diskFreeMB else { return nil }
+        return AdditionsText.diskShort(free: AdditionsCatalogue.sizeText(free))
     }
 
-    /// What the guest has, for the Overview step.
-    var overviewRows: [Row] {
-        guard let caps else { return [] }
-        var rows: [Row] = []
-        if !caps.hostname.isEmpty { rows.append(Row(label: "Machine name", value: caps.hostname)) }
-        rows.append(Row(label: "Image", value: caps.image == "desktop" ? "Desktop" : "Console"))
-        if caps.desktop != "none" { rows.append(Row(label: "Desktop", value: catalogue?.desktop(caps.desktop)?.title ?? caps.desktop)) }
-        rows.append(Row(label: "Network", value: caps.network ? "On" : "Off"))
-        if let free = caps.diskFreeMB { rows.append(Row(label: "Free disk", value: AdditionsCatalogue.sizeText(free))) }
-        let guest = AdditionsPolicy.guestVersion(caps)
-        let app = versions?.packages["tux-guest"]
-        rows.append(Row(label: "Tuxedo Additions", value: [guest.map { "guest \($0)" }, app.map { "app \($0)" }].compactMap { $0 }.joined(separator: ", ")))
-        if let a = caps.account {
-            let name = a.name ?? AdditionsPolicy.defaultUser
-            rows.append(Row(label: "Account", value: a.exists ? "\(name), \(a.passwordSet ? "has a password" : "no password")" : "none"))
-            rows.append(Row(label: "Console", value: a.autologin == "root" ? "Root shell" : a.autologin == "user" ? "Signs in as the account" : "Sign-in prompt"))
-        }
-        if let ssh = caps.ssh { rows.append(Row(label: "SSH", value: !ssh.installed ? "Not installed" : ssh.enabled ? "On, port \(ssh.port)" : "Off")) }
-        if !caps.ips.isEmpty { rows.append(Row(label: "Addresses", value: caps.ips.joined(separator: ", "))) }
-        return rows
-    }
+    var warnings: [String] { accountWarnings + [spaceWarning].compactMap { $0 } }
 }
 
 /// The model holds the new password. Print, dump, String(reflecting:) and the debugger show whether a password is set,
@@ -530,24 +468,4 @@ extension AdditionsWizardModel: CustomStringConvertible, CustomDebugStringConver
                                 "passwordSet": !password.isEmpty, "sudo": sudo, "autologin": autologin, "lockRoot": lockRoot,
                                 "desktop": desktop ?? "none", "apps": apps.sorted(), "sshEnabled": sshEnabled])
     }
-}
-
-/// How the wizard's tiles fit the screen it is on: a phone, an iPad, a monitor.
-enum AdditionsLayout {
-    /// The smallest width of a tile for GridItem(.adaptive(minimum:)): two columns on a phone, three on a tablet,
-    /// four on a big screen, and wider tiles for larger text. width is the container's.
-    static func tileMinimum(width: CGFloat, textScale: CGFloat = 1) -> CGFloat {
-        let usable = max(width - 2 * margin, 0)
-        let columns: CGFloat = usable < 520 ? 2 : usable < 820 ? 3 : 4
-        let fit = (usable - (columns - 1) * gap) / columns - 1 // a point of room, so rounding keeps the count
-        let wanted = min(max(fit, 140), 260) * min(max(textScale, 1), 1.6)
-        return min(wanted, max(usable, 140))
-    }
-
-    static let margin: CGFloat = 16
-    static let gap: CGFloat = 12
-    static let touchTarget: CGFloat = 44
-    static let primaryTarget: CGFloat = 56
-    /// The widest the text of a page runs.
-    static let maxContent: CGFloat = 960
 }

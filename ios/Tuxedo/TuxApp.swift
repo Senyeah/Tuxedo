@@ -76,16 +76,15 @@ struct RootView: View {
             if let machine = note.object as? VirtualMachine { controller.running = machine }
         }
         #endif
+        #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: Autopilot.additionsDemo)) { note in
-            let arg = note.object as? String
-            let switching = arg == "switch"
-            let step = switching ? AdditionsStep.desktop : arg.flatMap(AdditionsStep.init(rawValue:))
-            demo = AdditionsDemo(request: AdditionsWizardRequest(step: step, intro: step == .account),
-                                 additions: TuxAdditions.demo(switching: switching))
+            demo = AdditionsDebug.wizard(note.object as? String ?? "")
         }
+        .task { if let key = AdditionsDebug.wizardKey { demo = AdditionsDebug.wizard(key) } }
         .fullScreenCover(item: $demo) { d in
             AdditionsWizardView(additions: d.additions, request: d.request, typeCommand: { _ in }, close: { demo = nil })
         }
+        #endif
         .task(id: scenePhase) {
             // Readiness follows the app out to LocalDevVPN and back. It also watches for a debugger (StikDebug can launch
             // Tuxedo before it attaches) and claims the region off the main thread.

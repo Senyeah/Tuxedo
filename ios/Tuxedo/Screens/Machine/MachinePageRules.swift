@@ -103,8 +103,9 @@ enum PageRows {
 
     static func screen(touch: Bool) -> String { touch ? "Touch" : "Pointer" }
 
-    static func additions(caps: AdditionsCaps?, versions: AdditionsVersions?, legacy: Bool) -> String {
+    static func additions(caps: AdditionsCaps?, versions: AdditionsVersions?, legacy: Bool, restart: Bool = false) -> String {
         if legacy || caps?.legacy == true { return "Older machine" }
+        if restart { return "Restart needed" }
         guard let caps else { return "No report yet" }
         if AdditionsPolicy.guestVersion(caps) == nil { return "Not installed" }
         return AdditionsPolicy.updateAvailable(caps, versions: versions) ? "Update available" : "Up to date"

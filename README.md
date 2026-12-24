@@ -32,7 +32,7 @@ A machine has 1 to 6 CPUs and 1 to 16 GB of memory. The network is user-mode NAT
   <img src="docs/screenshots/wizard-desktop.png" alt="The wizard's Desktop step, with labwc, KDE Plasma and Xfce" width="300">
 </p>
 
-A fresh image is a bare Debian with a `tux` user and no password. "Insert Tuxedo Additions CD" in a machine's Details works like VirtualBox's Guest Additions disc. A read-only folder appears in the guest, and a wizard opens in the app. It asks for an account (name, password, sudo, automatic sign-in), a desktop, applications from a list of 23, and whether you want an SSH server. Nothing happens until you press Start on the Review page. Then an agent in the guest does the work as root while the app shows each step.
+A fresh image is a bare Debian with a `tux` user and no password. "Insert CD" on a machine's Tuxedo Additions page works like VirtualBox's Guest Additions disc. A read-only folder appears in the guest. "Configure Linux…" opens a wizard in the app. It asks for an account (name, password, sudo, automatic sign-in), a desktop, applications from a list of 23, and whether you want an SSH server. Nothing happens until you press Run Job. Then an agent in the guest does the work as root while the app shows each step.
 
 The agent cannot be told to run a command. A job is a list of action names from the media's `actions.json`, each with parameters the agent checks, and the guest verifies the media's signature against a key it already holds before it starts the agent at all. Your password goes to `chpasswd` once and is not stored or logged.
 
@@ -151,8 +151,8 @@ That leaves an ad-hoc signed `Tuxedo.ipa` on the Desktop for SideStore or AltSto
 
 1. In Settings, under Linux images, paste a catalogue address. The project's own catalogue is at `https://walkies.site/tux-linux-catalogue/linux-images.json`.
 2. Open Install, pick the console or the desktop image, and choose a disk size and memory.
-3. Start the machine, open Details and choose "Insert Tuxedo Additions CD".
-4. Go through the wizard and press Start on the Review page.
+3. Start the machine, open its Tuxedo Additions page and choose "Configure Linux…".
+4. Choose what to set up and press Run Job.
 
 If you would sooner make your own image, [tools/linux/README.md](tools/linux/README.md) builds the firmware and both images from nothing.
 

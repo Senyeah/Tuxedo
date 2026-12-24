@@ -66,15 +66,15 @@ struct AdditionsJob: CustomStringConvertible, CustomDebugStringConvertible, Cust
         func title(_ catalogue: AdditionsCatalogue?) -> String {
             switch self {
             case .additionsInstall: return "Install Tuxedo Additions"
-            case .userSetup: return "Set up the account"
-            case .hostnameSet: return "Set the machine name"
-            case .desktopInstall(let id): return "Set up \(catalogue?.desktop(id)?.title ?? id)"
+            case .userSetup: return "Configure the account"
+            case .hostnameSet: return "Set the host name"
+            case .desktopInstall(let id): return "Install \(catalogue?.desktop(id)?.title ?? id)"
             case .appsInstall(let ids):
                 let names = ids.map { catalogue?.app($0)?.title ?? $0 }
                 return ids.count <= 2 ? "Install " + names.joined(separator: " and ") : "Install \(ids.count) applications"
-            case .sshConfigure(let enabled, _, _, _, _): return enabled ? "Set up SSH" : "Turn SSH off"
-            case .systemUpdate: return "Update the system"
-            case .swapDevice: return "Set up the swap disk"
+            case .sshConfigure(let enabled, _, _, _, _): return enabled ? "Configure SSH" : "Turn off SSH"
+            case .systemUpdate: return "Upgrade Debian packages"
+            case .swapDevice: return "Configure the swap disk"
             }
         }
     }

@@ -978,6 +978,15 @@ class Jobs(Case):
             self.assertIn(word, m.lower())
             self.assertEqual(self.runner.called("sh")[0].argv, ["sh", str(ADD / "install")])
 
+    def test_additions_install_names_a_held_package_lock(self):
+        for text in ("E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 77 (apt-get)\n",
+                     "dpkg: error: dpkg frontend lock was locked by another process with pid 77\n"):
+            self.setUp_again()
+            self.make_root(tux_user=True)
+            self.runner.when(["sh"], rc=1, out=text)
+            self.run_job([{"action": "additions.install"}])
+            self.assertEqual(self.final()[0], ("failed", "Another program is using the package manager"))
+
     def test_log_events_are_chunked(self):
         self.make_root(tux_user=True)
         big = "".join("line %05d é€\n" % i for i in range(1200))

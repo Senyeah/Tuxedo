@@ -1098,7 +1098,7 @@ test-folder-policy: $(B)/test_folder_policy
 .PHONY: test-folder-policy
 
 # Tuxedo Additions in the app: version order, checks on input, events, job JSON, the wizard's rules, the reserved folder name.
-$(B)/test_additions_policy: ios/Tuxedo/MachineModel.swift ios/Tuxedo/FolderPolicy.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift ios/Tuxedo/AdditionsWizardModel.swift tests/test_additions_policy.swift | $(B)
+$(B)/test_additions_policy: ios/Tuxedo/MachineModel.swift ios/Tuxedo/FolderPolicy.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift ios/Tuxedo/AdditionsWizardModel.swift ios/Tuxedo/AdditionsUpdate.swift tests/test_additions_policy.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-additions-policy: $(B)/test_additions_policy
@@ -1106,7 +1106,7 @@ test-additions-policy: $(B)/test_additions_policy
 .PHONY: test-additions-policy
 
 # New Machine assistant: the two pages' rules, the first-start plan on the machine record, the saved-password sweep rule.
-$(B)/test_new_machine: ios/Tuxedo/NewMachineModel.swift ios/Tuxedo/FirstBootRules.swift ios/Tuxedo/MachineModel.swift ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/MemoryAmount.swift ios/Tuxedo/GuestMemoryRule.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift ios/Tuxedo/AdditionsWizardModel.swift ios/Tuxedo/FolderPolicy.swift ios/Tuxedo/InstallingModel.swift ios/Tuxedo/RangedDownload.swift ios/Tuxedo/LinuxDownload.swift tests/test_new_machine.swift | $(B)
+$(B)/test_new_machine: ios/Tuxedo/NewMachineModel.swift ios/Tuxedo/FirstBootRules.swift ios/Tuxedo/MachineModel.swift ios/Tuxedo/LinuxCatalogue.swift ios/Tuxedo/InstallQueue.swift ios/Tuxedo/MemoryAmount.swift ios/Tuxedo/GuestMemoryRule.swift ios/Tuxedo/AdditionsPolicy.swift ios/Tuxedo/AdditionsEvents.swift ios/Tuxedo/AdditionsJob.swift ios/Tuxedo/AdditionsCatalogue.swift ios/Tuxedo/AdditionsWizardModel.swift ios/Tuxedo/AdditionsUpdate.swift ios/Tuxedo/FolderPolicy.swift ios/Tuxedo/InstallingModel.swift ios/Tuxedo/RangedDownload.swift ios/Tuxedo/LinuxDownload.swift tests/test_new_machine.swift | $(B)
 	xcrun --sdk macosx swiftc -parse-as-library $^ -o $@
 
 test-new-machine: $(B)/test_new_machine

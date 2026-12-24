@@ -23,6 +23,7 @@ struct AdditionsPolicyTests {
         jobEnds()
         try catalogueAndVersions()
         wizard()
+        update()
         passwordHygiene()
         trigger()
         try savedReport()
@@ -275,7 +276,7 @@ struct AdditionsPolicyTests {
         check("job ids", id.hasPrefix("j-") && id.count == 10 && id != AdditionsJob.newID())
         check("the account's name and index", job.accountName == "tux" && job.accountStepIndex == 1
               && AdditionsJob(id: "x", steps: [.systemUpdate]).accountName == nil)
-        check("step titles", steps[3].title(catalogue) == "Set up Tuxedo desktop (labwc)" && steps[4].title(catalogue) == "Install Firefox and git"
+        check("step titles", steps[3].title(catalogue) == "Install Tuxedo desktop (labwc)" && steps[4].title(catalogue) == "Install Firefox and git"
               && AdditionsJob.Step.appsInstall(ids: ["a", "b", "c"]).title(nil) == "Install 3 applications")
     }
 
@@ -480,7 +481,7 @@ struct AdditionsPolicyTests {
               && !AdditionsPolicy.leavesAccountUnset(job: nil, caps: report { $0.caps.account?.configured = true }.caps)
               && !AdditionsPolicy.leavesAccountUnset(job: nil, caps: report { $0.caps.account = nil }.caps)
               && !AdditionsPolicy.leavesAccountUnset(job: nil, caps: nil))
-        check("texts", AdditionsText.noAnswer == "The guest did not answer." && AdditionsText.notInThisApp == "This build has no Additions media.")
+        check("texts", AdditionsText.noAnswer == "The agent did not answer." && AdditionsText.notInThisApp == "This build has no Additions media.")
     }
 
     // MARK: The bundled files
@@ -500,19 +501,19 @@ struct AdditionsPolicyTests {
 
     // MARK: The wizard
 
-    static func model(_ edit: (inout AdditionsCaps) -> Void = { _ in }, start: AdditionsStep? = nil, intro: Bool = false) -> AdditionsWizardModel {
+    static func model(_ edit: (inout AdditionsCaps) -> Void = { _ in }, start: AdditionsStep? = nil) -> AdditionsWizardModel {
         var caps = report().caps
         edit(&caps)
-        return AdditionsWizardModel(caps: caps, versions: versionSet, catalogue: catalogue, start: start, intro: intro)
+        return AdditionsWizardModel(caps: caps, versions: versionSet, catalogue: catalogue, start: start)
     }
 
     static func swapWizard() {
         let old = AdditionsSwap.Device(path: "/swapfile", kind: "file", sizeMB: 8191, usedMB: 868, active: true, fstab: true)
         let zram = AdditionsSwap.Device(path: "/dev/zram0", kind: "zram", sizeMB: 2048, active: true)
         var m = model()
-        check("swap: an agent with no swap report has no Swap page", !m.flow.contains(.swap))
+        check("swap: an agent with no swap report has no Swap page", m.pages == [.applications, .ssh] && m.showsDesktops)
         m = model { $0.swap = AdditionsSwap(devices: [old, zram]) }
-        check("swap: the page is there before Review", m.flow.suffix(2) == [.swap, .review])
+        check("swap: the page is there", m.pages == [.applications, .ssh, .swap] && m.summary(.swap) == "Off")
         check("swap: off by default, and no step", !m.swapDisk && !m.jobSteps().contains { $0.action == "swap.device" })
         check("swap: the old file is offered for removal, zram is not", m.swapRemove == ["/swapfile"])
         m.swapDisk = true
@@ -536,9 +537,14 @@ struct AdditionsPolicyTests {
         swapWizard()
         // Connect waits for the first report.
         var m = AdditionsWizardModel(caps: nil, versions: versionSet, catalogue: catalogue)
-        check("no report: connect only", m.step == .connect && m.flow.first == .connect && m.overviewRows.isEmpty)
+        check("no report: connect only", m.step == .connect && m.path.isEmpty && m.job() == nil)
         m.update(report: report())
-        check("a report moves on from connect", m.step == .overview && !m.flow.contains(.connect))
+        check("a report moves on from connect", m.step == .account)
+        m = AdditionsWizardModel(caps: nil, versions: versionSet, catalogue: catalogue, start: .ssh)
+        check("opened for SSH: connect first, the page after", m.step == .connect && m.path == [.ssh])
+        m.update(report: report())
+        check("then the SSH page over the choices", m.step == .account && m.path == [.ssh])
+        check("opened for the account: the choices", model(start: .account).step == .account && model(start: .account).path.isEmpty)
 
         // Defaults from the caps: the account tux exists with no password and is not set up.
         m = model()
@@ -546,7 +552,7 @@ struct AdditionsPolicyTests {
               && m.sudo && m.autologin && m.lockRoot && !m.accountWillHavePassword)
         check("account modes", m.accountModes == [.existing, .new, .unchanged])
         check("defaults: additions on, nothing else", m.installAdditions && m.desktop == nil && m.apps.isEmpty && !m.systemUpdate && !m.sshEnabled && m.sshPortText == "22")
-        check("flow", m.flow == [.overview, .account, .additions, .desktop, .applications, .ssh, .review])
+        check("page values", m.summary(.applications) == "None" && m.summary(.ssh) == "Off" && m.showsAdditions)
         m = model { $0.account = AdditionsAccount(name: "tux", uid: 1000, exists: false, configured: false) }
         check("no account: make one named tux", m.accountMode == .new && m.userName == "tux" && m.existingName == nil && m.accountModes == [.new, .unchanged])
         m = model { $0.account = AdditionsAccount(name: "bob", uid: 1000, exists: true, passwordSet: true, configured: true, sudo: false, autologin: "none") }
@@ -556,12 +562,12 @@ struct AdditionsPolicyTests {
 
         // Skip rules.
         m = model { $0.installed = versionSet.packages }
-        check("additions up to date: step skipped", !m.flow.contains(.additions) && m.additionsAction == .none && !m.installAdditions)
+        check("additions up to date: step skipped", !m.showsAdditions && m.additionsAction == .none && !m.installAdditions)
         var noDkms = versionSet.packages
         noDkms["tux-codec-dkms"] = nil
         m = model { $0.installed = noDkms }
         check("an up-to-date guest with no tux-codec-dkms: no step, no action",
-              m.additionsAction == .none && !m.flow.contains(.additions) && !m.installAdditions && m.additionsChanges.isEmpty
+              m.additionsAction == .none && !m.showsAdditions && !m.installAdditions && m.additionsChanges.isEmpty
               && !m.jobSteps().contains(.additionsInstall))
         m = model { $0.installed = noDkms.merging(["tux-ffmpeg": "9.0.2-tux2"]) { $1 } }
         check("one older package: update, and only that row", m.additionsAction == .update
@@ -575,17 +581,17 @@ struct AdditionsPolicyTests {
         let required = AdditionsWizardModel(caps: { var c = report().caps; c.installed = ["tux-guest": "1.11.0"]; return c }(), versions: strict, catalogue: catalogue)
         check("a media that makes it required: install", required.additionsAction == .install)
         m = model { $0.installed = ["tux-guest": "1.11.0"] }
-        check("missing packages: install", m.additionsAction == .install && m.flow.contains(.additions))
+        check("missing packages: install", m.additionsAction == .install && m.showsAdditions)
         check("older packages: update", model().additionsAction == .update)
         m = model { $0.desktop = "xfce"; $0.desktops = ["xfce"] }
-        check("a desktop is there: the step stays, to switch", m.flow.contains(.desktop))
-        check("the desktop in use is marked and cannot be picked", m.desktopChoices.first { $0.id == "xfce" }?.disabledReason == AdditionsText.current
-              && m.desktopChoices.first { $0.id == "xfce" }?.marks == [AdditionsText.current])
-        check("keep names the desktop", m.desktopChoices.first?.title == "Keep Xfce")
+        check("a desktop is there: the choice stays, to switch", m.showsDesktops)
+        check("the desktop in use is the first choice and not listed twice", m.desktopChoices.map(\.id) == ["console", "labwc", "plasma"]
+              && m.desktopChoices[0].title == "Xfce" && m.desktopChoices[0].detail == AdditionsText.current && m.desktopChoices[0].selected)
+        check("no desktop: the console is the first choice", model().desktopChoices[0].title == "Console" && model().desktopChoices.count == 4)
         m = model { $0.desktop = "labwc"; $0.desktops = ["labwc", "plasma"]; $0.network = false }
         let plasma = m.desktopChoices.first { $0.id == "plasma" }
         check("an installed desktop is a pick with no download, also with no network", plasma?.disabledReason == nil && plasma?.sizeMB == 0
-              && plasma?.marks == [AdditionsText.installed])
+              && plasma?.detail == AdditionsText.installed)
         m.chooseDesktop("plasma")
         check("it is chosen with no network", m.desktop == "plasma" && m.jobSteps().map(\.action).contains("desktop.install"))
         m.update(report: report { $0.caps.desktop = "labwc"; $0.caps.desktops = ["labwc", "plasma"]; $0.caps.network = false })
@@ -594,30 +600,13 @@ struct AdditionsPolicyTests {
         m.restartAfter = false
         check("the switch turns the restart off", m.needsRestart && !m.restartsAfter && m.job()?.rebootAfter == false)
         check("no desktop in the job: no restart", { let n = model(); return !n.needsRestart && !n.restartsAfter && n.job()?.rebootAfter == false }())
-        check("an installed desktop in the review", m.reviewLines.contains { $0.title == "Use KDE Plasma" })
+        check("an installed desktop in the review", m.reviewLines.contains { $0.title == "Switch to KDE Plasma" })
         m = model { $0.desktop = "labwc"; $0.desktops = ["labwc"] }
         check("a report with no desktops list takes the desktop", { var c = AdditionsCaps(); c.desktop = "labwc"
             let d = try? JSONDecoder().decode(AdditionsCaps.self, from: Data(#"{"desktop":"labwc"}"#.utf8)); _ = c; return d?.desktops == ["labwc"] }())
-        check("no versions: no additions step", AdditionsWizardModel(caps: report().caps, versions: nil, catalogue: catalogue).flow.contains(.additions) == false)
+        check("no versions: no additions step", AdditionsWizardModel(caps: report().caps, versions: nil, catalogue: catalogue).showsAdditions == false)
         check("no catalogue: no desktop or apps step", { let w = AdditionsWizardModel(caps: report().caps, versions: versionSet, catalogue: nil)
-            return !w.flow.contains(.desktop) && !w.flow.contains(.applications) && w.flow.contains(.ssh) }())
-
-        // Next and back.
-        m = model()
-        check("next and back", m.next == .account && m.back == nil)
-        m.goNext()
-        check("goNext", m.step == .account && m.back == .overview && m.next == .additions)
-        m.goBack()
-        check("goBack", m.step == .overview && m.back == nil)
-        m.step = .review
-        check("review has no next", m.next == nil && !m.canGoNext)
-
-        // The account prompt opens at Account with the question.
-        m = model(start: .account, intro: true)
-        check("intro at account", m.step == .account && m.showsIntro && m.back == nil)
-        m.acceptIntro()
-        check("intro accepted", !m.showsIntro && m.back == .overview)
-        check("no intro without a report", !AdditionsWizardModel(caps: nil, start: .account, intro: true).showsIntro)
+            return !w.showsDesktops && w.pages == [.ssh] }())
 
         // No network turns the options off, with a reason.
         m = model { $0.network = false }
@@ -650,7 +639,6 @@ struct AdditionsPolicyTests {
         // The job from the choices, in the agent's order.
         m = model()
         m.password = "pw"
-        m.confirm = "pw"
         m.hostName = "tuxbox"
         m.chooseDesktop("labwc")
         m.toggleApp("firefox")
@@ -664,14 +652,14 @@ struct AdditionsPolicyTests {
         check("job ssh", j.steps[5] == .sshConfigure(enabled: true, port: 22, passwordAuth: false, rootLogin: false, authorizedKey: key))
         check("job id", j.id == "j-test" && m.job()?.id.hasPrefix("j-") == true)
         m.jobStarted()
-        check("job started: the password leaves the model", m.password == "" && m.confirm == "" && m.step == .progress)
+        check("job started: the password leaves the model", m.password == "" && m.path.isEmpty && m.step == .progress)
         m.jobFinished()
         check("job finished", m.step == .done)
 
         m = model()
         m.accountMode = .unchanged
         m.installAdditions = false
-        check("nothing to do", m.jobSteps().isEmpty && m.job() == nil && m.problems(for: .review).contains { $0.contains("nothing to do") })
+        check("nothing to do", m.jobSteps().isEmpty && m.job() == nil && m.problems.isEmpty && m.reviewLines.isEmpty)
         m.accountMode = .new
         m.userName = "bob"
         m.autologin = false
@@ -690,15 +678,13 @@ struct AdditionsPolicyTests {
         m = model()
         m.accountMode = .new
         m.userName = "Bad Name"
-        m.step = .account
-        check("bad user name blocks the account step", m.problems(for: .account).contains(AdditionsText.userNameRule) && !m.canGoNext)
+        check("bad user name blocks the job", m.problems(for: .account).contains(AdditionsText.userNameRule) && m.job() == nil)
         m.userName = "bob"
+        m.password = "a\nb"
+        check("a password with a line break blocks", m.problems(for: .account) == [AdditionsText.passwordControl] && m.job() == nil)
         m.password = "a"
-        m.confirm = "b"
-        check("password mismatch blocks", m.problems(for: .account) == [AdditionsText.passwordMismatch])
-        m.confirm = "a"
         m.sudo = false
-        check("no sudo and no root", m.problems(for: .account).count == 1 && m.problems(for: .account)[0].contains("No one could use root"))
+        check("no sudo and no root", m.problems(for: .account) == [AdditionsText.sudoOrRoot])
         m.lockRoot = false
         check("no sudo, root left on: fine", m.problems(for: .account).isEmpty)
         m.hostName = "Bad_Host"
@@ -711,7 +697,6 @@ struct AdditionsPolicyTests {
         m.sshEnabled = true
         check("ssh with no key and no password is a lock-out", m.problems(for: .ssh).count == 1)
         m.password = "pw"
-        m.confirm = "pw"
         check("ssh with a password login is fine", m.problems(for: .ssh).isEmpty)
         m.sshPasswordLogin = false
         check("ssh with password login off needs a key", m.problems(for: .ssh).count == 1)
@@ -731,87 +716,212 @@ struct AdditionsPolicyTests {
         m.sshPasswordLogin = false
         check("a key makes password login optional", m.problems(for: .ssh).isEmpty)
         m.sshPortText = "0"
-        check("review gathers problems", m.problems(for: .review).contains(AdditionsText.portRule) && m.job() == nil)
-
-        // The port buttons.
-        m = model()
-        m.stepPort(1)
-        check("port plus", m.sshPortText == "23")
-        m.stepPort(-2)
-        check("port minus", m.sshPortText == "21")
-        m.sshPortText = "1"
-        m.stepPort(-1)
-        check("port stops at 1", m.sshPortText == "1")
-        m.sshPortText = "65535"
-        m.stepPort(1)
-        check("port stops at 65535", m.sshPortText == "65535")
-        m.sshPortText = "abc"
-        m.stepPort(1)
-        check("a bad text starts at the default port", m.sshPortText == "23")
-        check("the buttons are 44 pt", AdditionsLayout.touchTarget >= 44)
+        check("the problems of every page stop the job", m.problems == [AdditionsText.portRule] && m.job() == nil)
 
         // The review.
         m = model()
         m.password = "secret-pw"
-        m.confirm = "secret-pw"
         m.chooseDesktop("plasma")
         m.toggleApp("firefox")
         m.toggleApp("vlc")
         m.systemUpdate = true
         let lines = m.reviewLines
-        check("review lines", lines.map(\.title) == ["Install Tuxedo Additions", "Account tux", "Set up KDE Plasma", "Install Firefox and VLC", "Update the system"])
+        check("review lines", lines.map(\.title) == ["Install Tuxedo Additions", "Account tux", "Install KDE Plasma", "Install Firefox and VLC", "Upgrade Debian packages"])
         check("review of applications: no repeat of the title",
-              lines[3].detail == "About 140 MB to download." && !lines[3].title.contains(lines[3].detail))
+              lines[3].detail == "140 MB download" && !lines[3].title.contains(lines[3].detail))
         m.toggleApp("chromium")
         let three = m.reviewLines[3]
         check("review of many applications names them", three.title == "Install 3 applications" && three.detail == "Firefox, Chromium, VLC")
         m.toggleApp("chromium")
-        check("review account detail", lines[1].detail == "new password, sudo on, signs in automatically, root sign-in ends")
+        check("review account detail", lines[1].detail == "new password, sudo on, console autologin, root locked")
         check("review has no password", !lines.contains { $0.title.contains("secret-pw") || $0.detail.contains("secret-pw") })
-        check("estimate", m.estimateMB == 1640 && m.estimateText == "About 1.6 GB to download, and the system updates.")
+        check("estimate", m.estimateMB == 1640 && m.spaceText == "1.6 GB download. 1.8 GB free in Linux.")
         check("no disk warning when it fits", m.warnings.isEmpty)
         m.chooseDesktop(AdditionsWizardModel.keepConsoleID)
         check("estimate without a desktop", m.estimateMB == 140)
         m = model { $0.diskFreeMB = 100 }
         m.chooseDesktop("plasma")
-        check("not enough disk", m.warnings.contains("The machine has 100 MB free. This needs more."))
+        check("not enough disk", m.warnings == [AdditionsText.diskShort(free: "100 MB")] && m.lacksSpace)
         m = model()
         m.autologin = false
         check("no password and no auto-login warns", m.warnings.contains(AdditionsText.noPasswordWarning))
         m.password = "x"
-        m.confirm = "x"
         check("a password ends the warning", !m.warnings.contains(AdditionsText.noPasswordWarning))
         m = model()
         m.accountMode = .new
         m.userName = "bob"
-        check("another name warns about ~/Tux", m.warnings.contains(AdditionsText.tuxMountNote))
+        check("the stock tux becomes the new account: ~/Tux moves with it", m.renamesStock && m.warnings.isEmpty)
+        m = model { $0.account?.passwordSet = true }
+        m.accountMode = .new
+        m.userName = "bob"
+        check("another account beside tux warns about ~/Tux", !m.renamesStock && m.warnings == [AdditionsText.tuxMountNote])
         m = model { $0.network = false }
-        check("no estimate without a network", m.estimateText == nil)
+        check("no estimate without a network", m.estimateMB == 0 && m.spaceText == "1.8 GB free in Linux.")
 
         // What blocks the wizard.
         m = model { $0.legacy = true }
-        check("a legacy guest blocks", m.blocker == AdditionsText.legacyGuest && !m.canGoNext && m.job() == nil)
+        check("a legacy guest blocks", m.blocker == AdditionsText.legacyGuest && m.job() == nil)
         m = AdditionsWizardModel(caps: report().caps, guestProtocol: 2, versions: versionSet, catalogue: catalogue)
-        check("another protocol blocks", m.blocker == AdditionsText.protocolOld && !m.canGoNext)
+        check("another protocol blocks", m.blocker == AdditionsText.protocolOld)
         m.update(report: report())
-        check("a report with the right protocol ends the block", m.blocker == nil && m.canGoNext)
+        check("a report with the right protocol ends the block", m.blocker == nil && m.job() != nil)
         check("no report, no block", AdditionsWizardModel().blocker == nil)
 
-        // The layout.
-        let tile = AdditionsLayout.tileMinimum
-        check("phone: two columns", Int((390 - 32 + 12) / (tile(390, 1) + 12)) == 2)
-        check("tablet: three columns", Int((820 - 32 + 12) / (tile(820, 1) + 12)) == 3)
-        check("wide: four columns at the content width", Int((960 - 32 + 12) / (tile(960, 1) + 12)) == 4)
-        check("tiles are not under 140 pt, and larger text makes them wider", tile(300, 1) >= 140 && tile(390, 1.6) > tile(390, 1))
-        check("a tile fits a narrow row", tile(200, 1.6) <= max(200 - 32, 140) && tile(0, 1) >= 140)
-        check("touch targets", AdditionsLayout.touchTarget >= 44 && AdditionsLayout.primaryTarget >= 56)
-
-        // The overview.
-        let rows = model().overviewRows
-        check("overview rows", rows.contains(.init(label: "Network", value: "On")) && rows.contains(.init(label: "Free disk", value: "1.8 GB"))
-              && rows.contains(.init(label: "Tuxedo Additions", value: "guest 1.10.2, app 1.11.0"))
+        // What the Additions page shows of Linux.
+        let rows = AdditionsPolicy.guestRows(report().caps, catalogue: catalogue)
+        check("guest rows", rows.contains(.init(label: "Network", value: "10.0.2.15")) && rows.contains(.init(label: "Free Disk", value: "1.8 GB"))
               && rows.contains(.init(label: "Account", value: "tux, no password")) && rows.contains(.init(label: "Console", value: "Root shell"))
-              && rows.contains(.init(label: "Addresses", value: "10.0.2.15")) && rows.contains(.init(label: "SSH", value: "Not installed")))
+              && rows.contains(.init(label: "SSH", value: "Not installed")) && rows.contains(.init(label: "Desktop", value: "None")))
+    }
+
+    // MARK: The update
+
+    static func update() {
+        let before = report()
+        let after = report { $0.caps.installed = versionSet.packages }
+        func state(_ r: AdditionsReport?, n: Int = 0, inserted: Bool = false) -> AdditionsState {
+            var s = AdditionsState()
+            s.report = r
+            s.n = n
+            s.inserted = inserted
+            return s
+        }
+        func reported(_ r: AdditionsReport, _ n: Int) -> AdditionsReport { var r = r; r.n = n; return r }
+        /// An update whose job is out.
+        func running() -> (AdditionsUpdate, AdditionsState) {
+            var s = state(reported(before, 0))
+            var u = AdditionsUpdate(target: 1, state: s, versions: versionSet)
+            s = state(reported(before, 1), n: 1, inserted: true)
+            _ = u.advance(s, versions: versionSet, makeID: { "j-up" })
+            s.beginJob(id: "j-up")
+            return (u, s)
+        }
+
+        // The good way.
+        var s = state(reported(before, 0))
+        var u = AdditionsUpdate(target: 1, state: s, versions: versionSet)
+        check("update: what changes, as numbers", u.changes.map(AdditionsUpdate.line) == ["tux-ffmpeg 9.0.2-tux2 → 9.0.2-tux10", "tux-guest 1.10.2 → 1.11.0"])
+        check("update: no job before the agent of this insert reports", u.advance(s, versions: versionSet) == nil && u.phase == .agent)
+        s.inserted = true
+        s.n = 1
+        check("update: a report of the boot is not the agent's", u.advance(s, versions: versionSet) == nil && u.phase == .agent)
+        s.report = reported(before, 1)
+        let effect = u.advance(s, versions: versionSet, makeID: { "j-up" })
+        check("update: the job goes out once", effect == .send(.init(id: "j-up")) && u.phase == .install && u.advance(s, versions: versionSet) == nil)
+        check("update: the job is one step with no password", AdditionsUpdateJob(id: "j-up").job.json() == #"{"id":"j-up","steps":[{"action":"additions.install"}]}"#)
+        s.beginJob(id: "j-up")
+        s.apply(jobFeed([(1, ackText("j-up")), (2, stepText("j-up", 0, "running"))]))
+        check("update: runs", u.advance(s, versions: versionSet) == nil && u.active)
+        s.inserted = true
+        s.report = after
+        s.apply(.done(job: "j-up", ok: true, reboot: false, info: .init()))
+        _ = u.advance(s, versions: versionSet)
+        check("update: done", u.outcome == .updated && !u.active && u.failure == nil)
+
+        // Nothing to do.
+        s = state(reported(after, 2), n: 2, inserted: true)
+        u = AdditionsUpdate(target: 2, state: s, versions: versionSet)
+        check("update: current packages need no job", u.advance(s, versions: versionSet) == nil && u.outcome == .upToDate && u.jobID == nil)
+
+        // The faults.
+        var (r, rs) = running()
+        r.machineStopped()
+        check("update: the machine stopped", r.failure == .machineStopped)
+        rs.report = after
+        rs.apply(.done(job: "j-up", ok: true, reboot: false, info: .init()))
+        check("update: nothing changes that end", r.advance(rs, versions: versionSet) == nil && r.failure == .machineStopped)
+        u.machineStopped()
+        check("update: a finished one stays finished", u.outcome == .upToDate)
+
+        (r, rs) = running()
+        rs.apply(.step(job: "j-up", index: 0, status: .failed, message: "The disk is full", code: "no_space"))
+        rs.apply(.done(job: "j-up", ok: false, reboot: false, info: .init()))
+        _ = r.advance(rs, versions: versionSet)
+        check("update: the step failed", r.failure == .step(message: "The disk is full", code: "no_space")
+              && AdditionsUpdate.reason(r.failure!) == "The disk is full.")
+
+        (r, rs) = running()
+        rs.apply(.step(job: "j-up", index: 0, status: .ok, message: ""))
+        rs.apply(.done(job: "j-up", ok: true, reboot: false, info: .init()))
+        _ = r.advance(rs, versions: versionSet)
+        if case .unchanged(let left)? = r.failure { check("update: a good job that changed nothing is a failure", left.count == 2) } else { check("update: unchanged", false) }
+
+        (r, rs) = running()
+        rs.apply(.step(job: "j-up", index: 0, status: .failed, message: "Cancelled", code: "cancelled"))
+        rs.apply(.done(job: "j-up", ok: false, reboot: false, info: .init()))
+        _ = r.advance(rs, versions: versionSet)
+        check("update: cancelled while it ran", r.failure == .cancelled)
+
+        (r, rs) = running()
+        rs.abandon(.noAnswer)
+        _ = r.advance(rs, versions: versionSet)
+        check("update: the agent never took the job", r.failure == .silent)
+        r.tick()
+        check("update: no second job after one was sent", r.advance(rs, versions: versionSet) == nil && r.failure == .silent)
+
+        // The guest's tux-guest has no agent.
+        s = state(nil, n: 1, inserted: true)
+        u = AdditionsUpdate(target: 1, state: s, versions: versionSet)
+        for _ in 1..<AdditionsUpdate.firstReportLimit { u.tick() }
+        check("update: it waits for the first report", u.phase == .agent)
+        u.tick()
+        check("update: no report at all: an old guest", u.failure == .noAgent)
+        s.report = reported(before, 1)
+        check("update: the command worked, so the update goes on", u.advance(s, versions: versionSet) != nil && u.phase == .install)
+        s = state(reported(before, 0))
+        u = AdditionsUpdate(target: 1, state: s, versions: versionSet)
+        for _ in 0..<AdditionsUpdate.firstReportLimit { u.tick() }
+        check("update: a guest that reported before gets longer", u.phase == .agent)
+        for _ in AdditionsUpdate.firstReportLimit..<AdditionsUpdate.agentLimit { u.tick() }
+        check("update: and then it is silent", u.failure == .silent)
+
+        // The media.
+        s.badMedia = "bad signature"
+        u = AdditionsUpdate(target: 1, state: s, versions: versionSet)
+        _ = u.advance(s, versions: versionSet)
+        check("update: the launcher refused the media", u.failure == .refused("bad signature"))
+        check("update: no media", AdditionsUpdate(failed: .media("x"), state: s, versions: nil).failure == .media("x"))
+        s = state(reported(before, 1), n: 1, inserted: true)
+        s.report?.protocolVersion = 2
+        u = AdditionsUpdate(target: 1, state: s, versions: versionSet)
+        check("update: another protocol gets no job", u.advance(s, versions: versionSet) == nil && u.failure == .refused(AdditionsText.protocolOld))
+        (r, _) = running()
+        r.notSent("E2BIG")
+        check("update: the engine refused the job", r.failure == .notSent("E2BIG"))
+        u = AdditionsUpdate(target: 1, state: s, versions: versionSet)
+        u.cancelledBeforeJob()
+        check("update: cancelled before the job", u.failure == .cancelled)
+
+        // Restart.
+        let old = before.caps.installed, new = after.caps.installed
+        check("restart: tux-guest changed since the boot", AdditionsPolicy.restartNeeded(booted: old, now: new))
+        check("restart: not for a library alone", !AdditionsPolicy.restartNeeded(booted: ["tux-guest": "1", "tux-ffmpeg": "1"], now: ["tux-guest": "1", "tux-ffmpeg": "2"]))
+        check("restart: not with no change, no report, or a package in the middle of an install",
+              !AdditionsPolicy.restartNeeded(booted: new, now: new) && !AdditionsPolicy.restartNeeded(booted: nil, now: new)
+              && !AdditionsPolicy.restartNeeded(booted: old, now: [:]))
+
+        // The page.
+        func page(_ edit: (inout AdditionsPageState.Facts) -> Void) -> AdditionsPageState {
+            var f = AdditionsPageState.Facts()
+            f.versions = versionSet
+            f.caps = before.caps
+            edit(&f)
+            return .of(f)
+        }
+        check("page: update available", page { _ in } == .available)
+        check("page: up to date", page { $0.caps = after.caps } == .upToDate)
+        check("page: no report", page { $0.caps = nil } == .noReport)
+        check("page: no media", page { $0.hasMedia = false } == .noMedia)
+        check("page: legacy", page { $0.legacy = true } == .legacy && page { $0.caps?.legacy = true } == .legacy)
+        check("page: updating comes before the versions", page { $0.update = running().0 } == .updating)
+        check("page: restart", page { $0.caps = after.caps; $0.restartNeeded = true } == .restart)
+        check("page: a failure stays", page { $0.update = r } == .failed)
+        check("page: a guest whose tux-guest is half installed can update", page { $0.caps?.installed["tux-guest"] = nil } == .available)
+        check("page: Update needs a running machine, the media and no other job",
+              AdditionsPageState.updateBlocker(running: true, hasMedia: true, jobRunning: false) == nil
+              && AdditionsPageState.updateBlocker(running: false, hasMedia: true, jobRunning: false) == AdditionsText.needsRunning
+              && AdditionsPageState.updateBlocker(running: true, hasMedia: true, jobRunning: true) == AdditionsText.jobRunning
+              && AdditionsPageState.updateBlocker(running: true, hasMedia: false, jobRunning: false) == AdditionsText.notInThisApp)
     }
 
     // MARK: The password
@@ -819,18 +929,16 @@ struct AdditionsPolicyTests {
     static func passwordHygiene() {
         var m = model()
         m.password = "hunter2-Passw0rd-xyz"
-        m.confirm = "hunter2-Passw0rd-xyz"
         var dumped = ""
         dump(m, to: &dumped)
         let texts = ["\(m)", String(reflecting: m), String(describing: m), dumped, "\(Mirror(reflecting: m).children.map { "\($0.label ?? ""): \($0.value)" })"]
         check("the model shows no password", !texts.contains { $0.contains("hunter2") } && texts.allSatisfy { !$0.isEmpty })
         check("the description says a password is set", "\(m)".contains("hidden"))
         m.wipeSecrets()
-        check("wipeSecrets empties both", m.password.isEmpty && m.confirm.isEmpty && "\(m)".contains("password: none"))
+        check("wipeSecrets empties it", m.password.isEmpty && "\(m)".contains("password: none"))
         m.password = "abc"
-        m.confirm = "abc"
         m.jobFinished()
-        check("a finished job empties them", m.password.isEmpty && m.confirm.isEmpty && m.step == .done)
+        check("a finished job empties it", m.password.isEmpty && m.step == .done)
     }
 
     // MARK: The account prompt

@@ -237,11 +237,8 @@ struct SessionView: View {
         }) {
             MachinePageSheet(id: machine.id)
         }
-        .fullScreenCover(item: $owner.wizard) { request in
-            AdditionsWizardView(additions: additions, request: request,
-                                typeCommand: { text in Sharing.paste(text + "\r", console: true) }, // the serial console is always there
-                                close: { wizard = nil })
-        }
+        .modifier(AdditionsWizardPresenter(request: $owner.wizard, additions: additions,
+                                           typeCommand: { text in Sharing.paste(text + "\r", console: true) })) // the serial console is always there
         .onReceive(NotificationCenter.default.publisher(for: Autopilot.details)) { _ in showDetails = true }
         // Again at each change of the zoom or the input mode, and on a return with the zoom on.
         .task(id: zoomShown ? (touchActive ? 1 : 2) : 0) { await followPointer(moving: !touchActive) }
