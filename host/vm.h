@@ -148,7 +148,7 @@ void hv_vm_mouse_button(int button, int down); /* 0 left, 1 right, 2 middle, 3 b
 /* Whole notches: up and right are positive. */
 void hv_vm_mouse_wheel(int dy);
 void hv_vm_mouse_hwheel(int dx);
-/* 120 is one notch, as a hi-res wheel reports. */
+/* 120 is one notch, as a hi-res wheel reports. After hv_vm_pointer_to the wheel turns at that place. */
 void hv_vm_mouse_wheel_hires(int dy);
 void hv_vm_mouse_hwheel_hires(int dx);
 /* The virt board's power key: GPIO pin 3 high for 100 ms. Any thread; no effect before a machine exists. */
@@ -168,9 +168,10 @@ void hv_vm_screen_touch(int slot, int phase, int x, int y);
 void hv_vm_screen_touch_frame(void);
 void hv_vm_screen_touch_cancel(void); /* every contact lifts */
 /* The virt board's pointer with a place: x, y 0 to 32767 over the whole guest picture, clamped. The guest's one
-   pointer goes there. hv_vm_mouse_button then sends left, right and middle through this device, until the mouse
-   moves again: the guest reads two devices in no fixed order, and one device in order. */
-void hv_vm_pointer_to(int x, int y);
+   pointer goes there. hv_vm_mouse_button then sends left, right and middle through this device, and the wheel too,
+   until the mouse moves again: the guest reads two devices in no fixed order, and one device in order.
+   shown 0: the pointer's image stays off the picture (the host draws a pointer of its own there). */
+void hv_vm_pointer_to(int x, int y, int shown);
 /* The remote screen's USB devices (a touchscreen on xHCI port 3 and a mouse on port 4, plugged in
    together; none at boot). Plugging is applied on the CPU thread, so the guest sees it a moment later.
    Input is dropped while the guest has not configured the device. */

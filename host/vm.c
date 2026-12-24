@@ -982,8 +982,8 @@ static void pointer_to_now(void *ctx) {
     hv_virtio_input_pointer(devs.pointer, (int)(v >> 16), (int)(v & 0xffff));
 }
 
-void hv_vm_pointer_to(int x, int y) {
-    pointer_image(0);
+void hv_vm_pointer_to(int x, int y, int shown) {
+    pointer_image(!shown);
     x = x < 0 ? 0 : x > HV_TOUCH_MAX ? HV_TOUCH_MAX : x;
     y = y < 0 ? 0 : y > HV_TOUCH_MAX ? HV_TOUCH_MAX : y;
     dispatch_async_f(pointer_queue(), (void *)((intptr_t)x << 16 | y), pointer_to_now);
@@ -1082,8 +1082,20 @@ int hv_vm_shutdown(void) {
     return 1;
 }
 
-void hv_vm_mouse_wheel_hires(int dy) { hv_virtio_input_wheel(devs.mouse, 0, dy); }
-void hv_vm_mouse_hwheel_hires(int dx) { hv_virtio_input_wheel(devs.mouse, 1, dx); }
+static void wheel_now(void *ctx) {
+    if (atomic_load(&input_stopping)) return;
+    intptr_t v = (intptr_t)ctx;
+    int horizontal = (int)(v & 1);
+    /* As a button: the device that moved the pointer turns the wheel, so the guest has the place first. */
+    hv_virtio_input_wheel(pointer_has_place ? devs.pointer : devs.mouse, horizontal, (int32_t)((v - horizontal) / 2));
+}
+
+void hv_vm_mouse_wheel_hires(int dy) {
+    if (dy) dispatch_async_f(pointer_queue(), (void *)((intptr_t)dy * 2), wheel_now);
+}
+void hv_vm_mouse_hwheel_hires(int dx) {
+    if (dx) dispatch_async_f(pointer_queue(), (void *)((intptr_t)dx * 2 + 1), wheel_now);
+}
 void hv_vm_mouse_wheel(int dy) { hv_vm_mouse_wheel_hires(dy * 120); }
 void hv_vm_mouse_hwheel(int dx) { hv_vm_mouse_hwheel_hires(dx * 120); }
 

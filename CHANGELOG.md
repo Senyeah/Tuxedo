@@ -69,8 +69,9 @@ Every change keeps its original author in the git history.
 - Settings has an "External display" section: the screen's size and rate, the modes it offers, the overscan setting, and the size and scale that Linux uses on it.
 
 ### iPhone Mirroring
-- The Mac's pointer controls Linux in iPhone Mirroring. A hover moves the Linux pointer to the same place, a click or a secondary click presses its button there, and a wheel or trackpad scroll turns its wheel. Before, the app dropped each of these.
-- The guest has a new virtio-input device, `TuxVM Pointer` (PCI slot 10), that reports a place and not a motion, as QEMU's virtio-tablet does. The balloon, the Files folders, the swap disk and the codec device are one slot later.
+- The Mac's pointer controls Linux in iPhone Mirroring. A click or a secondary click presses the Linux pointer's button at the Mac pointer's place, a drag moves it, and a wheel or trackpad scroll turns its wheel there. Before, the app dropped each of these.
+- iPhone Mirroring sends no hover, so the Linux pointer can't follow the Mac's between a click and the next. The app keeps the Linux pointer's image off the picture then, and shows it during a drag. A hover highlight in Linux stays at the last click.
+- The guest has a new virtio-input device, `TuxVM Pointer` (PCI slot 10), that reports a place and not a motion, as QEMU's virtio-tablet does. It has the wheel too, so a scroll and its place reach Linux in order. The balloon, the Files folders, the swap disk and the codec device are one slot later.
 - A mouse device has the pointer only after it has moved it. iPhone Mirroring lists the Mac's devices as mice that send buttons and no motion, and some Bluetooth devices list a mouse that sends nothing. A left button from such a device is not sent, because UIKit's click has the place.
 
 ### iPhone mouse

@@ -84,6 +84,12 @@ static void answer(HvVirtioInput *d) {
             set_bit(data, HV_BTN_RIGHT);
             set_bit(data, HV_BTN_MIDDLE);
             size = HV_BTN_MIDDLE / 8 + 1;
+        } else if (pointer && subsel == HV_EV_REL) { /* the wheel turns where the pointer is: one device, one order */
+            set_bit(data, HV_REL_HWHEEL);
+            set_bit(data, HV_REL_WHEEL);
+            set_bit(data, HV_REL_WHEEL_HI_RES);
+            set_bit(data, HV_REL_HWHEEL_HI_RES);
+            size = 2;
         } else if (pointer && subsel == HV_EV_ABS) {
             set_bit(data, HV_ABS_X);
             set_bit(data, HV_ABS_Y);
@@ -279,7 +285,7 @@ void hv_virtio_input_send(HvVirtioInput *d, uint16_t type, uint16_t code, int32_
 }
 
 void hv_virtio_input_wheel(HvVirtioInput *d, int horizontal, int32_t hi) {
-    if (!d || d->kind != HV_VINPUT_MOUSE || !hi) return;
+    if (!d || (d->kind != HV_VINPUT_MOUSE && d->kind != HV_VINPUT_POINTER) || !hi) return;
     const uint16_t hires = horizontal ? HV_REL_HWHEEL_HI_RES : HV_REL_WHEEL_HI_RES;
     const uint16_t notch = horizontal ? HV_REL_HWHEEL : HV_REL_WHEEL;
     int32_t *rest = &d->wheel_rest[horizontal != 0];

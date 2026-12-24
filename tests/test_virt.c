@@ -1962,7 +1962,7 @@ static void mouse_events(HvVirtioInput *m, uint32_t since, char *out, size_t cap
         uint16_t type = m->ring[i % HV_VINPUT_RING].type, code = m->ring[i % HV_VINPUT_RING].code;
         int32_t value = (int32_t)m->ring[i % HV_VINPUT_RING].value;
         if (type == HV_EV_SYN) snprintf(tok, sizeof tok, "|");
-        else snprintf(tok, sizeof tok, "%c%u:%d", type == HV_EV_REL ? 'R' : 'K', code, value);
+        else snprintf(tok, sizeof tok, "%c%u:%d", type == HV_EV_REL ? 'R' : type == HV_EV_ABS ? 'A' : 'K', code, value);
         at += (size_t)snprintf(out + at, cap - at, "%s%s", at ? " " : "", tok);
     }
 }
@@ -1975,6 +1975,11 @@ static void mouse_expect(HvVirtioInput *m, const char *what, uint32_t since, con
         printf("  FAIL %s: \"%s\", expected \"%s\"\n", what, got, want);
         failures++;
     }
+}
+
+/* The wheel and the buttons go by the pointer queue. */
+static void mouse_wait(HvVirtioInput *m, uint32_t since, uint32_t events) {
+    for (int i = 0; i < 400 && m->tail - since < events; i++) usleep(5000);
 }
 
 static void test_mouse(HvVirtioInput *m) {
@@ -1991,19 +1996,23 @@ static void test_mouse(HvVirtioInput *m) {
 
     uint32_t t = m->tail;
     hv_vm_mouse_wheel(1);
+    mouse_wait(m, t, 3);
     mouse_expect(m, "mouse: one notch", t, "R11:120 R8:1 |");
     t = m->tail;
     hv_vm_mouse_wheel_hires(-30);
     hv_vm_mouse_wheel_hires(-30);
     hv_vm_mouse_wheel_hires(-30);
     hv_vm_mouse_wheel_hires(-30);
+    mouse_wait(m, t, 9);
     mouse_expect(m, "mouse: four quarter notches make one old step", t, "R11:-30 | R11:-30 | R11:-30 | R11:-30 R8:-1 |");
     t = m->tail;
     hv_vm_mouse_hwheel_hires(60);
     hv_vm_mouse_hwheel_hires(60);
+    mouse_wait(m, t, 5);
     mouse_expect(m, "mouse: sideways has its own remainder", t, "R12:60 | R12:60 R6:1 |");
     t = m->tail;
     hv_vm_mouse_wheel_hires(250);
+    mouse_wait(m, t, 8);
     mouse_expect(m, "mouse: a big move goes in pieces of a notch", t, "R11:120 R8:1 | R11:120 R8:1 | R11:10 |");
     t = m->tail;
     hv_vm_mouse_wheel_hires(0);
@@ -2013,8 +2022,38 @@ static void test_mouse(HvVirtioInput *m) {
     hv_vm_mouse_button(4, 1);
     hv_vm_mouse_button(5, 1);
     hv_vm_mouse_button(-1, 1);
-    for (int i = 0; i < 400 && m->tail - t < 4; i++) usleep(5000); /* the buttons go by the pointer queue */
+    mouse_wait(m, t, 4);
     mouse_expect(m, "mouse: back and forward are BTN_SIDE and BTN_EXTRA, no other", t, "K275:1 | K276:1 |");
+    hv_vm_mouse_button(3, 0);
+    hv_vm_mouse_button(4, 0);
+    mouse_wait(m, t, 8);
+
+    /* The pointer with a place takes the wheel and the first three buttons, until the mouse moves. */
+    HvVirtioInput *p = hv_vm_devs()->pointer;
+    uint32_t pt = p->tail;
+    t = m->tail;
+    hv_vm_pointer_to(100, 200, 0);
+    check("a place with no image hides the pointer", hv_vm_pointer_hidden(), 1);
+    hv_vm_mouse_wheel_hires(-120);
+    hv_vm_mouse_button(1, 1);
+    hv_vm_mouse_button(1, 0);
+    hv_vm_mouse_button(3, 1);
+    hv_vm_mouse_button(3, 0);
+    mouse_wait(m, t, 4);
+    mouse_wait(p, pt, 10);
+    mouse_expect(p, "pointer: the place, then its wheel and its right button", pt, "A0:100 A1:200 | R11:-120 R8:-1 | K273:1 | K273:0 |");
+    mouse_expect(m, "pointer: back stays the mouse's", t, "K275:1 | K275:0 |");
+    pt = p->tail;
+    hv_vm_pointer_to(100, 200, 1);
+    check("a place with an image shows the pointer", hv_vm_pointer_hidden(), 0);
+    mouse_wait(p, pt, 3);
+    pt = p->tail;
+    t = m->tail;
+    hv_vm_mouse_move(1, 0);
+    hv_vm_mouse_wheel_hires(120);
+    mouse_wait(m, t, 5);
+    mouse_expect(m, "mouse: after it moves the wheel is its own", t, "R0:1 | R11:120 R8:1 |");
+    mouse_expect(p, "pointer: no wheel after the mouse moved", pt, "");
 }
 
 static void test_touch(void) {
@@ -2062,7 +2101,7 @@ static void test_touch(void) {
     ap->vio.config_write(&ap->vio, 0, 0x11 | HV_EV_KEY << 8, 2);
     check("pointer: left, right and middle buttons", ap->vio.config[2] == HV_BTN_MIDDLE / 8 + 1 && ap->vio.config[8 + HV_BTN_LEFT / 8] == 7, 1);
     ap->vio.config_write(&ap->vio, 0, 0x11 | HV_EV_REL << 8, 2);
-    check("pointer: no relative axes", ap->vio.config[2], 0);
+    check("pointer: the wheels and no relative motion", ap->vio.config[2] == 2 && ap->vio.config[8] == 0x40 && ap->vio.config[9] == 0x19, 1);
     ap->vio.config_write(&ap->vio, 0, 0x10, 2);
     check("pointer: no properties, so it is not a touchscreen or a pad", ap->vio.config[2], 0);
     for (int axis = 0; axis < 3; axis++) {

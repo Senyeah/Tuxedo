@@ -356,9 +356,10 @@ def run(p, args, infile, err):
     checks_print([("tscancel lifts both contacts", sum(e[0] == "DOWN" for e in evs) == 2
                    and sum(e[0] in ("UP", "CANCEL") for e in evs) == 2)], cap)
 
-    # The pointer with a place, as libinput reads it: each place, then each button, in the order they were sent.
+    # The pointer with a place, as libinput reads it: each place, then its button or its wheel, in the order they were sent.
     cap, _ = libinput_run(p, pnode, infile, [f"abs {at(0.25)} {at(0.5)}", "rclick", "msleep 100",
-                                             f"abs {at(0.75)} {at(0.25)}", "rclick", "msleep 100"], 3)
+                                             f"abs {at(0.75)} {at(0.25)}", "rclick", "msleep 100",
+                                             f"abs {at(0.5)} {at(0.75)}", "scroll 0 -1", "msleep 100"], 3)
     saved.append(cap)
     pev = []
     for l in cap.splitlines():
@@ -368,8 +369,11 @@ def run(p, args, infile, err):
         m = re.search(r"POINTER_BUTTON.*BTN_RIGHT.*(pressed|released)", l)
         if m:
             pev.append((m.group(1),))
-    want = [("to", 25.0, 50.0), ("pressed",), ("released",), ("to", 75.0, 25.0), ("pressed",), ("released",)]
-    checks_print([("pointer: two places and two right clicks, each button after its place",
+        if re.search(r"POINTER_SCROLL_WHEEL.*vert\s+-?[1-9]", l):
+            pev.append(("wheel",))
+    want = [("to", 25.0, 50.0), ("pressed",), ("released",), ("to", 75.0, 25.0), ("pressed",), ("released",),
+            ("to", 50.0, 75.0), ("wheel",)]
+    checks_print([("pointer: three places, two right clicks and a wheel notch, each after its place",
                    len(pev) == len(want) and all(a[0] == b[0] and (a[0] != "to" or max(abs(a[1] - b[1]), abs(a[2] - b[2])) < 0.01)
                                                   for a, b in zip(pev, want)))], cap)
 

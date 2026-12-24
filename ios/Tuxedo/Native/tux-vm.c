@@ -599,9 +599,9 @@ void tux_vm_screen_touch_cancel(void) {
     hv_vm_screen_touch_cancel();
     pthread_rwlock_unlock(&api_lock);
 }
-void tux_vm_pointer_to(int x, int y) {
+void tux_vm_pointer_to(int x, int y, int shown) {
     if (!lock_running()) return;
-    hv_vm_pointer_to(x, y);
+    hv_vm_pointer_to(x, y, shown);
     pthread_rwlock_unlock(&api_lock);
 }
 static _Atomic uint64_t remote_refused;

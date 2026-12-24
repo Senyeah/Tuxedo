@@ -589,7 +589,7 @@ static int virt_input(const char *line) {
         hv_virt_machine_unlock();
     } else if (sscanf(line, "abs %d %d", &a, &b) == 2) {
         hv_virt_machine_lock();
-        hv_vm_pointer_to(a, b);
+        hv_vm_pointer_to(a, b, 1);
         hv_virt_machine_unlock();
     } else if (!strncmp(line, "ts ", 3)) { /* touchscreen: ts SLOT 0|1|2 X Y (0 to 32767), then tsframe */
         int slot, phase, px, py;

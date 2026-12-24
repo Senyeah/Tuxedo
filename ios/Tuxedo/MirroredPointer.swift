@@ -2,11 +2,13 @@
 import UIKit
 
 /// The Mac's pointer in iPhone Mirroring. Its mouse devices send buttons and no motion, so only UIKit's events have
-/// the place: a hover or a click puts the guest's pointer there, and a scroll turns the guest's wheel.
+/// the place: a click, a drag or a scroll puts the guest's pointer there. Mirroring sends no hover, so between them the
+/// guest's pointer stays behind the Mac's: its image is off the picture then, and the Mac's is the one pointer.
 /// This holds while no mouse device has moved the pointer (PointerOwner).
 enum MirroredPointer {
     static let tookOver = Notification.Name("tux.pointer.mouseTookOver")
-    /// Hover keeps the guest's pointer at the place, so a button that comes with no place of its own is at the right one.
+    /// Hover keeps the guest's pointer at the place, so a button that comes with no place of its own is at the right one,
+    /// and the guest's pointer image is the true one.
     private(set) static var placeIsLive = false
     private static var clicksLogged = 0, hoversLogged = 0
 
@@ -23,9 +25,10 @@ enum MirroredPointer {
         hoversLogged = 0
     }
 
-    static func place(_ p: CGPoint, in picture: CGRect) {
+    /// dragging: the guest's pointer is under the Mac's for as long as the button is down, so its image can show.
+    static func place(_ p: CGPoint, in picture: CGRect, dragging: Bool = false) {
         let g = TouchMapping.position(p, in: picture)
-        tux_vm_pointer_to(Int32(g.x), Int32(g.y))
+        tux_vm_pointer_to(Int32(g.x), Int32(g.y), placeIsLive || dragging ? 1 : 0)
     }
 
     static func hovered(_ p: CGPoint, in picture: CGRect) {
@@ -65,6 +68,7 @@ final class MirroredPointerInput: NSObject {
     private var scrollsLogged = 0
     private var observer: NSObjectProtocol?
     private var held: Int? /* the button this surface's click holds */
+    private var scrollAt: CGPoint? /* where this scroll put the pointer */
 
     func attach(to view: UIView) {
         pan.allowedScrollTypesMask = .all
@@ -104,7 +108,7 @@ final class MirroredPointerInput: NSObject {
             held = secondary ? 1 : 0
             PointerButtons.guest.press(secondary ? 1 : 0, by: .pointer)
         case 1:
-            if held != nil { MirroredPointer.place(p, in: picture) }
+            if held != nil { MirroredPointer.place(p, in: picture, dragging: true) }
         default:
             guard held != nil else { return }
             MirroredPointer.place(p, in: picture)
@@ -120,15 +124,25 @@ final class MirroredPointerInput: NSObject {
     }
 
     @objc private func scrolled(_ g: UIPanGestureRecognizer) {
-        guard g.state == .began || g.state == .changed else { return }
+        guard g.state == .began || g.state == .changed else {
+            scrollAt = nil
+            return
+        }
         let t = g.translation(in: g.view)
         g.setTranslation(.zero, in: g.view)
         // A mouse device that moves the pointer sends its own scroll through GameController.
         let mouse = HardwareMouse.shared.hasPointer
         let (h, v) = mouse ? (0, 0) : units.hiRes(dx: t.x, dy: t.y, scale: HardwareMouse.scrollScale)
+        // The wheel turns what is under the Mac's pointer. A drag has the place already.
+        let at = g.location(in: g.view), picture = picture()
+        let placed = !mouse && held == nil && at != scrollAt && TouchMapping.startsInside(at, picture) && MirroredPointer.owns()
+        if placed {
+            scrollAt = at
+            MirroredPointer.place(at, in: picture)
+        }
         if scrollsLogged < 24 {
             scrollsLogged += 1
-            TuxLog.log("input", "pointer scroll: \(t.x), \(t.y); a mouse device has the pointer: \(mouse); hi-res: \(h), \(v)")
+            TuxLog.log("input", "pointer scroll at \(Int(at.x)),\(Int(at.y))\(placed ? ", placed" : ""): \(t.x), \(t.y); a mouse device has the pointer: \(mouse); hi-res: \(h), \(v)")
         }
         if h != 0 || v != 0 { tux_vm_mouse_scroll(h, v) }
     }
