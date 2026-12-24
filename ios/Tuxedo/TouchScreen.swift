@@ -15,12 +15,13 @@ struct TouchScreen: UIViewRepresentable {
     /// Zoomed in: two fingers move the view by this many points, and one finger still touches Linux.
     var pan: ((CGSize) -> Void)?
 
-    func makeCoordinator() -> PointerScrollInput { PointerScrollInput() }
+    func makeCoordinator() -> MirroredPointerInput { MirroredPointerInput() }
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface(sink: EngineTouchSink())
         view.pointerClick = MirroredPointer.click
         context.coordinator.attach(to: view)
+        context.coordinator.onMouseTookOver = { [weak view] in view?.cancelPointers() }
         var logged = 0
         view.onContactDown = { slot, x, y in
             guard logged < 12 else { return }
@@ -36,7 +37,7 @@ struct TouchScreen: UIViewRepresentable {
         view.picture = guestRect
         view.onPan = pan
     }
-    static func dismantleUIView(_ view: Surface, coordinator: PointerScrollInput) { view.cancelAll() }
+    static func dismantleUIView(_ view: Surface, coordinator: MirroredPointerInput) { view.cancelAll() }
 }
 
 /// The phone's sink: the guest's virtio touchscreen.

@@ -106,8 +106,15 @@ enum PointerLock {
     private static var patched: Set<ObjectIdentifier> = []
     private static var asked = false // an iPhone may never ask
 
+    /// UIKit alone has the pointer, as in iPhone Mirroring: a lock would hold it in one place.
+    static var pointerFree = false {
+        didSet { if pointerFree != oldValue { set(session) } }
+    }
+    private static var session = false
+
     static func set(_ on: Bool) {
-        wanted = on
+        session = on
+        wanted = on && !pointerFree
         let phone = !Device.isPad && PhonePointerLock.install()
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         for window in windows {
@@ -121,7 +128,7 @@ enum PointerLock {
                 class_replaceMethod(kind, #selector(getter: UIViewController.prefersPointerLocked), imp_implementationWithBlock(answer), "B@:")
             }
             root.setNeedsUpdateOfPrefersPointerLocked()
-            if phone { PhonePointerLock.update(window.windowScene, wanted: on) }
+            if phone { PhonePointerLock.update(window.windowScene, wanted: wanted) }
         }
     }
 
@@ -222,8 +229,19 @@ final class HardwareMouse {
     private var pushed = 0
     private var scroll = MouseScroll()
 
-    /// Mouse devices whose buttons and scroll come through GameController.
+    private var owner = PointerOwner()
+    /// Connected mouse devices, also one that never sends an event.
     var attached: Int { mice.count }
+    /// A mouse device sent an event: its buttons and scroll come through GameController.
+    var hasPointer: Bool { owner.mouseHasPointer }
+
+    private func spoke(_ device: Int) {
+        guard owner.mouseSpoke(device) else { return }
+        TuxLog.log("input", "pointer: a mouse device has it")
+        PointerLock.pointerFree = false
+        locked = PointerLock.locked
+        MirroredPointer.mouseTookOver()
+    }
 
     /// Settings > Mouse > Scroll Speed, for each kind of scroll.
     static var scrollScale: Float {
@@ -238,6 +256,8 @@ final class HardwareMouse {
         speed = defaults.object(forKey: Self.speedKey) == nil ? 1 : Float(defaults.double(forKey: Self.speedKey))
         reverse = defaults.bool(forKey: Self.reverseKey)
         releaseButtons()
+        owner.reset()
+        PointerLock.pointerFree = false
         let swapButtons = defaults.bool(forKey: PhysicalMouseButtons.swapKey)
         buttons = PhysicalMouseButtons(swapsRightAndMiddle: swapButtons)
         buttonsLogged = 0
@@ -259,6 +279,7 @@ final class HardwareMouse {
             TuxLog.log("input", "mouse gone: \(mouse.vendorName ?? "?")")
             // Only this device's buttons: another device may be in a drag.
             for button in self.buttons.releaseAll(for: Self.key(mouse)) { Self.send(button, false) }
+            self.owner.mouseGone(Self.key(mouse))
             self.mice.removeAll { $0 === mouse }
         })
         observers.append(NotificationCenter.default.addObserver(forName: UIPointerLockState.didChangeNotification, object: nil, queue: .main) { [weak self] note in
@@ -321,8 +342,11 @@ final class HardwareMouse {
         mice.append(mouse)
         let aux = input.auxiliaryButtons ?? []
         TuxLog.log("input", "mouse: \(mouse.vendorName ?? "?"), right button \(input.rightButton != nil), middle \(input.middleButton != nil), \(aux.count) extra, pressed \(input.leftButton.isPressed) \(input.rightButton?.isPressed ?? false) \(input.middleButton?.isPressed ?? false), try \(tries)")
-        input.mouseMovedHandler = { [weak self] _, dx, dy in self?.moved(dx, dy) }
         let name = mouse.vendorName ?? "?", key = Self.key(mouse)
+        input.mouseMovedHandler = { [weak self] _, dx, dy in
+            if dx != 0 || dy != 0 { self?.spoke(key) } // zeros also come while the pointer is held at an edge
+            self?.moved(dx, dy)
+        }
         input.leftButton.pressedChangedHandler = { [weak self] _, _, pressed in self?.button(0, pressed, name, key) }
         input.rightButton?.pressedChangedHandler = { [weak self] _, _, pressed in self?.button(1, pressed, name, key) }
         input.middleButton?.pressedChangedHandler = { [weak self] _, _, pressed in self?.button(2, pressed, name, key) }
@@ -331,7 +355,10 @@ final class HardwareMouse {
             let physical = Int32(3 + i)
             extra.pressedChangedHandler = { [weak self] _, _, pressed in self?.button(physical, pressed, name, key) }
         }
-        input.scroll.valueChangedHandler = { [weak self] _, first, second in self?.scrolled(first, second) }
+        input.scroll.valueChangedHandler = { [weak self] _, first, second in
+            self?.spoke(key)
+            self?.scrolled(first, second)
+        }
         // The press that made AssistiveTouch's device appear came before these handlers
         if input.leftButton.isPressed { button(0, true, name, key) }
         if input.rightButton?.isPressed == true { button(1, true, name, key) }
@@ -382,6 +409,7 @@ final class HardwareMouse {
     }
 
     private func button(_ physicalButton: Int32, _ pressed: Bool, _ from: String, _ device: Int) {
+        spoke(device)
         guard let guestButton = buttons.event(physicalButton, pressed: pressed, device: device) else {
             TuxLog.log("input", "physical mouse button: raw=\(physicalButton) \(pressed ? "down" : "up") from \(from) dropped")
             return

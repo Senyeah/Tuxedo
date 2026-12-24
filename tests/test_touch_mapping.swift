@@ -74,11 +74,23 @@ struct TouchMappingTests {
         precondition(slots.releaseAll() == Array(0..<10) && slots.isEmpty)
         precondition(slots.take(7) == 0)
 
-        // A pointer's click is a contact only with no mouse device behind it and no lock.
-        precondition(PointerClick.verdict(secondary: false, mouseAttached: false, locked: false) == .contact)
-        precondition(PointerClick.verdict(secondary: false, mouseAttached: true, locked: false) != .contact) // the mouse sends its own button
-        precondition(PointerClick.verdict(secondary: false, mouseAttached: false, locked: true) != .contact)
-        precondition(PointerClick.verdict(secondary: true, mouseAttached: false, locked: false) == .notSent("secondary button"))
+        // A pointer's click is a contact while no mouse device has the pointer.
+        precondition(PointerClick.verdict(secondary: false, mouseHasPointer: false) == .contact)
+        precondition(PointerClick.verdict(secondary: false, mouseHasPointer: true) != .contact) // the mouse sends its own button
+        precondition(PointerClick.verdict(secondary: true, mouseHasPointer: false) == .notSent("secondary button"))
+
+        // A mouse device has the pointer from its first event until it goes. One that is only connected never has it.
+        var owner = PointerOwner()
+        precondition(!owner.mouseHasPointer)
+        precondition(owner.mouseSpoke(7) && owner.mouseHasPointer) // the takeover
+        precondition(!owner.mouseSpoke(7) && !owner.mouseSpoke(8)) // no second takeover
+        owner.mouseGone(7)
+        precondition(owner.mouseHasPointer) // the other one still speaks
+        owner.mouseGone(8)
+        owner.mouseGone(99)
+        precondition(!owner.mouseHasPointer && owner.mouseSpoke(7))
+        owner.reset()
+        precondition(!owner.mouseHasPointer)
 
         print("touch mapping: ok")
     }

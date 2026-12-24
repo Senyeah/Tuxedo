@@ -90,6 +90,7 @@ enum SettingsReset {
         "tux.autopilot.details": "notification name",
         "tux.autopilot.additions-demo": "notification name",
         "tux.trackpad.revealTap": "notification name",
+        "tux.pointer.mouseTookOver": "notification name",
         "tux.session.debug-leave": "notification name (debug hook)",
         "tux.session.debug-return": "notification name (debug hook)",
         "_displayCornerRadius": "private UIKit property name",

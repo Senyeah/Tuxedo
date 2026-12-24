@@ -25,7 +25,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     /// The system took a finger away: its point, and the surface size.
     var onCancelled: ((_ point: CGPoint, _ size: CGSize) -> Void)?
     /// Set: a pointer's click can be a contact (PointerClick). Nil: no pointer touch is sent.
-    var pointerClick: ((_ secondary: Bool) -> PointerClick.Verdict)?
+    var pointerClick: ((_ secondary: Bool, _ at: CGPoint) -> PointerClick.Verdict)?
 
     enum Trace {
         /// The contact went to the sink as slot, at x and y of the picture.
@@ -71,6 +71,14 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
         sink.touchCancel()
     }
 
+    /// A mouse device took the pointer over: its click goes on as the mouse's button.
+    func cancelPointers() {
+        guard !pointers.isEmpty else { return }
+        down.subtract(pointers)
+        pointers.removeAll()
+        cancelAll()
+    }
+
     private func fingers(_ touches: Set<UITouch>) -> [UITouch] {
         touches.filter { $0.type != .indirectPointer || pointers.contains(ObjectIdentifier($0)) }
     }
@@ -87,7 +95,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         var refused = "indirect pointer"
         for t in touches where t.type == .indirectPointer {
-            switch pointerClick?(event?.buttonMask.contains(.secondary) ?? false) {
+            switch pointerClick?(event?.buttonMask.contains(.secondary) ?? false, t.location(in: self)) {
             case .contact?: pointers.insert(ObjectIdentifier(t))
             case .notSent(let why)?: refused = why
             case nil: break

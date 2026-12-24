@@ -55,7 +55,7 @@ struct Trackpad: UIViewRepresentable {
         /// The guest picture under the pad. Empty: a pointer's click is never a contact.
         var picture = CGRect.zero
         private var pointer: UITouch?
-        private let scroll = PointerScrollInput()
+        private let pointerInput = MirroredPointerInput()
 
         /// The pad's look and haptics, told after the guest. nil: the surface plays its own clicks.
         weak var feedback: PadFeedback?
@@ -72,12 +72,14 @@ struct Trackpad: UIViewRepresentable {
             backgroundColor = .clear
             addInteraction(UIPointerInteraction(delegate: self))
             addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered)))
-            scroll.attach(to: self)
+            pointerInput.attach(to: self)
+            pointerInput.onMouseTookOver = { [weak self] in self?.pointerCancel() }
         }
 
         private func pointerDown(_ t: UITouch, _ event: UIEvent?) {
-            guard pointer == nil, TouchMapping.startsInside(t.location(in: self), picture),
-                  MirroredPointer.click(secondary: event?.buttonMask.contains(.secondary) ?? false) == .contact else { return }
+            let p = t.location(in: self)
+            guard pointer == nil, TouchMapping.startsInside(p, picture),
+                  MirroredPointer.click(secondary: event?.buttonMask.contains(.secondary) ?? false, at: p) == .contact else { return }
             pointer = t
             pointerSend(0, t)
         }
@@ -86,6 +88,12 @@ struct Trackpad: UIViewRepresentable {
             let g = TouchMapping.position(t.preciseLocation(in: self), in: picture)
             tux_vm_screen_touch(0, phase, Int32(g.x), Int32(g.y))
             tux_vm_screen_touch_frame()
+        }
+
+        private func pointerCancel() {
+            guard pointer != nil else { return }
+            pointer = nil
+            tux_vm_screen_touch_cancel()
         }
 
         /* Linux has no cancel for one contact: a cancelled click lifts. */
@@ -287,10 +295,7 @@ struct Trackpad: UIViewRepresentable {
 
         /// Forgets every finger, after the session lifted them in the guest. The pad's look lets go of them too.
         func reset() {
-            if pointer != nil {
-                pointer = nil
-                tux_vm_screen_touch_cancel()
-            }
+            pointerCancel()
             cancelHold()
             let time = ProcessInfo.processInfo.systemUptime // the touches' clock
             for f in fingers { feedback?.padFingerUp(Int(f.id), time: time) }
