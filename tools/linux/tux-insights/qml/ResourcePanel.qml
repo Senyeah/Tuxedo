@@ -4,13 +4,12 @@ import QtQuick.Layouts
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 
-// A title, a subtitle on the right, and a scrolling column for the content.
+// A title, a subtitle, and a scrolling column for the content.
 Item {
     id: root
     property string title
     property string subtitle
     property color accent: Kirigami.Theme.highlightColor
-    property alias headerExtra: extra.data
     default property alias content: body.data
 
     QQC2.ScrollView {
@@ -24,29 +23,31 @@ Item {
             width: scroll.availableWidth
             spacing: Kirigami.Units.largeSpacing
             ColumnLayout {
-                Layout.margins: Kirigami.Units.largeSpacing * 1.5
+                Layout.margins: Theme.narrow ? Theme.gap : Kirigami.Units.largeSpacing * 1.5
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.largeSpacing
 
-                RowLayout {
+                // Narrow: the subtitle goes under the title
+                GridLayout {
                     Layout.fillWidth: true
+                    columns: Theme.narrow ? 1 : 2
+                    rowSpacing: 0
                     QQC2.Label {
                         text: root.title
-                        font.pixelSize: Kirigami.Units.gridUnit * 1.8
-                        color: Kirigami.Theme.textColor
-                    }
-                    Item {
+                        font.pixelSize: Kirigami.Units.gridUnit * (Theme.narrow ? 1.5 : 1.8)
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
-                    }
-                    RowLayout {
-                        id: extra
                     }
                     QQC2.Label {
                         text: root.subtitle
-                        font.pixelSize: Kirigami.Units.gridUnit * 1.1
+                        font.pixelSize: Kirigami.Units.gridUnit * (Theme.narrow ? 0.9 : 1.1)
                         opacity: 0.8
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        horizontalAlignment: Theme.narrow ? Text.AlignLeft : Text.AlignRight
                         elide: Text.ElideRight
-                        Layout.maximumWidth: root.width * 0.55
+                        Layout.fillWidth: Theme.narrow
+                        Layout.maximumWidth: root.width * (Theme.narrow ? 1 : 0.55)
                     }
                 }
                 ColumnLayout {

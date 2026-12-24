@@ -18,7 +18,11 @@ ColumnLayout {
     QQC2.Label {
         text: root.value
         font.pixelSize: root.valueSize
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: Kirigami.Units.gridUnit * 0.7
+        verticalAlignment: Text.AlignBottom
         Layout.fillWidth: true
+        Layout.preferredHeight: valueMetrics.height
         elide: Text.ElideRight
     }
     QQC2.Label {
@@ -26,12 +30,28 @@ ColumnLayout {
         font: Kirigami.Theme.smallFont
         opacity: 0.7
         Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+        maximumLineCount: 2
         elide: Text.ElideRight
+    }
+    FontMetrics {
+        id: valueMetrics
+        font.pixelSize: root.valueSize
     }
     HoverHandler {
         id: hover
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
     }
-    QQC2.ToolTip.visible: hover.hovered && root.tip !== ""
+    // A finger has no hover
+    TapHandler {
+        acceptedDevices: PointerDevice.TouchScreen
+        onTapped: held.restart()
+    }
+    Timer {
+        id: held
+        interval: 4000
+    }
+    QQC2.ToolTip.visible: (hover.hovered || held.running) && root.tip !== ""
     QQC2.ToolTip.text: root.tip
-    QQC2.ToolTip.delay: 500
+    QQC2.ToolTip.delay: held.running ? 0 : 500
 }

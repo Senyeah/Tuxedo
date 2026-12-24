@@ -47,7 +47,7 @@ ColumnLayout {
     }
     Flow {
         Layout.fillWidth: true
-        spacing: Kirigami.Units.gridUnit * 1.5
+        spacing: Kirigami.Units.gridUnit * (Theme.narrow ? 0.7 : 1.5)
         Repeater {
             model: root.segments.length
             delegate: RowLayout {

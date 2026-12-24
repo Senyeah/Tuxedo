@@ -27,6 +27,13 @@ public:
     bool sortAscending() const { return m_asc; }
     int hintVersion() const { return m_hintVersion; }
     Q_INVOKABLE void sortBy(int col);
+    Q_INVOKABLE void setSort(int col, bool asc);
+    Q_INVOKABLE QStringList headers() const { return m_headers; }
+    // One row for the detail sheet: {l, v, t, c} for each column, and a key that finds the row again after a sort
+    Q_INVOKABLE QVariantList fields(int row) const;
+    Q_INVOKABLE QString rowKey(int row) const;
+    Q_INVOKABLE int rowForKey(const QString &key) const;
+    void setKeyColumn(int col) { m_keyCol = col; }
     Q_INVOKABLE int hintChars(int col) const { return m_chars.value(col, 4); }
     Q_INVOKABLE QString headerTip(int col) const { return m_tips.value(col); }
     void setHeaderTips(const QStringList &t) { m_tips = t; }
@@ -48,6 +55,7 @@ protected:
     QStringList m_headers, m_tips;
     QVector<int> m_chars;
     int m_sortCol = 0;
+    int m_keyCol = 0;
     bool m_asc = true;
     int m_rows = 0;
     int m_hintVersion = 0;

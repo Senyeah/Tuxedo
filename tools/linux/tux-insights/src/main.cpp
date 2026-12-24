@@ -67,7 +67,7 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setApplicationName("tux-insights");
     app.setApplicationDisplayName("Tuxedo Insights");
-    app.setApplicationVersion("1.0.0");
+    app.setApplicationVersion("1.1.0");
     app.setDesktopFileName("tux-insights");
     app.setWindowIcon(QIcon::fromTheme("tux-insights"));
 
@@ -81,8 +81,8 @@ int main(int argc, char **argv)
     QCommandLineOption res("resource", "Performance resource: cpu, memory, disk, network, gpu, vdec, venc.", "name", "cpu");
     QCommandLineOption after("after", "Seconds to wait before the screenshot.", "seconds", "4");
     QCommandLineOption scheme("scheme", "Colour scheme: light or dark.", "name");
-    QCommandLineOption detail("detail", "Start with detailed engine counters on.");
-    QCommandLineOption logical("logical", "Show logical processors on the CPU page.");
+    QCommandLineOption detail("detail", "Turn on the detailed engine counters.");
+    QCommandLineOption logical("logical", "Show the graph of each vCPU on the CPU page.");
     QCommandLineOption size("size", "Window size.", "WxH", "1280x800");
     cli.addOptions({shot, tab, page, res, after, scheme, detail, logical, size});
     cli.process(app);
@@ -114,6 +114,7 @@ int main(int argc, char **argv)
     ctx->setContextProperty("startPage", cli.value(page));
     ctx->setContextProperty("startResource", cli.value(res));
     ctx->setContextProperty("startLogical", cli.isSet(logical));
+    ctx->setContextProperty("startMaximized", !cli.isSet(shot));
     // The module is in the executable, under qrc:/TuxInsights
     engine.addImportPath(QStringLiteral("qrc:/"));
     engine.loadFromModule("TuxInsights", "Main");

@@ -15,6 +15,13 @@ QtObject {
     readonly property color secondary: "#e0662a"
     readonly property color tertiary: "#8a6bd6"
 
+    // Set by the window. narrow: one column with no side bar. finger: rows and controls of at least 44 pixels.
+    property bool narrow: false
+    property bool finger: false
+    readonly property real touch: 44
+    readonly property real control: finger ? touch : 0
+    readonly property real gap: narrow ? Kirigami.Units.largeSpacing : Kirigami.Units.gridUnit
+
     // Colour for a semantic tint from the models: ok warn bad info idle off dim
     function tint(t) {
         switch (t) {

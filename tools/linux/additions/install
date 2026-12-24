@@ -79,7 +79,7 @@ have() { dpkg-query -W -f='${Status}\t${Version}' "$1" 2>/dev/null | awk -F'\t' 
 # version of the package on the media
 media() { f=$(find "$M/apt/pool/main" -name "$1_*.deb" | LC_ALL=C sort | tail -n 1); if [ -n "$f" ]; then dpkg-deb -f "$f" Version; fi; }
 
-for p in $PKGS; do echo "$p $(have "$p")" >> "$TMP/before"; done
+for p in $PKGS tux-insights; do echo "$p $(have "$p")" >> "$TMP/before"; done
 
 cp "$KEY" "$STATE/tux-archive.gpg"
 echo "deb [signed-by=$STATE/tux-archive.gpg] file:$M/apt trixie main deps" > "$STATE/sources.list"
@@ -119,6 +119,12 @@ if command -v dkms >/dev/null 2>&1 && command -v gcc >/dev/null 2>&1 && command 
     aptl install -y --no-install-recommends tux-codec-dkms || say "Warning: tux-codec-dkms was not installed."
 else
     say "Skipped tux-codec-dkms: it needs dkms, gcc, make and the kernel headers (apt install linux-headers-arm64-16k dkms, with a network). /dev/hvcodec is for --vcodec-dma only; video works without it."
+fi
+
+# tux-insights is an app: only an update of one that is here, and the packages above do not depend on it
+if [ -n "$(have tux-insights)" ]; then
+    aptl install -y --no-install-recommends --only-upgrade tux-insights || say "Warning: tux-insights was not updated."
+    PKGS="$PKGS tux-insights"
 fi
 
 # apt never downgrades: say so when the guest has a newer version

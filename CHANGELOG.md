@@ -17,6 +17,14 @@ Every change keeps its original author in the git history.
 - apt: a new repository at `walkies.site/tux-linux-catalogue/apt` with a new signing key (`60E3070A44CF4B9F1F4B27E8FA32ECDBA657D9FF`).
 - The Trackpad Lab and upstream's public source files (`repo.json`, `tools/update-source.py`) are removed.
 
+### Tuxedo Insights
+- `tux-insights` 1.1.0 works in portrait. Below 50 grid units of width (900 pixels) the side bar goes away, and the pages, the resources and the graphs use one column. On a phone's screen the window opens maximized. Its least width is 18 grid units, before 36.
+- The tables show the columns that fit, by importance. A tap on a row shows every column in a sheet. Processes and Details have a sort control that reaches the hidden columns.
+- In a narrow or low window, tabs, rows and buttons are at least 44 pixels high.
+- The Raw page has one pane at a time in portrait. The sort order and the open tab stay over a rotation.
+- An update of Tuxedo Additions also updates `tux-insights` where it is installed. Before, an installed copy kept its version.
+- The texts use the exact terms: vCPU, PSI, RSS, P-core, QoS, SMC.
+
 ### Vault
 - The app has a vault for credentials: a list with search, a password generator, and copies that leave the clipboard after a minute. The key button on the home screen opens it after Face ID or the passcode.
 - Each machine shows the entries in its KDE wallet and Secret Service while its session is open. `kwallet-query`, `secret-tool`, KWalletManager and git's libsecret helper find them. Linux cannot change or delete one. A write over one stays in that machine.

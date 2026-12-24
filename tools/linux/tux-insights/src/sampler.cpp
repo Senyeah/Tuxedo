@@ -131,7 +131,7 @@ void Sampler::readRaw(const QString &path)
     const QString clean = QDir::cleanPath(path);
     QString text;
     if (clean != "/proc" && clean != "/sys" && !clean.startsWith("/proc/") && !clean.startsWith("/sys/")) {
-        text = QStringLiteral("Only /proc and /sys files can be shown.");
+        text = QStringLiteral("Only /proc and /sys are readable here.");
     } else {
         const QString rel = m_fs.resolve(clean);
         if (rel.isEmpty()) {

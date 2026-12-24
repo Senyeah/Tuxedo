@@ -2,7 +2,7 @@
 Type=Application
 Name=Tuxedo Insights
 GenericName=System Monitor
-Comment=Look at the machine, the engine and the host at a low level
+Comment=Guest kernel, arm64 JIT and host counters
 Exec=tux-insights
 Icon=tux-insights
 Terminal=false

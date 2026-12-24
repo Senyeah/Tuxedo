@@ -44,7 +44,7 @@ QString Fmt::bytesPerSec(double b)
 
 QString Fmt::bitsPerSec(double bytesPerSec)
 {
-    static const char *const u[] = {"bps", "Kbps", "Mbps", "Gbps"};
+    static const char *const u[] = {"bps", "kbps", "Mbps", "Gbps"};
     return scaled(bytesPerSec * 8.0, u, 4, 1);
 }
 
