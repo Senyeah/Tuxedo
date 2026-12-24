@@ -60,6 +60,7 @@ enum SettingsReset {
         .init("tux.perf.wfiSpin", .speed, .neither, "Settings > Engine"),
         .init("tux.perf.superblocks", .speed, .neither, "Settings > Engine"),
         .init("tux.perf.codeCacheMB", .speed, .neither, "Settings > Engine"),
+        .init("tux.gfx.vulkan", .speed, .neither, "Settings > Engine"),
         .init("tux.jitMethod", .allowingLinux, .neither, "Settings > Engine"),
         .init("tux.jit.autoEnable", .allowingLinux, .neither, "Settings > Attach JIT at App Launch"),
         .init("tux.controls.tabPlace", .runningMachine, .neither, "Running machine: drag the tab of full screen"),
