@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 cmake_minimum_required(VERSION 3.21)
-project(tux-insights VERSION 1.0.0 LANGUAGES CXX)
+project(tux-insights VERSION 1.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,6 +41,9 @@ qt_add_qml_module(tux-insights
         qml/GraphFrame.qml
         qml/Tile.qml
         qml/DataTable.qml
+        qml/RowSheet.qml
+        qml/SortBar.qml
+        qml/Segments.qml
         qml/CompositionBar.qml
         qml/UsageBar.qml
         qml/ResourcePanel.qml

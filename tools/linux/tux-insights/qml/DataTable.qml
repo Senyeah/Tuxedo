@@ -13,7 +13,15 @@ ColumnLayout {
     property bool tree: false
     // smaller text, for tables with many columns
     property bool compact: false
-    property real rowHeight: Kirigami.Units.gridUnit * 1.65
+    // Columns by importance: the table shows as many as fit, and a tap on a row shows all of them
+    property var priority: []
+    // the column that gives up width first, down to flexChars characters
+    property int flex: -1
+    property int flexChars: 18
+    property var widths: []
+    property int hidden: 0
+    readonly property bool opens: Theme.finger || hidden > 0
+    property real rowHeight: Math.max(Kirigami.Units.gridUnit * 1.65, Theme.control)
     spacing: 0
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
@@ -22,19 +30,51 @@ ColumnLayout {
         id: fm
         font: root.compact ? Kirigami.Theme.smallFont : Kirigami.Theme.defaultFont
     }
+    FontMetrics {
+        id: bold
+        font.pointSize: fm.font.pointSize
+        font.bold: true
+    }
     function baseWidth(c) {
-        return Math.max(46, root.model.hintChars(c) * fm.averageCharacterWidth + 10)
+        // the header is bold, and has the sort arrow
+        const w = root.model.rightAligned(c) ? Math.max(fm.averageCharacterWidth, fm.advanceWidth("0")) : fm.averageCharacterWidth
+        return Math.max(46, root.model.hintChars(c) * w + 10, bold.advanceWidth(root.model.headers()[c] ?? "") + 26)
     }
-    function extraWidth() {
-        let total = 0
-        const n = table.columns
-        for (let i = 0; i < n; ++i)
-            total += baseWidth(i)
-        return n > 0 ? Math.max(0, (table.width - total - 16) / n) : 0
+    function fitColumns() {
+        const n = root.model.columnCount()
+        const order = priority.filter(c => c < n)
+        for (let c = 0; c < n; ++c)
+            if (!order.includes(c))
+                order.push(c)
+        const avail = table.width - (fit ? 0 : 16)
+        const w = new Array(n).fill(0)
+        let used = 0, shown = 0
+        for (const c of order) {
+            const want = c === flex ? Math.min(baseWidth(c), flexChars * fm.averageCharacterWidth + 10) : baseWidth(c)
+            if (shown > 0 && used + want > avail)
+                break
+            w[c] = want
+            used += want
+            ++shown
+        }
+        let left = Math.max(0, avail - used)
+        if (flex >= 0 && w[flex] > 0) {
+            const more = Math.min(left, baseWidth(flex) - w[flex])
+            w[flex] += more
+            left -= more
+        }
+        for (let c = 0; c < n; ++c)
+            if (w[c] > 0)
+                w[c] += left / shown
+        widths = w
+        hidden = n - shown
+        table.forceLayout()
     }
+    Component.onCompleted: fitColumns()
     Connections {
         target: root.model
-        function onHintsChanged() { table.forceLayout() }
+        function onHintsChanged() { root.fitColumns() }
+        function onModelReset() { root.fitColumns() }
     }
 
     QQC2.HorizontalHeaderView {
@@ -47,7 +87,7 @@ ColumnLayout {
             id: head
             required property int column
             required property string display
-            implicitHeight: Kirigami.Units.gridUnit * 1.9
+            implicitHeight: Math.max(Kirigami.Units.gridUnit * 1.9, Theme.control)
             implicitWidth: 80
             color: Kirigami.Theme.alternateBackgroundColor
             Rectangle {
@@ -96,11 +136,12 @@ ColumnLayout {
         model: root.model
         boundsBehavior: Flickable.StopAtBounds
         reuseItems: true
-        columnWidthProvider: function (c) { return root.baseWidth(c) + root.extraWidth() }
+        columnWidthProvider: function (c) { return root.widths[c] ?? 0 }
         rowHeightProvider: function () { return root.rowHeight }
-        onWidthChanged: forceLayout()
+        onWidthChanged: root.fitColumns()
+        // the page scrolls, not a table that is as high as its rows
+        interactive: !root.fit
         QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-        QQC2.ScrollBar.horizontal: QQC2.ScrollBar {}
 
         delegate: Rectangle {
             id: cell
@@ -128,16 +169,14 @@ ColumnLayout {
                 spacing: 4
                 Item {
                     visible: root.tree && cell.column === 0
-                    implicitWidth: 14
+                    implicitWidth: Theme.finger ? 24 : 14
                     implicitHeight: 14
                     Kirigami.Icon {
-                        anchors.fill: parent
+                        anchors.centerIn: parent
+                        width: 14
+                        height: 14
                         visible: cell.expandable
                         source: cell.expanded ? "arrow-down" : "arrow-right"
-                    }
-                    TapHandler {
-                        enabled: cell.expandable
-                        onTapped: root.model.toggle(cell.row)
                     }
                 }
                 Item {
@@ -148,7 +187,7 @@ ColumnLayout {
                         anchors.verticalCenter: parent.verticalCenter
                         x: cell.align === Qt.AlignRight ? parent.width - width : 0
                         width: lbl.implicitWidth + 14
-                        height: parent.height - 6
+                        height: Math.min(parent.height - 6, lbl.implicitHeight + 6)
                         radius: height / 2
                         color: cell.tint === "off" ? "transparent" : Qt.alpha(cell.fg, 0.2)
                         border.width: cell.tint === "off" ? 1 : 0
@@ -169,6 +208,14 @@ ColumnLayout {
                     }
                 }
             }
+            TapHandler {
+                onTapped: point => {
+                    if (cell.expandable && point.position.x < Math.max(24, Theme.control))
+                        root.model.toggle(cell.row)
+                    else if (root.opens)
+                        sheet.show(cell.row)
+                }
+            }
             HoverHandler {
                 id: hover
             }
@@ -176,5 +223,9 @@ ColumnLayout {
             QQC2.ToolTip.text: cell.tip
             QQC2.ToolTip.delay: 500
         }
+    }
+    RowSheet {
+        id: sheet
+        table: root.model
     }
 }

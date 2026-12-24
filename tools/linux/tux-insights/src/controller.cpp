@@ -76,15 +76,16 @@ Controller::Controller(const FsRoot &fs, const QString &hostSource, QObject *par
     m_cores.configure({"CPU", "Kind", "Capacity", "Online", "User %", "Sys %", "IRQ %", "Soft %", "IOwait %", "Idle %", "Host %",
                        "QoS", "State", "EL", "WFI/s", "WFI %"},
                       0, true);
-    m_cores.setHeaderTips({"Guest CPU number", "Big or small, from the device tree", "Capacity the guest scheduler uses",
-                           "Powered on in the guest", "Guest user time, in percent", "Guest system time, in percent",
-                           "Guest hard interrupt time, in percent", "Guest softirq time, in percent",
-                           "Guest I/O wait time, in percent", "Guest idle time, in percent",
-                           "CPU time of the host thread that runs this CPU, in percent of one host core",
-                           "Class of that host thread, the only hint the host gives about the core type",
-                           "What the engine does with this CPU now", "Exception level of the guest code now",
-                           "WFI sleeps per second", "Time in WFI sleeps, in percent"});
-    m_hostThreads.configure({"Name", "TID", "Class", "State", "Priority", "CPU %", "CPU time"}, 5, false);
+    m_cores.setHeaderTips({"vCPU number", "big or small, from the device tree", "cpu_capacity for the guest scheduler",
+                           "Online in the guest", "EL0 time in the guest", "EL1 time in the guest",
+                           "Hard interrupt time in the guest", "Softirq time in the guest",
+                           "I/O wait time in the guest", "Idle time in the guest",
+                           "CPU time of the vCPU's host thread, in percent of one host core",
+                           "QoS class of the vCPU's host thread",
+                           "Engine state of the vCPU", "Exception level of the guest code",
+                           "WFI sleeps per second", "Time asleep in WFI"});
+    m_hostThreads.configure({"Name", "TID", "QoS", "State", "Priority", "CPU %", "CPU time"}, 5, false);
+    m_hostThreads.setKeyColumn(1);
 
     m_sampler = new Sampler(fs, hostSource);
     m_sampler->moveToThread(&m_thread);
@@ -419,13 +420,13 @@ void Controller::buildCoreTable()
         r << pc(c.user) << pc(c.sys) << pc(c.irq) << pc(c.soft) << pc(c.iow) << pc(c.idle, false);
         if (hv.contains(id) && hostOk) {
             const HostVcpu &v = *hv[id];
-            r << mk(p1(vr.hostPct), vr.hostPct, true, {}, QStringLiteral("%1 ms of host thread CPU time").arg(qint64(v.hostMs)),
+            r << mk(p1(vr.hostPct), vr.hostPct, true, {}, QStringLiteral("%1 ms of CPU time in the host thread").arg(qint64(v.hostMs)),
                     std::min(1.0, vr.hostPct / 100.0))
               << mk(v.qos, 0, false)
-              << mk(v.state, 0, false, stateTint(v.state), QStringLiteral("Engine state now"), 0, true)
+              << mk(v.state, 0, false, stateTint(v.state), QStringLiteral("Engine state of the vCPU"), 0, true)
               << mk(v.el == 0 ? "EL0" : v.el == 1 ? "EL1" : "-", v.el, false)
               << mk(rateText(vr.wfiPerSec), vr.wfiPerSec, true, {}, QStringLiteral("%1 WFI sleeps in total").arg(qint64(v.wfi)))
-              << mk(p1(vr.wfiIdlePct), vr.wfiIdlePct, true, {}, QStringLiteral("%1 ms in WFI in total").arg(qint64(v.wfiMs)));
+              << mk(p1(vr.wfiIdlePct), vr.wfiIdlePct, true, {}, QStringLiteral("%1 ms asleep in WFI in total").arg(qint64(v.wfiMs)));
         } else {
             for (int i = 0; i < 6; ++i)
                 r << mk("-", -1, i >= 4, "dim", na);
@@ -630,7 +631,7 @@ void Controller::ingestHost(const HostData &h)
             for (const HostThread &x : h.threads) {
                 const double pct = prevMs.contains(x.tid) ? dd(x.cpuMs, prevMs[x.tid]) / (dtH * 10.0) : 0.0;
                 QString tint = x.state == "running" ? "ok" : x.state == "uninterruptible" ? "warn" : x.state == "halted" ? "bad" : "dim";
-                rows.append({mk(x.name, 0, false), mk(QString::number(x.tid), double(x.tid)), mk(x.qos, 0, false),
+                rows.append({mk(x.name.isEmpty() ? QStringLiteral("unnamed") : x.name, 0, false), mk(QString::number(x.tid), double(x.tid)), mk(x.qos, 0, false),
                              mk(x.state, 0, false, tint), mk(QString::number(x.pri), x.pri), mk(p1(pct), pct, true, {}, {}, std::min(1.0, pct / 100.0)),
                              mk(Fmt::ms(x.cpuMs), x.cpuMs, true, {}, QStringLiteral("%1 ms").arg(qint64(x.cpuMs)))});
             }

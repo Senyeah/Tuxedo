@@ -16,21 +16,34 @@ Rectangle {
     property var series2: null
     property real maxValue: 0
     property bool selected: false
+    // brief: the title and the value above a small graph, for the narrow layout
+    property bool brief: false
     signal clicked
 
-    implicitHeight: Kirigami.Units.gridUnit * 4
+    implicitHeight: Kirigami.Units.gridUnit * (brief ? 3.6 : 4)
     Layout.fillWidth: true
     radius: 3
-    color: selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.22) : tap.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07) : "transparent"
+    color: selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.22) : tap.hovered ? Qt.alpha(Kirigami.Theme.textColor, 0.07)
+                                                                     : brief ? Qt.alpha(Kirigami.Theme.textColor, 0.04) : "transparent"
     border.width: selected ? 1 : 0
     border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.6)
 
-    RowLayout {
+    Accessible.role: Accessible.Button
+    Accessible.name: title + ", " + caption
+    Accessible.selected: selected
+    Accessible.onPressAction: clicked()
+
+    GridLayout {
         anchors.fill: parent
         anchors.margins: Kirigami.Units.smallSpacing + 2
-        spacing: Kirigami.Units.largeSpacing
+        columns: root.brief ? 1 : 2
+        columnSpacing: Kirigami.Units.largeSpacing
+        rowSpacing: 2
         Graph {
-            Layout.preferredWidth: Kirigami.Units.gridUnit * 4.5
+            Layout.preferredWidth: root.brief ? -1 : Kirigami.Units.gridUnit * 4.5
+            Layout.fillWidth: root.brief
+            Layout.row: root.brief ? 1 : 0
+            Layout.column: 0
             Layout.fillHeight: true
             series: root.series
             series2: root.series2
@@ -42,21 +55,26 @@ Rectangle {
             gridColor: Qt.alpha(root.accent, 0.2)
             borderColor: Qt.alpha(root.accent, 0.8)
         }
-        ColumnLayout {
-            spacing: 0
+        GridLayout {
+            columns: root.brief ? 2 : 1
+            rowSpacing: 0
+            columnSpacing: 2
+            Layout.row: 0
+            Layout.column: root.brief ? 0 : 1
             Layout.fillWidth: true
             QQC2.Label {
                 text: root.title
                 font.bold: true
+                font.pointSize: root.brief ? Kirigami.Theme.smallFont.pointSize : Kirigami.Theme.defaultFont.pointSize
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
             QQC2.Label {
                 text: root.caption
                 font: Kirigami.Theme.smallFont
-                opacity: 0.8
+                opacity: root.brief ? 1 : 0.8
                 elide: Text.ElideRight
-                Layout.fillWidth: true
+                Layout.fillWidth: !root.brief
             }
         }
     }

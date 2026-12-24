@@ -113,16 +113,48 @@ void BaseTable::noteChars(int col, int n)
 
 void BaseTable::sortBy(int col)
 {
+    setSort(col, col == m_sortCol ? !m_asc : true);
+}
+
+void BaseTable::setSort(int col, bool asc)
+{
     if (col < 0 || col >= m_headers.size())
         return;
-    if (col == m_sortCol) {
-        m_asc = !m_asc;
-    } else {
-        m_sortCol = col;
-        m_asc = true;
-    }
+    m_sortCol = col;
+    m_asc = asc;
     emit sortChanged();
     resort();
+}
+
+QVariantList BaseTable::fields(int row) const
+{
+    QVariantList out;
+    if (row < 0 || row >= m_rows)
+        return out;
+    for (int c = 0; c < m_headers.size(); ++c) {
+        const QModelIndex i = index(row, c);
+        const QString v = data(i, Qt::DisplayRole).toString();
+        if (!v.isEmpty())
+            out.append(QVariantMap{{"l", m_headers.at(c)}, {"v", v}, {"t", data(i, TipRole).toString()}, {"c", data(i, TintRole).toString()}});
+    }
+    return out;
+}
+
+// The depth tells a process from its main thread, which has the same ID
+QString BaseTable::rowKey(int row) const
+{
+    if (row < 0 || row >= m_rows)
+        return {};
+    const QModelIndex i = index(row, m_keyCol);
+    return QString::number(data(i, DepthRole).toInt()) + QLatin1Char(':') + data(i, Qt::DisplayRole).toString();
+}
+
+int BaseTable::rowForKey(const QString &key) const
+{
+    for (int r = 0; r < m_rows; ++r)
+        if (rowKey(r) == key)
+            return r;
+    return -1;
 }
 
 void BaseTable::resizeRows(int n)
@@ -218,11 +250,11 @@ ThreadModel::ThreadModel(QObject *parent) : BaseTable(parent)
     for (int i = 0; i < TCount; ++i)
         m_chars[i] = w[i];
     setHeaderTips({"Thread ID", "Process ID", "Name of the process", "Name of the thread", "Scheduler state",
-                   "CPU the thread ran on last", "Share of one CPU in the last sample", "Nice value",
-                   "Scheduling policy", "Real-time priority", "Lowest utilisation the scheduler assumes, from uclamp",
-                   "Highest utilisation the scheduler assumes, from uclamp",
+                   "vCPU that ran the thread last", "Share of one vCPU in the last sample", "Nice value",
+                   "Scheduling policy", "Real-time priority", "Lower bound of the utilization that the scheduler sees",
+                   "Upper bound of the utilization that the scheduler sees",
                    "Voluntary context switches per second", "Involuntary context switches per second",
-                   "CPUs the thread may run on", "Kernel function the thread sleeps in"});
+                   "CPU affinity mask", "Kernel function that the thread sleeps in"});
 }
 
 void ThreadModel::setThreads(const QVector<ThreadRow> &t)
@@ -346,7 +378,7 @@ QVariant ThreadModel::data(const QModelIndex &i, int role) const
         case TPct: return QStringLiteral("%1 ticks of CPU time").arg(r.ticks);
         case TState: return QStringLiteral("%1 (%2)").arg(QChar(r.state), stateName(r.state));
         case TVol:
-        case TInvol: return QStringLiteral("Voluntary %1, involuntary %2 since the thread started").arg(r.vol).arg(r.invol);
+        case TInvol: return QStringLiteral("%1 voluntary and %2 involuntary since the thread started").arg(r.vol).arg(r.invol);
         case TNice: return QStringLiteral("Kernel priority %1").arg(r.prio);
         case TProc: return QStringLiteral("PID %1, %2").arg(r.pid).arg(userName(r.uid));
         default: return QString();
@@ -363,7 +395,10 @@ enum ProcCol { PName, PPid, PUser, PStatus, PCpu, PMem, PThreads, PCount };
 
 ProcessModel::ProcessModel(QObject *parent) : BaseTable(parent)
 {
-    setHeaders({"Name", "PID", "User", "Status", "CPU", "Memory", "Threads"}, PCpu, false);
+    setHeaders({"Name", "PID", "User", "State", "CPU", "RSS", "Threads"}, PCpu, false);
+    setKeyColumn(PPid);
+    setHeaderTips({"Command name", "Process ID", "Owner of the process", "Scheduler state", "Sum of the CPU time of its threads, in percent of one vCPU",
+                   "Resident set size", "Threads in the process"});
     const int w[PCount] = {26, 8, 12, 11, 8, 11, 9};
     for (int i = 0; i < PCount; ++i)
         m_chars[i] = w[i];
@@ -513,7 +548,7 @@ QVariant ProcessModel::data(const QModelIndex &i, int role) const
     }
     case TipRole:
         if (c == PMem && isProc)
-            return QStringLiteral("%1 kB resident").arg(p.rssKb);
+            return QStringLiteral("%1 kB RSS").arg(p.rssKb);
         if (c == PName && isProc)
             return QStringLiteral("PID %1, %2 threads").arg(p.pid).arg(p.threads);
         return QString();

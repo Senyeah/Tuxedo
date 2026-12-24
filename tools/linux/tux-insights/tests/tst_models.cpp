@@ -95,6 +95,33 @@ private slots:
         QCOMPARE(m.data(m.index(0, 8), Qt::DisplayRole).toString(), QString("OTHER"));
     }
 
+    void rowKeysFindTheRowAfterASort()
+    {
+        ThreadModel m;
+        m.setThreads(manyThreads(100));
+        const QString key = m.rowKey(0);
+        const QVariantList f = m.fields(0);
+        QCOMPARE(f.size(), m.columnCount());
+        QCOMPARE(f[0].toMap()["l"].toString(), QString("TID"));
+        m.setSort(0, false);
+        QCOMPARE(m.sortColumn(), 0);
+        QCOMPARE(m.sortAscending(), false);
+        const int r = m.rowForKey(key);
+        QVERIFY(r >= 0);
+        QCOMPARE(m.fields(r)[0].toMap()["v"], f[0].toMap()["v"]);
+        m.setFilter("no such thread");
+        QCOMPARE(m.rowForKey(key), -1);
+        QVERIFY(m.fields(0).isEmpty());
+
+        // a process and its main thread have the same ID
+        ProcessModel p;
+        p.setThreads(manyThreads(8));
+        p.toggle(0);
+        QCOMPARE(p.rowForKey(p.rowKey(0)), 0);
+        for (int i = 1; i < p.rowCount(); ++i)
+            QCOMPARE(p.rowForKey(p.rowKey(i)), i);
+    }
+
     void threadModelIsFastWith2000Threads()
     {
         ThreadModel m;
@@ -148,7 +175,7 @@ private slots:
         QCOMPARE(Fmt::bytes(1500000000), QString("1.5 GB"));
         QCOMPARE(Fmt::bytes(999), QString("999 B"));
         QCOMPARE(Fmt::kb(1000), QString("1.0 MB"));
-        QCOMPARE(Fmt::bitsPerSec(15000), QString("120.0 Kbps"));
+        QCOMPARE(Fmt::bitsPerSec(15000), QString("120.0 kbps"));
         QCOMPARE(Fmt::duration(90061), QString("1 d 01:01:01"));
         QCOMPARE(Fmt::duration(3725), QString("01:02:05"));
         QCOMPARE(Fmt::raw(1234567), QString("1,234,567"));

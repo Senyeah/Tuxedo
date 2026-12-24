@@ -18,57 +18,54 @@ ResourcePanel {
         ]
         second: [
             {v: m.sys_present || "-", l: "CPUs present"},
-            {v: fmt.num(m.sys_pagesize) + " bytes", l: "Page size"}
+            {v: fmt.num(m.sys_pagesize) + " B", l: "Page size"}
         ]
     }
 
     SectionTitle {
-        text: "Pressure"
+        text: "PSI"
     }
+    // Narrow: the resources are the columns, so the six windows go down the page
     GridLayout {
+        id: psi
+        readonly property var resources: [{n: "CPU", k: "cpu"}, {n: "I/O", k: "io"}, {n: "Memory", k: "mem"}]
+        readonly property var windows: [{n: "some 10 s", k: "some10"}, {n: "some 60 s", k: "some60"}, {n: "some 300 s", k: "some300"},
+                                        {n: "full 10 s", k: "full10"}, {n: "full 60 s", k: "full60"}, {n: "full 300 s", k: "full300"}]
+        readonly property var across: Theme.narrow ? resources : windows
+        readonly property var down: Theme.narrow ? windows : resources
+        function value(res, win) {
+            const k = "psi_" + res.k + "_"
+            return win.k.startsWith("full") && !m[k + "hasFull"] ? "-" : fmt.fixed(m[k + win.k], 2) + " %"
+        }
         Layout.fillWidth: true
-        columns: 7
+        columns: across.length + 1
         columnSpacing: Kirigami.Units.gridUnit
         rowSpacing: Kirigami.Units.smallSpacing
         Repeater {
-            model: ["", "some 10 s", "some 60 s", "some 300 s", "full 10 s", "full 60 s", "full 300 s"]
+            model: (psi.across.length + 1) * (psi.down.length + 1)
             delegate: QQC2.Label {
-                required property string modelData
-                text: modelData
-                font.bold: true
-                opacity: 0.8
+                required property int index
+                readonly property int c: index % (psi.across.length + 1) - 1
+                readonly property int r: Math.floor(index / (psi.across.length + 1)) - 1
+                readonly property var col: psi.across[c]
+                readonly property var row: psi.down[r]
                 Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-            }
-        }
-        Repeater {
-            model: [
-                {n: "CPU", k: "cpu"},
-                {n: "I/O", k: "io"},
-                {n: "Memory", k: "mem"}
-            ]
-            delegate: Repeater {
-                id: row
-                required property var modelData
-                model: 7
-                delegate: QQC2.Label {
-                    required property int index
-                    readonly property string k: "psi_" + row.modelData.k + "_"
-                    readonly property var vals: [m[k + "some10"], m[k + "some60"], m[k + "some300"], m[k + "full10"], m[k + "full60"], m[k + "full300"]]
-                    Layout.fillWidth: true
-                    horizontalAlignment: index === 0 ? Text.AlignLeft : Text.AlignRight
-                    text: index === 0 ? row.modelData.n : (index > 3 && !m[k + "hasFull"] ? "-" : fmt.fixed(vals[index - 1], 2) + " %")
-                }
+                font.bold: r < 0
+                opacity: r < 0 ? 0.8 : 1
+                horizontalAlignment: c < 0 ? Text.AlignLeft : Text.AlignRight
+                text: r < 0 ? (col ? col.n : "") : c < 0 ? (row ? row.n : "")
+                    : !col || !row ? "" : Theme.narrow ? psi.value(col, row) : psi.value(row, col)
             }
         }
     }
 
     SectionTitle {
-        text: "CPU capacity and topology"
+        text: "vCPU topology"
     }
     DataTable {
         Layout.fillWidth: true
         model: ins.topology
+        priority: [0, 2, 1, 3, 4]
         fit: true
     }
 
@@ -77,9 +74,12 @@ ResourcePanel {
     }
     DataTable {
         Layout.fillWidth: true
-        Layout.preferredHeight: Kirigami.Units.gridUnit * 20
+        Layout.preferredHeight: fit ? implicitHeight : Kirigami.Units.gridUnit * 20
         model: ins.interrupts
+        fit: Theme.finger
         compact: true
+        priority: [1, 2, 0]
+        flex: 1
     }
 
     SectionTitle {
@@ -97,6 +97,7 @@ ResourcePanel {
     DataTable {
         Layout.fillWidth: true
         model: ins.sched
+        priority: [0, 1, 2, 7]
         fit: true
     }
 }

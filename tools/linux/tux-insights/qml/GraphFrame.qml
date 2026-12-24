@@ -56,7 +56,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         QQC2.Label {
-            text: "60 seconds"
+            text: "60 s"
             font: Kirigami.Theme.smallFont
             opacity: 0.75
         }

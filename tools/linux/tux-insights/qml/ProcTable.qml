@@ -8,7 +8,7 @@ import org.kde.kirigami as Kirigami
 ColumnLayout {
     id: root
     property var procs: []
-    property string empty: "No process has a device open"
+    property string empty: "No visible process holds the device"
     spacing: 0
     Layout.fillWidth: true
     Kirigami.Theme.colorSet: Kirigami.Theme.View
@@ -24,17 +24,19 @@ ColumnLayout {
             QQC2.Label {
                 text: "Process"
                 font.bold: true
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 14
+                Layout.preferredWidth: Kirigami.Units.gridUnit * (Theme.narrow ? 7 : 14)
+                Layout.fillWidth: Theme.narrow
             }
             QQC2.Label {
                 text: "PID"
                 font.bold: true
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 5
+                Layout.preferredWidth: Kirigami.Units.gridUnit * (Theme.narrow ? 3.5 : 5)
             }
             QQC2.Label {
                 text: "Device"
                 font.bold: true
-                Layout.fillWidth: true
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 9
+                Layout.fillWidth: !Theme.narrow
             }
         }
     }
@@ -52,15 +54,18 @@ ColumnLayout {
                 QQC2.Label {
                     text: modelData.name
                     elide: Text.ElideRight
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 14
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * (Theme.narrow ? 7 : 14)
+                Layout.fillWidth: Theme.narrow
                 }
                 QQC2.Label {
                     text: modelData.pid
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 5
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * (Theme.narrow ? 3.5 : 5)
                 }
                 QQC2.Label {
                     text: "/dev/dri/" + modelData.node
-                    Layout.fillWidth: true
+                    elide: Text.ElideMiddle
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 9
+                    Layout.fillWidth: !Theme.narrow
                 }
             }
         }
@@ -69,6 +74,8 @@ ColumnLayout {
         visible: root.procs.length === 0
         text: root.empty
         opacity: 0.7
+        wrapMode: Text.WordWrap
+        Layout.fillWidth: true
         Layout.margins: Kirigami.Units.largeSpacing
     }
 }

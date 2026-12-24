@@ -9,7 +9,7 @@ import TuxInsightsItems
 ResourcePanel {
     id: root
     title: "CPU"
-    subtitle: Math.round(m.cpu_count) + " guest CPUs"
+    subtitle: Math.round(m.cpu_count) + " vCPUs"
     accent: Theme.cpu
 
     readonly property bool hostOk: m.host_ok === true
@@ -20,15 +20,15 @@ ResourcePanel {
     RowLayout {
         Layout.fillWidth: true
         QQC2.Label {
-            text: root.logical ? "% Utilization of each guest CPU" : "% Utilization over 60 seconds"
+            text: root.logical ? "Utilization per vCPU" : "Utilization of all vCPUs"
             opacity: 0.75
             font: Kirigami.Theme.smallFont
-        }
-        Item {
+            elide: Text.ElideRight
             Layout.fillWidth: true
         }
         QQC2.Switch {
-            text: "Logical processors"
+            text: "Per vCPU"
+            Layout.minimumHeight: Theme.control
             checked: root.logical
             onToggled: root.logical = checked
         }
@@ -116,23 +116,23 @@ ResourcePanel {
 
     StatGrid {
         first: [
-            {v: fmt.percent(m.cpu_util), l: "Utilization", t: fmt.fixed(m.cpu_util, 2) + " % busy over the last sample"},
+            {v: fmt.percent(m.cpu_util), l: "Utilization", t: fmt.fixed(m.cpu_util, 2) + " % in the last sample"},
             {v: fmt.num(m.cpu_procs), l: "Processes"},
             {v: fmt.num(m.cpu_threads), l: "Threads"},
             {v: fmt.num(m.cpu_fds), l: "File descriptors", t: "Limit " + fmt.exact(m.cpu_fdMax)},
-            {v: fmt.uptime(m.cpu_uptime), l: "Up time", t: fmt.fixed(m.cpu_uptime, 2) + " s"},
+            {v: fmt.uptime(m.cpu_uptime), l: "Uptime", t: fmt.fixed(m.cpu_uptime, 2) + " s"},
             {v: fmt.num(m.cpu_ctxt), l: "Context switches/s", t: fmt.exact(m.cpu_ctxtTotal) + " since boot"},
             {v: fmt.num(m.cpu_intr), l: "Interrupts/s", t: fmt.exact(m.cpu_intrTotal) + " since boot"},
-            {v: fmt.fixed(m.cpu_load1, 2), l: "Load average, 1 minute", t: fmt.fixed(m.cpu_load5, 2) + " over 5, " + fmt.fixed(m.cpu_load15, 2) + " over 15 minutes"}
+            {v: fmt.fixed(m.cpu_load1, 2), l: "Load average, 1 min", t: fmt.fixed(m.cpu_load5, 2) + " over 5 min, " + fmt.fixed(m.cpu_load15, 2) + " over 15 min"}
         ]
         second: [
-            {v: Math.round(m.cpu_count) + " (" + Math.round(m.cpu_big) + " big, " + Math.round(m.cpu_small) + " small)", l: "Guest CPUs"},
-            {v: fmt.num(m.cpu_capBig) + " / " + fmt.num(m.cpu_capSmall), l: "Capacity, big / small"},
+            {v: Math.round(m.cpu_count) + " (" + Math.round(m.cpu_big) + " big, " + Math.round(m.cpu_small) + " small)", l: "vCPUs"},
+            {v: fmt.num(m.cpu_capBig) + " / " + fmt.num(m.cpu_capSmall), l: "cpu_capacity, big / small"},
             {v: root.hostOk ? (m.h_host_model ?? "-") : fmt.na(), l: "Host device"},
-            {v: root.hostOk && m.host_pcores >= 0 ? Math.round(m.host_pcores) + " / " + Math.round(m.host_ecores) : fmt.na(), l: "Host performance / efficiency cores"},
+            {v: root.hostOk && m.host_pcores >= 0 ? Math.round(m.host_pcores) + " / " + Math.round(m.host_ecores) : fmt.na(), l: "Host P-cores / E-cores"},
             {v: root.hostOk ? m.host_thermalText : fmt.na(), l: "Host thermal state"},
             {v: root.hostOk ? m.host_lowPowerText : fmt.na(), l: "Low Power Mode"},
-            {v: root.hostOk && m.host_pshare >= 0 ? fmt.percent(m.host_pshare) : fmt.na(), l: "Time on performance cores",
+            {v: root.hostOk && m.host_pshare >= 0 ? fmt.percent(m.host_pshare) : fmt.na(), l: "P-core share of CPU time",
              t: root.hostOk ? fmt.exact(m.h_host_pcore_ms) + " of " + fmt.exact(m.h_host_cpu_ms) + " ms" : ""},
             {v: root.hostOk ? fmt.num(m.h_host_stalls) : fmt.na(), l: "Host stalls",
              t: root.hostOk ? fmt.exact(m.h_host_stall_ms) + " ms in total, longest " + fmt.exact(m.h_host_stall_max_ms) + " ms" : ""}
@@ -140,12 +140,14 @@ ResourcePanel {
     }
 
     SectionTitle {
-        text: "Cores"
+        text: "vCPU state"
     }
     DataTable {
         Layout.fillWidth: true
         model: ins.cores
         fit: true
         compact: true
+        // CPU, State, User %, Sys %, Host %, Idle %, EL, QoS, WFI %
+        priority: [0, 12, 4, 5, 10, 9, 13, 11, 15, 1, 6, 7, 8, 14, 2, 3]
     }
 }
