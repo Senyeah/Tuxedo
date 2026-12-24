@@ -1,6 +1,6 @@
 # OpenGL 4 and Vulkan for the Linux guest
 
-Research and prototype results, 24/12/2026, on commit `4764b46`. Web pages and repositories were read on that date. The prototype is in [tools/gfx/venus](../tools/gfx/venus/README.md) behind `make VENUS=1`, and the app does not use it.
+Research and prototype results, 24/12/2026, on commit `4764b46`. Web pages and repositories were read on that date. The prototype is in [tools/gfx/venus](../tools/gfx/venus/README.md) behind `make VENUS=1`, and a normal build of the app contains none of it. Stage 2 of the [plan](#plan) followed on the same day: its results are in [Stage 2](#stage-2), and the sections below are corrected where it changed them.
 
 ## Answer
 
@@ -16,7 +16,7 @@ The prototype ran this on an M4 Pro (macOS 27.3) with Tuxedo's own engine and a 
 | Missing for OpenGL 4.5 | most of it | two extensions | one extension |
 | Desktop on it | yes, shipping | labwc and KWin drew and showed a Vulkan window | not tried |
 
-OpenGL 4 was not reached honestly on this Mac. With `MESA_GL_VERSION_OVERRIDE=4.6` a program gets a 4.6 context on KosmicKrisp, and the geometry, tessellation and compute drawings of the test were correct in it. The one missing extension, `GL_ARB_texture_buffer_object_rgb32`, needs three-component texel buffers. KosmicKrisp has them on Apple GPU family 11 only, and an M4 Pro is family 9. The A20 Pro is family 11 (measured, see [iOS](#ios)), so the phone should report OpenGL 4.6 with no override. That is still an expectation, because no driver has run on the phone (see [Not verified](#not-verified)).
+OpenGL 4 was not reached honestly on this Mac. With `MESA_GL_VERSION_OVERRIDE=4.6` a program gets a 4.6 context on KosmicKrisp, and the geometry, tessellation and compute drawings of the test were correct in it. The one missing extension, `GL_ARB_texture_buffer_object_rgb32`, needs three-component texel buffers. KosmicKrisp has them on Apple GPU family 11 only, and an M4 Pro is family 9. The A20 Pro is family 11, and there KosmicKrisp offers every feature that OpenGL 4.6 needs, also through Venus (measured, see [Phone probe](#phone-probe)). No guest has run on the phone, so OpenGL 4.6 in a guest is still an expectation (see [Not verified](#not-verified)).
 
 ## How the pieces fit
 
@@ -146,7 +146,7 @@ The region's guest address follows the BAR. The engine has no way to move a regi
 
 **Threads.** An idle desktop had 32 lines in `ps -M` with virgl and 25 with Zink. Venus adds a server thread, a thread for each context, one for each ring and one for each queue.
 
-**Pause.** The app stops all GPU work before it goes to the background. `hv_vgpu_virgl_quiesce` waits only for OpenGL. It does not wait for Venus queues, so this must be written before the app can use it.
+**Pause.** The app stops all GPU work before it goes to the background. `hv_vgpu_virgl_quiesce` now waits for Vulkan too: first until each context has read its commands, then until each ring is empty, then until each queue has left the GPU. It gives up after the time that the caller sets (1.5 s in the app).
 
 ### Isolation
 
@@ -154,7 +154,11 @@ Upstream runs each Venus context in its own process. iOS cannot start one. virgl
 
 The cost is that a fault in the driver ends the virtual machine. This happened in the prototype: with Mesa 26.1.6 and KosmicKrisp, Metal's own compiler code called `abort` inside `renderCommandEncoderWithDescriptor`, and `tuxvm` died with signal 6. A guest program with no privileges can cause this. The guest also controls the arguments of every Vulkan call that virglrenderer passes on, in the process that holds the app's data. Merge request 1706 lists cases where a failed pipeline crashes the server and "the whole VMM in thread mode" ([open](https://gitlab.freedesktop.org/virgl/virglrenderer/-/merge_requests/1706)).
 
-For this reason Vulkan should be a separate setting, off by default.
+Damaged Venus commands show how often this happens. The test sends the triangle's own command stream with up to four changed bytes or words, 20 times in one process. On the Mac, 67 such processes ran on KosmicKrisp: 43 ended normally, 23 ended in a crash and one never returned, because a damaged copy command made Metal allocate without end. 51 ran on MoltenVK, and 14 crashed. Every crash whose stack was read was in the driver, in its shader compiler or in Metal, and none was in virglrenderer. A build with AddressSanitizer found no memory error in virglrenderer.
+
+This cannot be fixed at the border between guest and host. Vulkan leaves invalid use undefined, and a renderer that passes calls on cannot check them all. The commands of the virtio GPU itself (blobs, mappings, contexts, fences, scanout) are a different matter: after the corrections in [Stage 2](#stage-2), 60,000 random requests on the Mac caused no crash and no lost answer.
+
+For this reason Vulkan is a separate setting, off by default.
 
 ## What it needs from the guest
 
@@ -166,15 +170,15 @@ For this reason Vulkan should be a separate setting, off by default.
 
 ## iOS
 
-**Linking.** `libtuxvm.a`, virglrenderer with Venus and its server, ANGLE and MoltenVK link statically into one arm64 iOS binary (16.2 MB, minimum iOS 17). The same with KosmicKrisp works too (19.7 MB, minimum iOS 26). Mesa's symbols collide with virglrenderer's copy of the same code, so KosmicKrisp must first become one object that exports only `vk_icdGetInstanceProcAddr`. Neither binary ran on a device.
+**Linking.** The app loads KosmicKrisp as a framework of its own with `dlopen` (9.0 MB, minimum iOS 26), so nothing of Mesa is linked into the app. The first experiment linked everything into one binary instead. `libtuxvm.a`, virglrenderer with Venus and its server, ANGLE and MoltenVK link statically into one arm64 iOS binary (16.2 MB, minimum iOS 17). The same with KosmicKrisp works too (19.7 MB, minimum iOS 26). Mesa's symbols collide with virglrenderer's copy of the same code, so KosmicKrisp must first become one object that exports only `vk_icdGetInstanceProcAddr`. Neither of those two binaries ran on a device.
 
 **Executable memory.** No part of this makes code in the app's process. Both drivers give Metal shader source at run time, as ANGLE does.
 
-**Shared memory.** virglrenderer allocates every mappable buffer with `shm_open`. A sandboxed app can only use names that start with its app group, and the pinned fork reads that group from `APP_SANDBOX_GROUP_ID`. Whether the signed app has a group with a short enough name was not checked. Because the server runs in the same process, Mach memory entries can replace the files.
+**Shared memory.** virglrenderer allocated every mappable buffer with `shm_open`, which the signed app may not call (`EPERM`). The server runs in the same process, so Mach memory entries now replace the files (`virgl_shm.c` in the patch). A number stands where the file descriptor was, and no buffer takes a descriptor.
 
 **Shader stalls.** Venus runs each context on its own threads, so a compile stops one program and not the whole desktop as with virgl. Metal's compile still takes the same time. The app keeps ANGLE's results on disk. MoltenVK and KosmicKrisp hand their pipeline caches to the guest through Vulkan, and Mesa stores them in the guest's home folder.
 
-**Memory.** Buffers that the guest maps count as the app's memory, with the guest's RAM. The app already has the entitlement for a higher limit. A cap on the total of all blobs is needed, because a guest can ask for memory until iOS ends the app. The prototype limits one blob to 1 GB and has no cap on the total.
+**Memory.** Buffers that the guest maps count as the app's memory, with the guest's RAM. Each has two mappings, one for the driver and one in the guest's window, and without `MAP_MEM_LEDGER_TAGGED` its pages count twice in the footprint. All shared memory and all device memory of the drivers together have a cap: 1 GB on iOS, 4 GB on the Mac, or `HV_VENUS_MEM_MB`. The guest sees the cap as the size of the memory heap. On iOS an allocation also fails when it would leave the app less than 384 MB below its limit.
 
 **Heat.** Not measured. Zink moves driver work into emulated CPU code, so an OpenGL program costs more CPU time in the guest than a Vulkan one.
 
@@ -225,25 +229,67 @@ Run on 24/12/2026 on an iPhone 18 Pro (A20 Pro, iOS 27), in the signed app with 
 | Library load | 5 ms | 1339 ms |
 | Device creation | 1045 ms | 2556 ms |
 
+The library load and the device creation were measured while the app touched 1.5 GB of memory at its start. [Stage 2](#stage-2) has the times without that.
+
 - `shm_open` is refused in the signed app (`Operation not permitted`). A Mach memory entry, a 256 MB reservation and 16 threads work.
-- virglrenderer's Venus server starts on threads and offers capability set 4, but a context fails with error 12 with both drivers. The likely cause is the refused `shm_open`, which stage 2 replaces.
-- The app's footprint rose by 1571 MB during each run. The app's own start reserves and touches 1536 MB for translated code at the same time, so the drivers' share is at most about 35 MB. It was not measured alone.
+- virglrenderer's Venus server starts on threads, but a context failed with error 12 with both drivers. A build with log lines at each step showed the cause: `alloc_memfd(proxy-ctx, 256): shm_open: Operation not permitted (errno 1)`, the first allocation of a context.
 - The OpenGL level is what the driver's features allow by Mesa's rules. No OpenGL program has run on the phone, because that needs a guest.
+
+## Stage 2
+
+Run on 24/12/2026. The logs are in `build/evidence/exp2/gfx` on the build Mac.
+
+On the same iPhone, in the signed app and with no guest, the probe now has three parts for each driver. The second part sends the triangle as Venus commands through a ring in shared memory, encoded with Mesa's own protocol headers. The third part runs `tests/test_vgpu_venus.c`: the virtio GPU of the engine with OpenGL on ANGLE and Vulkan together, driven through its control queue, with the buffers at the guest's address.
+
+| | MoltenVK | KosmicKrisp |
+|---|---|---|
+| Library load, device creation | 17 ms, 4 ms | 303 ms, 11 ms |
+| Footprint of the driver after the triangle | +32 MB | +34 MB |
+| Triangle, one frame, driver called directly | 0.39 ms | 0.25 ms |
+| Venus context | 0.07 ms | 0.04 ms |
+| The same triangle as Venus commands, every pixel checked | pass, 0.44 ms | pass, 0.30 ms |
+| First frame through Venus | 1.5 ms | 1.0 ms |
+| OpenGL level that Venus passes on | 3.2 | 4.6, nothing missing |
+| The device test, 70 checks | pass | pass |
+| 64 MB of shared pages, first and second mapping | +64.0 MB, +0.0 MB | +63.9 MB, -0.1 MB |
+
+A real guest on the Mac (Debian 13, Mesa 25.0.7, stock `virtio_icd.json`) with the new memory:
+
+| | MoltenVK | KosmicKrisp |
+|---|---|---|
+| `vulkaninfo` | 1.3.269, `Virtio-GPU Venus (Apple M4 Pro)` | the same |
+| Triangle, every pixel checked (`vktri`) | pass | pass |
+| OpenGL through Zink (`gltest`) | pass, 3.2 core | pass, 3.3 core |
+| `HV_JIT_SPLIT=1`, and four pauses of 1.5 s during 40 runs of `vktri` | not run | pass, 40 of 40 correct |
+
+The work on it found these faults in virglrenderer's thread mode, and the patch corrects them:
+
+- The table of fences was shared with the server and was destroyed when the last context ended. A fence that retired after that crashed the process.
+- Darwin's `poll` reports a hangup only when it is asked for, so the fences of a broken context never retired.
+- A fence on a queue that does not exist never retired.
+- `VkRingPriorityInfoMESA` reached `setpriority(PRIO_PROCESS, ...)`, so a guest could lower the priority of the whole app.
+
+The threads of the server ran at the default priority. They now have the class `USER_INITIATED`. The effect was not measured.
+
+A broken driver call can also block. A context that never returns from Metal blocks the server, then the next context that opens, and with it the renderer thread that also draws the virgl desktop. The guest keeps running, and a stop of the machine abandons the renderer.
 
 ## Plan
 
 The sizes are for one developer who knows the code, and they are guesses.
 
 1. **Phone probe, done.** See [Phone probe](#phone-probe): both drivers start and draw, KosmicKrisp has RGB32 texel buffers, and `shm_open` does not work in the signed app.
-2. **Vulkan for programs, 2 to 3 weeks.** Shared memory from Mach, a cap on blob memory, a pause that waits for Venus queues, thread priorities, fuzz tests for the new commands, and a setting that is off by default. The desktop stays on virgl, and Vulkan windows use `wl_shm`.
+2. **Vulkan for programs, built, not yet run in a guest on a phone.** Shared memory from Mach, a cap on memory, a pause that waits for the Venus queues, thread priorities, tests with random input, and a setting that is off by default. See [Stage 2](#stage-2). The desktop stays on virgl, and Vulkan windows use `wl_shm`. A package with it needs `TUX_VULKAN=1` ([tools/gfx/venus](../tools/gfx/venus/README.md#app)).
 3. **OpenGL 4 for programs, 1 to 2 weeks.** `mesa-vulkan-drivers` in the image, and a command that starts one program on Zink. Choose KosmicKrisp if its merge requests are in a Mesa release by then.
 4. **Sharing with the virgl desktop, 2 to 3 weeks.** Give virglrenderer's OpenGL side an import of shared memory, so a Vulkan or Zink window needs no copy.
 5. **Desktop on Zink, open.** Only if stage 4 fails or virgl becomes a dead end. It needs the scanout without a copy, a faster path for shared memory clients, and an answer for video decode.
 
 ## Not verified
 
-- On an iPhone, anything beyond the [phone probe](#phone-probe): a guest on Venus, speed under load, heat, and the drivers' memory use measured alone.
+- On an iPhone, a guest on Venus, its speed under load, and heat. The probe has no guest and no emulated CPU beside it.
+- A pause on the phone when the app really goes to the background with Vulkan work in the GPU. The probe pauses the renderer with the app in front.
 - OpenGL 4.6 without an override. The phone's driver has every feature that Mesa's rules ask for, but no OpenGL program has run on it.
+- What the priority of the server's threads changes.
+- Whether 1 GB is the right cap for a phone.
 - Correct rendering beyond the listed drawings. No conformance suite ran in the guest.
 - A desktop on KosmicKrisp, a complete Plasma session on Zink, and real applications such as games, Blender or a browser.
 - Why glmark2's 21st scene (`ideas` in its default order) and the geometry shader with Mesa 26.1.6 fail in MoltenVK, and why Metal ends the process with KosmicKrisp and Mesa 26.1.6.
@@ -251,5 +297,5 @@ The sizes are for one developer who knows the code, and they are guesses.
 ## Open questions
 
 1. What is OpenGL 4 for? A named program would decide between stage 3 and a wait for KosmicKrisp.
-2. Is it acceptable that a program in the guest can end the virtual machine through a driver fault, if the setting is off by default?
+2. Is it acceptable that a program in the guest can end the virtual machine through a driver fault, if the setting is off by default? On the phone it ends the app. A signal handler that stops only the faulting thread is possible, but the process would go on with a heap that may be damaged, beside the guest's disk.
 3. May the image take Mesa from `trixie-backports`? KWin on Zink needs it, and it changes the graphics driver of every desktop.

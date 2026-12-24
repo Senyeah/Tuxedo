@@ -7,6 +7,8 @@
 # with the user's own certificate and keeps the entitlements it can.
 # TUX_VKPROBE=1 makes ~/Desktop/Tuxedo-vkprobe.ipa instead: the same app with the Vulkan probe inside (tools/gfx/venus/README.md),
 # from the frameworks in TUX_VKPROBE_DIR (default: this checkout's build/gfx-vk).
+# TUX_VULKAN=1 makes ~/Desktop/Tuxedo-vulkan.ipa: the app with Vulkan for the guest, off until its switch in Settings > Engine is on.
+# It needs build-venus.sh ios and build-vkprobe.sh ios (tools/gfx/venus/README.md).
 # --trollstore strips the entitlements TrollStore bans under PPL/TXM.
 set -e
 IOS="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,6 +28,13 @@ if [ -n "$TUX_VKPROBE" ]; then
     OUT="${OUT:r}-vkprobe.${OUT:e}"
     PROBE=(TUX_VKPROBE=1 TUX_VKPROBE_DIR="${${TUX_VKPROBE_DIR:-$IOS/../build/gfx-vk}:A}")
     PROBE_FILES=(Frameworks/{VkProbe.framework/VkProbe,MoltenVK.framework/MoltenVK,KosmicKrisp.framework/KosmicKrisp})
+fi
+if [ -n "$TUX_VULKAN" ]; then
+    DD="$DD-vulkan"
+    OUT="${OUT:r}-vulkan.${OUT:e}"
+    GFX_ROOT="${${TUX_VKPROBE_DIR:-$IOS/../build/gfx-vk}:A}" TUX_GFX=1
+    PROBE+=(TUX_VULKAN=1 TUX_VKPROBE_DIR="$GFX_ROOT")
+    PROBE_FILES+=(Frameworks/KosmicKrisp.framework/KosmicKrisp)
 fi
 mkdir -p "$IOS/build"
 xcodebuild -project Tuxedo.xcodeproj -scheme Tuxedo -configuration Release -skipPackagePluginValidation -destination 'generic/platform=iOS' \

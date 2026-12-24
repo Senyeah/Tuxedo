@@ -8,6 +8,9 @@ struct EngineScreen: View {
     @AppStorage(EngineTuning.fastFlushKey) private var fastFlush = true
     @AppStorage(EngineTuning.wfiSpinKey) private var wfiSpin = false
     @AppStorage(EngineTuning.superblocksKey) private var superblocks = false
+    #if TUX_VULKAN
+    @AppStorage(EngineTuning.vulkanKey) private var vulkan = false
+    #endif
     @AppStorage(JITBootstrap.codeCacheKey) private var codeCacheMB = JITBootstrap.defaultCodeCacheMB
 
     var body: some View {
@@ -19,6 +22,13 @@ struct EngineScreen: View {
                 Toggle(isOn: $wfiSpin) { Captioned("WFI Spin", "An idle vCPU polls for 50 µs before it sleeps. Uses more power") }
                 Toggle(isOn: $superblocks) { Captioned("Superblocks", "Blocks run past conditional branches. On an M4 Pro, 0 to 2% faster with 23% more code") }
             }
+            #if TUX_VULKAN
+            if EngineTuning.vulkanDriver != nil {
+                group("Graphics", footer: "Applies at the next machine start. A GPU driver fault ends Tuxedo and the machine.") {
+                    Toggle(isOn: $vulkan) { Captioned("Vulkan", "Experimental. Venus on KosmicKrisp with a 1 GB memory cap") }
+                }
+            }
+            #endif
             group(nil, footer: jit.method == .automatic ? jit.automaticDescription : "Selected method: \(Self.title(jit.method)).") {
                 Picker("JIT Method", selection: $jit.method) {
                     ForEach(JITMethod.allCases) { Text(Self.title($0)).tag($0) }

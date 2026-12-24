@@ -21,10 +21,37 @@ sim) SDK=iphonesimulator PLATFORM=iPhoneSimulator CC_ARGS=(-target arm64-apple-i
 esac
 O=$VENUS_ROOT/$T
 [ -f "$O/lib/libvirglrenderer.a" ] || die "no Venus libraries in $O: run tools/gfx/build-venus.sh $T"
-CC=(xcrun --sdk "$SDK" clang "${CC_ARGS[@]}" -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -O2 -fvisibility=hidden "-I$P" "-I$O/include"
-	"$P/vkprobe.c" "$P/no_gl.c" "$O/lib/libvirglrenderer.a" "$O/lib/libepoxy.a" -dead_strip
+# Mesa's encoders of the Venus protocol, so that the probe sends what a guest sends.
+# shellcheck source=../versions.env
+. "$HERE/../versions.env"
+VNP=$VENUS_ROOT/src/venus-protocol VNP_OUT=$VENUS_ROOT/work/venus-protocol
+[ -d "$VNP/.git" ] || git clone -q --depth 1 --revision "$VENUS_PROTOCOL_COMMIT" "$VENUS_PROTOCOL_REPO" "$VNP"
+[ "$(git -C "$VNP" rev-parse HEAD)" = "$VENUS_PROTOCOL_COMMIT" ] || die "$VNP is not at $VENUS_PROTOCOL_COMMIT: remove it and run again"
+if [ ! -f "$VNP_OUT/vn_protocol_driver.h" ]; then
+	mkdir -p "$VNP_OUT"
+	"$VENUS_ROOT/work/venv/bin/python" "$VNP/vn_protocol.py" --outdir "$VNP_OUT"
+fi
+# The engine's device and renderer, for the part that drives them.
+DEVICE=()
+if [ "$T" = macos ]; then
+	ENGINE=$VENUS_ROOT/work/libtuxvm-macos.a
+	make -C "$REPO" -j4 GFX=1 VENUS=1 VENUS_ROOT="$VENUS_ROOT" B=build/venus build/venus/tuxvm >"$VENUS_ROOT/work/engine-macos.log" 2>&1 || die "the engine: see $VENUS_ROOT/work/engine-macos.log"
+	rm -f "$ENGINE"
+	find "$REPO/build/venus" -maxdepth 1 -name '*.o' ! -name main.o -exec xcrun ar -q "$ENGINE" {} + 2>/dev/null
+	read -ra NET <<<"$(pkg-config --libs slirp) -framework IOKit -framework AppKit"
+elif [ "$T" = ios ]; then # the simulator has no Vulkan that draws, so it goes without
+	ENGINE=$REPO/build/ios-venus/libtuxvm.a
+	make -C "$REPO" -j4 ios-lib GFX=1 VENUS=1 VENUS_ROOT="$VENUS_ROOT" IB=build/ios-venus >"$VENUS_ROOT/work/engine-$T.log" 2>&1 || die "the engine: see $VENUS_ROOT/work/engine-$T.log"
+	NET=("-L$REPO/ios/deps/lib" -lslirp -lglib-2.0 -lintl -lpcre2-8 -liconv -lresolv)
+fi
+[ "$T" = sim ] || DEVICE=(-DVKPROBE_DEVICE -DVGPU_VENUS_EMBED -DHV_GFX=1 -DHV_VENUS=1 "-I$REPO/core" "-I$REPO/host" "-I$REPO/devices"
+	"$REPO/tests/test_vgpu_venus.c" "$ENGINE" "${NET[@]}" -framework AudioToolbox -framework ImageIO -framework UniformTypeIdentifiers)
+CC=(xcrun --sdk "$SDK" clang "${CC_ARGS[@]}" -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -O2 -fvisibility=hidden "-I$P"
+	"-I$P/vn" -isystem "$VNP_OUT" -isystem "$VNP/include" -isystem "$O/include" "$P/vkprobe.c" "$P/venus_client.c" ${DEVICE[@]+"${DEVICE[@]}"}
+	"$O/lib/libvirglrenderer.a" "$O/lib/libepoxy.a" "$O/lib/libEGL.a" "$O/lib/libGLESv2.a" -lc++ -dead_strip -Wno-deprecated-declarations
 	-framework Foundation -framework Metal -framework QuartzCore -framework IOSurface -framework CoreGraphics -framework CoreFoundation
 	-framework VideoToolbox -framework CoreMedia -framework CoreVideo -lobjc)
+[ "$T" != macos ] || CC+=(-Wl,-w) # Homebrew's libraries are for this macOS, not for 15.2
 
 if [ "$T" = macos ]; then
 	"${CC[@]}" "$P/main.c" -o "$O/vkprobe-mac"

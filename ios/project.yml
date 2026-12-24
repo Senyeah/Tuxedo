@@ -32,6 +32,11 @@ settings:
     TUX_VKPROBE_DIR: $(SRCROOT)/../build/gfx-vk
     TUX_VKPROBE_FLAG_: ""
     TUX_VKPROBE_FLAG_1: TUX_VKPROBE
+    # Vulkan for the guest (docs/gl4-vulkan-research.md): TUX_VULKAN=1 builds the engine with VENUS=1, links the virglrenderer of
+    # tools/gfx/build-venus.sh (TUX_GFX_DIR is then build/gfx-vk), embeds KosmicKrisp and shows the switch in Settings > Engine.
+    TUX_VULKAN: ""
+    TUX_VULKAN_FLAG_: ""
+    TUX_VULKAN_FLAG_1: TUX_VULKAN
     # The simulator's guest network: TUX_SIM_NET=1 links the simulator builds of libslirp and glib in
     # TUX_SIM_NET_ROOT (tools/build_sim_net.sh). sim_build.sh sets both when they exist; else net_stub.c.
     TUX_SIM_NET: ""
@@ -76,7 +81,7 @@ targets:
     settings:
       base:
         TUX_GFX_PLATFORM: ios
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(TUX_VKPROBE_FLAG_$(TUX_VKPROBE))"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(TUX_VKPROBE_FLAG_$(TUX_VKPROBE)) $(TUX_VULKAN_FLAG_$(TUX_VULKAN))"
         PRODUCT_BUNDLE_IDENTIFIER: $(TUX_BUNDLE_IDENTIFIER)
         PRODUCT_NAME: Tuxedo
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -139,7 +144,7 @@ targets:
         script: |
           set -e
           cd "$SRCROOT/.."
-          make ios-lib ${TUX_GFX:+GFX=1}
+          make ios-lib ${TUX_GFX:+GFX=1} ${TUX_VULKAN:+VENUS=1 VENUS_ROOT="$TUX_GFX_DIR"}
         basedOnDependencyAnalysis: false
     postBuildScripts:
       - name: Embed StikJIT
@@ -171,13 +176,15 @@ targets:
             codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DST"
           fi
         basedOnDependencyAnalysis: false
-      - name: Embed the Vulkan probe
+      - name: Embed the Vulkan drivers and the probe
         script: |
           set -e
-          [ "$TUX_VKPROBE" = 1 ] || exit 0
+          NAMES=
+          [ -z "$TUX_VULKAN" ] || NAMES=KosmicKrisp
+          [ -z "$TUX_VKPROBE" ] || NAMES="VkProbe MoltenVK KosmicKrisp"
           DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
           mkdir -p "$DST"
-          for n in VkProbe MoltenVK KosmicKrisp; do
+          for n in $NAMES; do
             SRC="$TUX_VKPROBE_DIR/$TUX_GFX_PLATFORM/Frameworks/$n.framework"
             if [ ! -d "$SRC" ]; then
               [ "$n$TUX_GFX_PLATFORM" = KosmicKrispsim ] && continue # no Metal 4 there
@@ -301,7 +308,7 @@ targets:
         PRODUCT_NAME: Tuxedo
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TUX_GFX_PLATFORM: sim
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(TUX_VKPROBE_FLAG_$(TUX_VKPROBE))"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(TUX_VKPROBE_FLAG_$(TUX_VKPROBE)) $(TUX_VULKAN_FLAG_$(TUX_VULKAN))"
         SDKROOT: iphonesimulator
         SUPPORTED_PLATFORMS: iphonesimulator
         ARCHS: arm64

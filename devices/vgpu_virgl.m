@@ -49,6 +49,14 @@
 #ifdef HV_VENUS
 #define MAX_CAPSETS 3 /* and Venus */
 #define CAPSET_VENUS 4
+#ifndef VENUS_MEM_MB // HV_VENUS_MEM_MB: the most that every Vulkan buffer and image of the guest may take together
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#define VENUS_MEM_MB 1024
+#else
+#define VENUS_MEM_MB 4096
+#endif
+#endif
 #else
 #define MAX_CAPSETS 2 /* VIRGL and VIRGL2 */
 #endif
@@ -72,6 +80,10 @@ typedef struct Barrier {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     int done, refs;
+#ifdef HV_VENUS
+    uint32_t ms; // for the Vulkan contexts
+    int busy;    // one still had work after that time
+#endif
 } Barrier;
 
 typedef struct Job {
@@ -91,6 +103,7 @@ typedef struct Ent {
 #ifdef HV_VENUS
     void *mapped; // where in the device's window, and how much
     uint64_t map_len, blob_size;
+    int venus; // a context of the Vulkan server
     const uint8_t *pixels; // our own view of a scanout blob
     uint64_t pixels_len;
     uint32_t w, h, stride, format;
@@ -113,7 +126,9 @@ typedef struct CtxFence {
     uint64_t id;
     uint32_t ctx, status;
     void *cookie;
+    _Atomic uint32_t *left; // set: a pause's own, not the guest's
 } CtxFence;
+#define PAUSE_FENCE (1ull << 63)
 #endif
 
 typedef struct { uint32_t id, version, size; uint8_t *data[MAX_CAPVER]; } CapSet;
@@ -268,6 +283,11 @@ static void on_context_fence(void *cookie, uint32_t ctx, uint32_t ring, uint64_t
             *pp = f->next;
             break;
         }
+    if (f && f->left) {
+        atomic_fetch_sub(f->left, 1); // under cfmu: the pause leaves after it
+        free(f);
+        f = NULL;
+    }
     pthread_mutex_unlock(&r->cfmu);
     if (!f) return;
     atomic_fetch_add(&r->fences, 1);
@@ -330,6 +350,38 @@ static void unmap_blob(Ent *e) {
     if (mmap(e->mapped, e->map_len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0) == MAP_FAILED)
         fprintf(stderr, "virgl: cannot take a blob out of the window: %s\n", strerror(errno));
     e->mapped = NULL, e->map_len = 0;
+}
+
+// A pause: the CPUs stand still, so what the contexts hold is all there is. A fence on ring 0 passes once a context has read every command.
+static int venus_quiet(HvVgpuVirgl *r, uint32_t ms) {
+    uint64_t end = clock_gettime_nsec_np(CLOCK_MONOTONIC) + ms * 1000000ull;
+    _Atomic uint32_t left = 0;
+    for (int b = 0; b < NBUCKET; b++)
+        for (Ent *e = r->ctx.b[b]; e; e = e->next) {
+            if (!e->venus) continue;
+            CtxFence *f = calloc(1, sizeof *f);
+            if (!f) return 0;
+            *f = (CtxFence){.id = PAUSE_FENCE, .ctx = e->id, .left = &left};
+            atomic_fetch_add(&left, 1);
+            pthread_mutex_lock(&r->cfmu);
+            f->next = r->cfences, r->cfences = f;
+            pthread_mutex_unlock(&r->cfmu);
+            if (virgl_renderer_context_create_fence(e->id, 0, 0, PAUSE_FENCE)) on_context_fence(r, e->id, 0, PAUSE_FENCE);
+        }
+    uint64_t now;
+    while ((now = clock_gettime_nsec_np(CLOCK_MONOTONIC)) < end && atomic_load(&left)) usleep(200);
+    pthread_mutex_lock(&r->cfmu); // the late ones must not touch this frame
+    for (CtxFence **pp = &r->cfences; *pp;) {
+        CtxFence *f = *pp;
+        if (f->left != &left) {
+            pp = &f->next;
+            continue;
+        }
+        *pp = f->next;
+        free(f);
+    }
+    pthread_mutex_unlock(&r->cfmu);
+    return !atomic_load(&left) && virgl_renderer_wait_vulkan_idle(now < end ? (uint32_t)((end - now) / 1000000) + 1 : 1) == 0;
 }
 
 static uint32_t run_blob(HvVgpuVirgl *r, const HvGpu3dReq *q) {
@@ -398,6 +450,9 @@ static uint32_t run(HvVgpuVirgl *r, const HvGpu3dReq *q) {
             tab_del(&r->ctx, tab_find(&r->ctx, q->ctx_id));
             return status_of(rc);
         }
+#ifdef HV_VENUS
+        tab_find(&r->ctx, q->ctx_id)->venus = r->venus && q->ctx_init == CAPSET_VENUS;
+#endif
         return HV_GPU3D_OK;
     }
     case HV_GPU3D_CTX_DESTROY:
@@ -513,19 +568,20 @@ static void execute(HvVgpuVirgl *r, Job *j) {
         return;
     }
 #ifdef HV_VENUS
-    if (q->ring) {
+    Ent *fc = q->ring ? tab_find(&r->ctx, q->ctx_id) : NULL;
+    if (fc && fc->venus) { // a virgl context has no rings: its fence goes on the global timeline
         CtxFence *cf = calloc(1, sizeof *cf);
         if (!cf) {
             finish(j->cookie, HV_GPU3D_ERR_NOMEM);
             return;
         }
-        *cf = (CtxFence){r->cfences, q->fence_id, q->ctx_id, st, j->cookie};
+        *cf = (CtxFence){.id = q->fence_id, .ctx = q->ctx_id, .status = st, .cookie = j->cookie};
         uint32_t ctx = q->ctx_id, ring = q->ring - 1; // q dies with done(), which may run before create_fence returns
         uint64_t id = q->fence_id;
         pthread_mutex_lock(&r->cfmu);
         cf->next = r->cfences, r->cfences = cf;
         pthread_mutex_unlock(&r->cfmu);
-        if (!tab_find(&r->ctx, ctx) || virgl_renderer_context_create_fence(ctx, 0, ring, id)) on_context_fence(r, ctx, ring, id);
+        if (virgl_renderer_context_create_fence(ctx, 0, ring, id)) on_context_fence(r, ctx, ring, id);
         return;
     }
 #endif
@@ -954,6 +1010,10 @@ static int renderer_start(HvVgpuVirgl *r) {
     // Video (opt-in): the guest's VA-API decodes on VideoToolbox (H.264), with the bitstream the guest gives.
     int flags = VIRGL_RENDERER_USE_GLES | (atomic_load(&video_on) ? VIRGL_RENDERER_USE_VIDEO : 0);
 #ifdef HV_VENUS
+    if (r->venus) {
+        const char *mb = getenv("HV_VENUS_MEM_MB");
+        virgl_renderer_set_memory_limit((uint64_t)(mb && atoi(mb) > 0 ? atoi(mb) : VENUS_MEM_MB) << 20);
+    }
     if (r->venus) flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER | VIRGL_RENDERER_THREAD_SYNC | VIRGL_RENDERER_ASYNC_FENCE_CB;
 #endif
     int rc = virgl_renderer_init(r, flags, &cbs);
@@ -1046,6 +1106,9 @@ static void *thread_main(void *arg) {
             if (j && j->barrier) {
                 if (!stopping && eglGetCurrentContext() != EGL_NO_CONTEXT) glFinish();
                 Barrier *b = j->barrier;
+#ifdef HV_VENUS
+                if (!stopping && r->venus) b->busy = !venus_quiet(r, b->ms);
+#endif
                 pthread_mutex_lock(&b->mu);
                 b->done = 1;
                 int last = --b->refs == 0;
@@ -1249,6 +1312,9 @@ int hv_vgpu_virgl_quiesce(HvVgpuVirgl *r, unsigned wait_ms) {
     pthread_mutex_init(&b->mu, NULL);
     pthread_cond_init(&b->cv, NULL);
     b->refs = 2;
+#ifdef HV_VENUS
+    b->ms = wait_ms;
+#endif
     j->barrier = b;
     pthread_mutex_lock(&r->mu);
     if (r->stop) {
@@ -1269,6 +1335,9 @@ int hv_vgpu_virgl_quiesce(HvVgpuVirgl *r, unsigned wait_ms) {
     while (!b->done)
         if (pthread_cond_timedwait(&b->cv, &b->mu, &dl) != 0) break;
     int ok = b->done;
+#ifdef HV_VENUS
+    ok = ok && !b->busy;
+#endif
     int last = --b->refs == 0;
     pthread_mutex_unlock(&b->mu);
     if (last) free(b); // the thread already left it
