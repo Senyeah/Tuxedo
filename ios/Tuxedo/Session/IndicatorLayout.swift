@@ -41,6 +41,17 @@ enum IndicatorStep: Equatable {
 }
 
 extension SessionGeometry {
+    /// A capsule needs an edge only where something besides the app's black is behind it. `surfaces`: the picture and the pad.
+    static func earNeedsEdge(_ capsule: CGRect, over surfaces: [CGRect]) -> Bool {
+        surfaces.contains { let common = $0.intersection(capsule); return !common.isNull && common.width > 0.5 && common.height > 0.5 }
+    }
+
+    /// What is drawn that is not the app's black. `visible`: the picture as the zoom shows it. A pad for an external screen keeps to the safe area.
+    func surfaces(visible: CGRect, full: CGSize, safe: DisplayInsets) -> [CGRect] {
+        let free = CGRect(x: safe.left, y: safe.top, width: max(full.width - safe.left - safe.right, 0), height: max(full.height - safe.top - safe.bottom, 0))
+        return [visible, pad.map { $0.intersection(free) } ?? .null].filter { !$0.isEmpty }
+    }
+
     /// Between an indicator and the island, and between two of them.
     static let earGap: CGFloat = 8
     /// From the screen's edge: a capsule this far in follows the display's corner.

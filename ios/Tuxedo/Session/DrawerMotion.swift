@@ -2,12 +2,27 @@
 import Foundation
 import CoreGraphics
 
-/// The control row as a drawer at the bottom edge. Offsets are points down from the shown place. Pure, so tests run on macOS.
+/// The control row as a drawer above the home bar's zone. Offsets are points down from the shown place. Pure, so tests run on macOS.
 enum DrawerMotion {
     static let key = "tux.controls.barHidden"
-    /// The grabber's strip at the top of the bar. Hidden, only this strip is left, above the home bar's zone.
-    static let grabberHeight = DisplayModePolicy.grabberHeight
-    static let travel = DisplayModePolicy.barHeight
+    static let travel = DisplayModePolicy.barRow
+    /// A thumb that rolls this far on a control still taps it.
+    static let slack: CGFloat = 10
+
+    /// A drag that starts in the home bar's zone belongs to the system. `y`: from the bar's top.
+    static func starts(at y: CGFloat) -> Bool { y < DisplayModePolicy.barRow + DisplayModePolicy.homeClearance }
+
+    /// The row's move for a finger's: it starts at 0, with no jump over the slack.
+    static func drag(_ moved: CGFloat) -> CGFloat { moved > 0 ? max(moved - slack, 0) : min(moved + slack, 0) }
+
+    /// 0 shown, 1 hidden: the handle turns and goes down into its strip with it.
+    static func progress(offset: CGFloat) -> CGFloat { min(max(offset / travel, 0), 1) }
+
+    /// The handle's middle, from the bar's top.
+    static func handleY(offset: CGFloat) -> CGFloat {
+        let row = DisplayModePolicy.barRow, strip = DisplayModePolicy.handleStrip
+        return row / 2 + (row - strip) / 2 * progress(offset: offset)
+    }
 
     /// The row under a finger that moved by `drag`. Past either end it follows less and less.
     static func offset(hidden: Bool, drag: CGFloat) -> CGFloat {
@@ -33,7 +48,7 @@ enum DrawerMotion {
         return abs(left) < 1 ? 0 : min(max(velocity / left, 0), 20)
     }
 
-    /// The controls fade as they leave: hidden, none shows under the grabber.
+    /// The controls fade as they leave: hidden, none shows in the handle's strip.
     static func controlsOpacity(offset: CGFloat) -> Double {
         Double(min(max(1 - offset / (travel * 0.8), 0), 1))
     }

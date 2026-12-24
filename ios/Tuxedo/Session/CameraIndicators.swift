@@ -17,10 +17,12 @@ enum CameraRegion {
     }
 }
 
-/// Processors and memory as two pieces of the Dynamic Island, one on each side of it. A tap shows the figures in words.
+/// Processors and memory as one black band with the Dynamic Island, one on each side of it. A tap shows the figures in words.
 struct CameraIndicators: View {
     var ears: (left: CGRect, right: CGRect)
     var full: CGSize
+    /// What is behind the capsules besides the app's black (SessionGeometry.surfaces).
+    var surfaces: [CGRect]
     /// The size of the screen Linux is on, when that is not the phone's.
     var externalSize: GuestMode?
     /// Something covers the session: nothing is read.
@@ -71,7 +73,12 @@ struct CameraIndicators: View {
     private func show(_ on: Bool) { withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.32, bounce: 0.2)) { details = on } }
 
     private func indicator(_ view: Indicator, in ear: CGRect, _ step: IndicatorStep, _ value: CGFloat, spoken: String, name: String) -> some View {
+        #if DEBUG
+        let ear = ear.offsetBy(dx: 0, dy: VitalsDebug.drop)
+        #endif
         let size = step.size(in: room(ear).size, value: value)
+        var view = view
+        view.edge = SessionGeometry.earNeedsEdge(CGRect(x: ear.midX - size.width / 2, y: ear.midY - size.height / 2, width: size.width, height: size.height), over: surfaces)
         return view
             .frame(width: size.width, height: size.height)
             .contentShape(Rectangle())
@@ -152,6 +159,7 @@ private struct Indicator: View {
     var value: String?
     var valueWidth: CGFloat
     var font: UIFont
+    var edge = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: step == .stacked ? 18 : IndicatorStep.height / 2, style: .continuous)
@@ -181,7 +189,7 @@ private struct Indicator: View {
         .padding(.horizontal, step == .stacked ? 0 : IndicatorStep.side)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black, in: shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)) // black on black: the edge shows the piece
+        .overlay { if edge { shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5) } }
     }
 
     private var text: some View {

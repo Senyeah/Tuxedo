@@ -12,7 +12,7 @@ struct SessionGeometry: Equatable {
         var windowBottom: CGFloat
         var typing = false
         var fullScreen = false
-        /// The control row is swiped away: the pad, the console and a scaled picture take its room. Phone Linux keeps its size.
+        /// The control row is hidden: the pad, the console and a scaled picture end at the handle's strip. Phone Linux keeps its size.
         var barHidden = false
         var console = false
         /// Linux is on another screen: the phone is all pad.
@@ -43,8 +43,13 @@ struct SessionGeometry: Equatable {
     var bar = CGRect.zero
     /// The five controls, in their order. Empty in full screen.
     var controls: [CGRect] = []
+    /// The handle's touch area, at the end of the row. It is the same with the row hidden.
+    var handle = CGRect.zero
+    /// Where the bar's own touches start with the row hidden: nothing else is below this.
+    var hiddenTop: CGFloat = 0
 
     static let controlCount = 5
+    static let handleWidth: CGFloat = 52, handleMargin: CGFloat = 8
     /// The island or the notch along a side, with a little room.
     static let islandLength: CGFloat = 130
     static let notchLength: CGFloat = 214
@@ -57,12 +62,15 @@ struct SessionGeometry: Equatable {
         var safe = i.safe
         safe.bottom = i.windowBottom
         g.place = DisplayModePolicy.controlsPlace(window: full, safe: safe, controls: controls)
-        let below = g.place == .bar ? DisplayModePolicy.barRoom(windowBottom: i.windowBottom, hidden: i.barHidden) : 0
+        func room(hidden: Bool) -> CGFloat { DisplayModePolicy.barRoom(windowBottom: i.windowBottom, hidden: hidden) }
+        let below = g.place == .bar ? room(hidden: i.barHidden) : 0
         if g.place == .bar {
-            let height = DisplayModePolicy.barRoom(windowBottom: i.windowBottom, hidden: false)
+            let height = room(hidden: false)
             g.bar = CGRect(x: 0, y: full.height - height, width: full.width, height: height)
-            let w = full.width / CGFloat(controlCount)
-            g.controls = (0..<controlCount).map { CGRect(x: CGFloat($0) * w, y: g.bar.minY + DisplayModePolicy.grabberHeight, width: w, height: DisplayModePolicy.barHeight) }
+            g.handle = CGRect(x: full.width - handleMargin - handleWidth, y: g.bar.minY, width: handleWidth, height: DisplayModePolicy.barRow)
+            g.hiddenTop = i.native != nil && !i.console && !i.external ? g.bar.minY : full.height - room(hidden: true)
+            let w = g.handle.minX / CGFloat(controlCount)
+            g.controls = (0..<controlCount).map { CGRect(x: CGFloat($0) * w, y: g.bar.minY, width: w, height: DisplayModePolicy.barRow) }
         } else if case .rail(let kind) = g.place {
             g.controls = rail(kind, full: full, safe: safe, cameraLeft: i.cameraLeft)
         }
@@ -228,7 +236,7 @@ struct TabPlace: Equatable {
         func slide(_ total: CGFloat) -> CGFloat { min(max(along * total - n / 2, Self.corner), max(total - Self.corner - n, Self.corner)) }
         switch edge {
         case .top: return CGRect(x: slide(full.width), y: full.height > full.width ? safe.top : 0, width: n, height: t)
-        case .bottom: return CGRect(x: slide(full.width), y: full.height - windowBottom - t, width: n, height: t)
+        case .bottom: return CGRect(x: slide(full.width), y: full.height - windowBottom - DisplayModePolicy.homeClearance - t, width: n, height: t)
         case .left, .right:
             var r = CGRect(x: edge == .left ? 0 : full.width - t, y: slide(full.height), width: t, height: n)
             if let camera = SessionGeometry.cameraZone(full: full, safe: safe, cameraLeft: cameraLeft), camera.intersects(r) {

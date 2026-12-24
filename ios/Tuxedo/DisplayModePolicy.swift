@@ -47,13 +47,17 @@ enum DisplayModePolicy {
     /// On its side, between the safe area and the whole screen: the island and the corners take a little of the picture.
     static let sideTrim: CGFloat = 24
 
-    /// The control bar's height, above the home bar. The room and the views must agree on it.
-    static let barHeight: CGFloat = 52
-    /// The strip above the controls with the grabber. It takes its room from the home bar's, so the picture loses none.
-    static let grabberHeight: CGFloat = 14
+    /// The control row's height. The room and the views must agree on it.
+    static let barRow: CGFloat = 44
+    /// Between the row and the home bar's zone: a thumb there starts the system's gesture.
+    static let homeClearance: CGFloat = 8
+    /// The least that stays under the row and its clearance, on a screen with no home bar.
+    static let leastBottom: CGFloat = 14
+    /// What stays of the row when it is hidden: the lower part, with the handle.
+    static let handleStrip: CGFloat = 24
 
-    /// What the bar takes from the window's bottom. Hidden, the grabber's strip stays.
-    static func barRoom(windowBottom: CGFloat, hidden: Bool) -> CGFloat { max(windowBottom, grabberHeight) + (hidden ? 0 : barHeight) }
+    /// What the bar takes from the window's bottom.
+    static func barRoom(windowBottom: CGFloat, hidden: Bool) -> CGFloat { max(windowBottom, leastBottom) + homeClearance + (hidden ? handleStrip : barRow) }
     /// The room the rail takes on a phone with no side inset to stand in.
     static let railWidth: CGFloat = 52
 

@@ -18,6 +18,7 @@ struct SessionIndicatorTests {
         load()
         steps()
         places()
+        edges()
         drawer()
         if failures > 0 { print("test_session_indicators: \(failures) failed"); exit(1) }
         print("test_session_indicators: ok")
@@ -131,6 +132,35 @@ struct SessionIndicatorTests {
         check(left(CGRect(x: 0, y: 0, width: 402, height: 20)) == left(nil), "a region across the top is not the camera")
     }
 
+    /// A capsule has an edge only over something that is not the app's black.
+    static func edges() {
+        let full = CGSize(width: 402, height: 874), safe = DisplayInsets(top: 62, left: 0, bottom: 34, right: 0)
+        let side = CGSize(width: 874, height: 402), sideSafe = DisplayInsets(top: 0, left: 62, bottom: 20, right: 62)
+        func edge(_ full: CGSize, _ safe: DisplayInsets, native: Bool = false, external: Bool = false, console: Bool = false, fullScreen: Bool = false, zoom: CGFloat = 1, stale: CGSize? = nil) -> [Bool] {
+            var i = SessionGeometry.Input(full: full, safe: safe, windowBottom: safe.bottom, fullScreen: fullScreen, console: console, external: external, aspect: 16.0 / 9)
+            if native {
+                let room = DisplayModePolicy.phoneRoom(window: full, safe: safe, windowBottom: safe.bottom, whole: false, controls: !fullScreen)
+                i.native = stale ?? DisplayModePolicy.framePoints(DisplayModePolicy.phoneMode(window: full, insets: room, nativeScale: 3), contentsScale: 3)
+            }
+            let g = SessionGeometry.make(i)
+            let visible = SessionGeometry.zoomed(picture: g.screen, room: g.room, zoom: zoom, centre: CGPoint(x: 0.5, y: 0.5)).visible
+            let ears = SessionGeometry.ears(full: full, safe: safe, camera: nil, whole: false, fullScreen: fullScreen, cameraLeft: true)!
+            return [ears.left, ears.right].map { SessionGeometry.earNeedsEdge($0, over: g.surfaces(visible: visible, full: full, safe: safe)) }
+        }
+        for (f, s) in [(full, safe), (side, sideSafe)] {
+            for zoom in [CGFloat(1), 2] {
+                check(edge(f, s, native: true, zoom: zoom) == [false, false] && edge(f, s, zoom: zoom) == [false, false], "over black: \(f), zoom \(zoom)")
+            }
+            check(edge(f, s, external: true) == [false, false] && edge(f, s, console: true) == [false, false], "the pad and the console: \(f)")
+        }
+        check(edge(full, safe, native: true, fullScreen: true) == [false, false], "full screen")
+        // The picture of full screen, until Linux takes the size with the bar.
+        check(edge(full, safe, native: true, stale: CGSize(width: 400, height: 821)) == [true, true], "a picture too tall for its room")
+        let ear = CGRect(x: 16, y: 14, width: 129, height: 37)
+        check(!SessionGeometry.earNeedsEdge(ear, over: [CGRect(x: 0, y: 51, width: 402, height: 700), .null]), "touching is not over")
+        check(SessionGeometry.earNeedsEdge(ear, over: [CGRect(x: 100, y: 0, width: 402, height: 700)]), "half over the picture")
+    }
+
     static func drawer() {
         let travel = DrawerMotion.travel
         check(DrawerMotion.offset(hidden: false, drag: 0) == 0 && DrawerMotion.offset(hidden: true, drag: 0) == travel, "at rest")
@@ -143,9 +173,16 @@ struct SessionIndicatorTests {
         check(!DrawerMotion.settlesHidden(offset: travel * 0.4, velocity: 0) && DrawerMotion.settlesHidden(offset: travel * 0.6, velocity: 0), "a slow drag goes to the nearer end")
         check(DrawerMotion.settlesHidden(offset: 8, velocity: 350) && !DrawerMotion.settlesHidden(offset: travel - 8, velocity: -350), "a short flick is enough")
         check(!DrawerMotion.settlesHidden(offset: travel * 0.8, velocity: -400), "a flick back wins over the place")
-        check(DrawerMotion.springSpeed(offset: 12, velocity: 400, hide: true) == 10, "the spring goes on with the finger's speed")
+        check(DrawerMotion.springSpeed(offset: 4, velocity: 400, hide: true) == 10, "the spring goes on with the finger's speed")
         check(DrawerMotion.springSpeed(offset: 40, velocity: -400, hide: false) == 10, "...up too")
         check(DrawerMotion.springSpeed(offset: 40, velocity: 400, hide: false) == 0 && DrawerMotion.springSpeed(offset: travel, velocity: 900, hide: true) == 0, "no speed away from the end")
+        check(DrawerMotion.drag(8) == 0 && DrawerMotion.drag(-8) == 0 && DrawerMotion.drag(30) == 20 && DrawerMotion.drag(-30) == -20, "a thumb that rolls does not move the row")
+        check(DrawerMotion.starts(at: 0) && DrawerMotion.starts(at: 51) && !DrawerMotion.starts(at: 52), "a drag from the home bar's zone is the system's")
+        for offset in [CGFloat(-10), 0, 22, travel, travel + 10] {
+            let y = DrawerMotion.handleY(offset: offset)
+            check(y >= 12 && y <= DisplayModePolicy.barRow - 12, "the handle stays in the row: \(y)")
+        }
+        check(DrawerMotion.handleY(offset: travel) == DisplayModePolicy.barRow - DisplayModePolicy.handleStrip / 2, "hidden, the handle is in its strip")
         check(DrawerMotion.controlsOpacity(offset: 0) == 1 && DrawerMotion.controlsOpacity(offset: travel) == 0, "the controls fade")
     }
 }

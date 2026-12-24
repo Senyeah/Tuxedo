@@ -150,7 +150,6 @@ struct SessionView: View {
                                 let area = zoomShown ? zoomed.visible : layout.touch
                                 TouchScreen(guestRect: touchPicture(zoomed.screen, in: area),
                                             pan: zoomShown ? { pan($0, zoomed: zoomed) } : nil)
-                                    .defersSystemGestures(on: .all) // the first edge swipe is the guest's
                                     .frame(width: area.width, height: area.height)
                                     .position(x: area.midX, y: area.midY)
                             } else {
@@ -170,7 +169,7 @@ struct SessionView: View {
                     if zoomShown && !typing { zoomMap(zoomed) }
                     if !typing && !layout.controls.isEmpty {
                         if layout.place == .bar {
-                            ControlsDrawer(state: drawer, controls: controls, frames: layout.controls, bar: layout.bar)
+                            ControlsDrawer(state: drawer, controls: controls, layout: layout)
                         } else {
                             SessionControls(controls: controls, frames: layout.controls, named: false)
                         }
@@ -181,7 +180,8 @@ struct SessionView: View {
                     }
                     if let ears = SessionGeometry.ears(full: full, safe: safe, camera: CameraRegion.current, whole: owner.wholeScreen(landscape: landscape),
                                                        fullScreen: fullScreen, cameraLeft: cameraLeft) {
-                        CameraIndicators(ears: ears, full: full, externalSize: display.isExternal ? externalMode : nil, hidden: hidesGuest)
+                        CameraIndicators(ears: ears, full: full, surfaces: layout.surfaces(visible: zoomed.visible, full: full, safe: safe),
+                                         externalSize: display.isExternal ? externalMode : nil, hidden: hidesGuest)
                     }
                     notices(full: full, top: insets.top)
                 }
@@ -201,6 +201,8 @@ struct SessionView: View {
                 }
             }
             .coordinateSpace(name: "session")
+            // The first edge swipe is the guest's. Above the bar no guest surface meets the bottom edge: the home gesture stays as it is.
+            .defersSystemGestures(on: display.isExternal || touchActive ? (layout.place == .bar ? [.top, .horizontal] : .all) : [])
             .frame(width: full.width, height: full.height)
             .ignoresSafeArea()
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: zoomShown)
@@ -230,8 +232,6 @@ struct SessionView: View {
         }
         .statusBarHidden(zoomShown || Device.isPad || display.isExternal || hasFigures || owner.wholeScreen(landscape: false))
         .persistentSystemOverlays(.hidden)
-        // With the guest on a monitor the phone is a pad: a pointer at its top must not open the system's panels
-        .defersSystemGestures(on: display.isExternal || touchActive ? .all : [])
         .sheet(isPresented: $owner.showDetails, onDismiss: {
             if let request = pendingWizard { wizard = request; pendingWizard = nil }
         }) {
