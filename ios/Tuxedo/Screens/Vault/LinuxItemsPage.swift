@@ -23,14 +23,14 @@ struct LinuxItemsPage: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.title)
                                 if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundStyle(.secondary) }
-                                if entry != nil { Label("Used in place of the vault’s entry", systemImage: "exclamationmark.triangle.fill").labelStyle(NoteLabel()) }
+                                if entry != nil { Label("Overrides the vault’s entry", systemImage: "exclamationmark.triangle.fill").labelStyle(NoteLabel()) }
                             }
                             .frame(minHeight: 44)
                             .accessibilityElement(children: .combine)
                         }
                     }
                 } footer: {
-                    Text("Only this machine sees these. They go when you delete the machine.")
+                    Text("Keychain items of this machine only. Deleting the machine deletes them.")
                 }
             }
         }
@@ -38,7 +38,7 @@ struct LinuxItemsPage: View {
         .modifier(SearchField(text: $search, on: !items.isEmpty))
         .overlay {
             if unreadable { ContentUnavailableView("The Passwords Cannot Be Read", systemImage: "exclamationmark.triangle") }
-            else if items.isEmpty { ContentUnavailableView("Nothing Saved", systemImage: "key", description: Text("Linux programs have saved no passwords in this machine.")) }
+            else if items.isEmpty { ContentUnavailableView("Nothing Saved", systemImage: "key", description: Text("No program in this machine has saved a password.")) }
             else if shown.isEmpty { ContentUnavailableView.search(text: search) }
         }
         .pageColumn()
@@ -86,17 +86,17 @@ struct LinuxItemPage: View {
                 case nil: Text("This item cannot be read.").foregroundStyle(.secondary)
                 }
             } footer: {
-                if case .binary? = value {} else if value != nil { Text("The clipboard forgets a copy after a minute.") }
+                if case .binary? = value {} else if value != nil { Text("A copy expires after 60 s and stays on this device.") }
             }
             if entry != nil {
                 Section {
                     Button("Use the Vault’s Password Here") { asks = .useVault }
                     if value.flatMap(WalletItem.password) != nil { Button("Put This Password in the Vault") { asks = .keepThis } }
                 } footer: {
-                    Text(failed ? "The change was not saved. Try again." : "The vault has this entry too. This machine uses its own value.")
+                    Text(failed ? "The change was not saved. Try again." : "This machine’s value overrides the vault’s entry.")
                 }
             } else if let value, let (e, s) = item.draft(value) {
-                Section { Button("Copy to the Vault…") { editing = VaultDraft(e, s, isNew: true) } } footer: { Text("All machines can use an entry of the vault.") }
+                Section { Button("Copy to the Vault…") { editing = VaultDraft(e, s, isNew: true) } } footer: { Text("Every machine with “Share the Vault” on can read a vault entry.") }
             }
         }
         .listStyle(.insetGrouped)
@@ -111,7 +111,7 @@ struct LinuxItemPage: View {
             Button(ask == .keepThis ? "Change" : "Use", role: .destructive) { apply(ask) }
             Button("Cancel", role: .cancel) {}
         } message: { ask in
-            Text(ask == .keepThis ? "The vault’s old password goes. All machines get this one." : "The password that Linux saved in this machine goes.")
+            Text(ask == .keepThis ? "This replaces the vault’s password for all machines." : "This deletes the password that Linux saved in this machine.")
         }
         .modifier(VaultCover())
     }

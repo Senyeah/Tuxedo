@@ -40,7 +40,7 @@ struct VaultScreen: View {
                             .contextMenu { menu(e) }
                     }
                 } footer: {
-                    Text("The entries are only on this \(Device.name). iCloud has no copy of them.")
+                    Text("Stored in this \(Device.name)'s Keychain. iCloud Keychain excludes them.")
                 }
             }
         }
@@ -49,12 +49,12 @@ struct VaultScreen: View {
         .modifier(SearchField(text: $search, on: !vault.entries.isEmpty))
         .overlay {
             if vault.unreadable {
-                ContentUnavailableView("The Vault Cannot Be Read", systemImage: "exclamationmark.triangle", description: Text("Close the vault, then open it again."))
+                ContentUnavailableView("The Vault Cannot Be Read", systemImage: "exclamationmark.triangle", description: Text("Close and reopen the vault."))
             } else if vault.entries.isEmpty {
                 ContentUnavailableView {
                     Label("No Entries", systemImage: "key")
                 } description: {
-                    Text("Linux programs find the passwords that you keep here.")
+                    Text("Linux reads entries through the KDE wallet and the Secret Service.")
                 } actions: {
                     Button("New Entry") { editing = VaultDraft() }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
                 }
@@ -97,7 +97,7 @@ struct DeleteEntry: ViewModifier {
             Button("Delete", role: .destructive) { if VaultSession.shared.delete(e.id) { then() } }
             Button("Cancel", role: .cancel) {}
         } message: { e in
-            Text(e.inLinux ? "Linux machines lose it too. You cannot undo this." : "You cannot undo this.")
+            Text(e.inLinux ? "Linux machines lose it too. This cannot be undone." : "This cannot be undone.")
         }
     }
 }
@@ -141,7 +141,7 @@ struct VaultEntryPage: View {
             SecretRow(secret: secret?.password, shown: $shown)
             if !e.website.isEmpty { ValueRow(name: "Website", value: e.website) { CopyIcon(what: "Website") { e.website } } }
         } footer: {
-            Text("The clipboard forgets a copy after a minute.")
+            Text("A copy expires after 60 s and stays on this device.")
         }
         if let notes = secret?.notes, !notes.isEmpty {
             Section { ValueRow(name: "Notes", value: notes, prose: true) { EmptyView() } }
@@ -154,7 +154,7 @@ struct VaultEntryPage: View {
                 ValueRow(name: "In Linux", value: "Not used") { EmptyView() }
             }
         } footer: {
-            if e.inLinux { Text("A machine shows it after Face ID, if “Share the Vault” is on.") }
+            if e.inLinux { Text("Readable in an unlocked machine with “Share the Vault” on.") }
         }
         Section { Button("Delete Entry", role: .destructive) { removing = e } }
     }

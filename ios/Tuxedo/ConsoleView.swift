@@ -26,7 +26,7 @@ final class ConsoleModel: NSObject, ObservableObject, TerminalViewDelegate {
         view.nativeForegroundColor = UIColor(white: 0.86, alpha: 1)
         view.contentInsetAdjustmentBehavior = .never
         view.accessibilityLabel = "Console"
-        view.accessibilityHint = "Shows the machine's text output. Type to send keys to it."
+        view.accessibilityHint = "Serial console of the guest. Typed keys go to its UART."
         return view
     }
 

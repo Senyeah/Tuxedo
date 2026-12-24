@@ -95,7 +95,7 @@ final class NewMachineStore: ObservableObject {
     /// A note over a list that stands in for a fresh one.
     var savedNote: String? {
         guard let saved = installer.catalogueOutcome?.saved else { return nil }
-        return saved.because == .offline ? "The download starts when the internet returns." : "The list could not be refreshed."
+        return saved.because == .offline ? "The download starts when the internet returns." : "The catalogue did not refresh."
     }
 
     func retryList() { Task { await installer.refresh() } }
@@ -208,7 +208,7 @@ struct NewMachineFlow: View {
 
     private var problemMessage: String {
         switch store.problem {
-        case .keychain?: return "Try again, or set a passcode in Settings."
+        case .keychain?: return "The Keychain item needs a device passcode. Set one in Settings and try again."
         case .noLongerAvailable?: return "Choose another system."
         case .failed(let text)?: return text
         case nil: return ""

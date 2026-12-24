@@ -24,7 +24,7 @@ enum FirstStartText {
     static func stepTitle(_ id: String, desktop: FirstStartPlan.Desktop) -> String {
         switch id {
         case toolsStepID: return updatingTools
-        case FirstStartPlan.accountStep: return "Create your account"
+        case FirstStartPlan.accountStep: return "Create the account"
         case FirstStartPlan.hostNameStep: return "Name the machine"
         case FirstStartPlan.sshStep: return "Set up SSH"
         case FirstStartPlan.desktopStep: return "Install \(desktopTitle(desktop))"
@@ -53,7 +53,7 @@ enum FirstStartText {
 
     static func waitingForInternet(seconds: Int) -> String { "Waiting for the internet, \(seconds) seconds." }
     static func installing(percent: Int) -> String { "Installing, \(percent) percent." }
-    static let stepSlow = "This step is slow but still running."
+    static let stepSlow = "No progress event for 10 minutes. The step still runs."
     static let desktopRestartsOnce = "The desktop restarts once."
 
     static let keepOpen = "Keep Tuxedo open."
@@ -62,12 +62,12 @@ enum FirstStartText {
 
     static let linuxSlow = "Linux is still starting."
     static let linuxInstallingTools = "Installing Tuxedo Additions in Linux."
-    static let linuxNoAnswer = "Linux has not answered and may have no Tuxedo Additions."
+    static let linuxNoAnswer = "No answer from Linux. The guest may lack Tuxedo Additions."
     static let toolsSlow = "This takes longer than usual."
     static let noAnswerAfterJob = "Linux did not answer."
     static let toolsNotReady = "Tuxedo Additions did not start."
-    static let jobNotSent = "The steps did not reach Linux."
-    static let passwordGone = "The saved password is gone."
+    static let jobNotSent = "The job did not reach Linux."
+    static let passwordGone = "The Keychain has no saved password."
     static func needs(_ title: String) -> String { "Needs \u{201C}\(title)\u{201D} first." }
     static let unlockLine = "Unlock the saved password to continue."
 
@@ -76,12 +76,12 @@ enum FirstStartText {
     static func reason(code: String?) -> String {
         switch code {
         case "no_network": return "Linux cannot reach the internet."
-        case "no_space": return "There is not enough space in Linux."
-        case "apt": return "A program could not be installed."
-        case "apt_update": return "Linux could not get the list of programs."
+        case "no_space": return "The guest disk has too little free space."
+        case "apt": return "apt could not install a package."
+        case "apt_update": return "apt could not update its package lists."
         case "account_refused": return "Linux refused this account."
         case "password_refused": return "Linux refused this password."
-        case "cancelled": return "You stopped setup."
+        case "cancelled": return "Setup was cancelled."
         default: return "This step did not finish."
         }
     }
@@ -96,38 +96,38 @@ enum FirstStartText {
 
     static let sheetTitle = "Setup Is Not Finished"
     static func notInstalled(_ desktop: String) -> String { "\(desktop) is not installed" }
-    static let onlyDesktopMissing = "Linux and your account work. Only the desktop is missing."
+    static let onlyDesktopMissing = "Linux and the account work. The desktop is missing."
     static let sshNotSet = "SSH is not set up"
-    static let onlySSHMissing = "Linux and your account work. Only SSH is missing."
+    static let onlySSHMissing = "Linux and the account work. SSH is missing."
     static let notFinished = "Setup is not finished"
     static let stopped = "Setup stopped"
     static let notStarted = "Setup has not started"
-    static let startsAtFirstStart = "Linux is set up when this machine first starts."
-    static let accountWorks = "Linux and your account work."
+    static let startsAtFirstStart = "Setup runs at the first start."
+    static let accountWorks = "Linux and the account work."
     static let linuxWorks = "Linux works."
     static let linuxStarted = "Linux started."
-    static let startedNoAnswer = "Linux started, but it does not answer now."
+    static let startedNoAnswer = "Linux started and no longer answers."
     static let terminalOnly = "Use the Terminal Only"
     static let terminalOnlyTitle = "Use the Terminal Only?"
-    static let terminalOnlyMessage = "Tuxedo does not install the desktop, and it forgets the saved password."
-    static let skipDoneMessage = "Tuxedo forgets these steps and the saved password."
+    static let terminalOnlyMessage = "Skips the desktop and deletes the saved password from the Keychain."
+    static let skipDoneMessage = "Skips these steps and deletes the saved password from the Keychain."
     static let showLog = "Show Log"
     static let hideLog = "Hide Log"
-    static let accountDoneLine = "The machine works, and Try Again runs the steps that are not done."
+    static let accountDoneLine = "The machine works. Try Again runs the unfinished steps."
     static func accountOpenLine(device: String) -> String {
         "Until the account has a password, anyone who opens Tuxedo on this \(device) can use this machine."
     }
-    static let goodConnection = "Try again when you have a good connection."
+    static let goodConnection = "Try again on a stable connection."
     static let tryAgain = "Try Again"
     static let changeAccount = "Change Account Details"
     static let skipSteps = "Skip These Steps"
     static let copy = "Copy"
     static let skipTitle = "Skip the Unfinished Steps?"
-    static let skipMessage = "Tuxedo forgets these steps and the saved password, and the first account keeps no password."
+    static let skipMessage = "Deletes the saved password from the Keychain. The first account stays without a password."
     static let skipConfirm = "Skip Steps"
 
     static let stopTitle = "Stop Setting Up?"
-    static let stopMessage = "The current step stops, and setup continues the next time you start this machine."
+    static let stopMessage = "The current step stops. Setup resumes at the next start."
     static let stopConfirm = "Stop Setup"
     static let keepGoing = "Keep Going"
     static let showConsole = "Show Console"

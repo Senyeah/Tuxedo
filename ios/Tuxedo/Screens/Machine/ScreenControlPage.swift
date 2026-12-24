@@ -32,8 +32,8 @@ struct ScreenControlPage: View {
                         Text("Ctrl+Shift+V").tag(Sharing.PasteKeys.controlShift.rawValue)
                     }
                 } footer: {
-                    Text(owner.helperRunning ? "Copy in Linux to copy on this \(Device.name)."
-                         : "The clipboard needs a Linux desktop. Without it, Paste types the text.")
+                    Text(owner.helperRunning ? "A copy in Linux also goes to this \(Device.name)'s clipboard."
+                         : "Clipboard sync needs tux-clipboard in a desktop session. Without it, Paste types the text.")
                 }
             }
             if held { ScreenLinkDetails(link: owner.screenLink) }
@@ -51,7 +51,7 @@ struct ScreenControlPage: View {
             }
             .pickerStyle(.segmented)
             .listRowSeparator(.hidden)
-            Text(m.usesTouch ? "Tap where you want to click. Hold for a right click." : "Slide to move the pointer. Tap to click.")
+            Text(m.usesTouch ? "A tap clicks at that point. A hold is a right click." : "A drag moves the pointer. A tap clicks.")
                 .font(.footnote).foregroundStyle(.secondary)
         } header: {
             Text("Control Linux With")
@@ -100,17 +100,17 @@ struct ScreenControlPage: View {
     }
 
     private func sizeNote(_ m: VirtualMachine) -> String {
-        let remembered = m.lastExternalScreen.map { "\($0.width) × \($0.height) when last connected" }
+        let remembered = m.lastExternalScreen.map { "\($0.width) × \($0.height) at the last connection" }
         if Device.isPad {
-            let size = "\(m.screen.width) × \(m.screen.height)."
-            let external = choice(m) == .external ? remembered.map { " The display was \($0)." } ?? " Connect a display once to save its size." : ""
-            let about = choice(m) == .performance ? " About 30% fewer pixels." : ""
-            return size + external + about + " Applies at the next start."
+            let size = "\(m.screen.width) × \(m.screen.height)"
+            let external = choice(m) == .external ? remembered.map { " (display: \($0))" } ?? " (no display connected yet)" : ""
+            let about = choice(m) == .performance ? " (about 30% fewer pixels)" : ""
+            return size + external + about + " from the next start."
         }
         switch choice(m) {
-        case .phone?: return "A connected display always takes over."
-        case .external?: return remembered.map { "The display's size, \($0)." } ?? "Connect a display once to save its size."
-        default: return "\(m.screen.width) × \(m.screen.height), whatever screen is connected."
+        case .phone?: return "An external display overrides this size."
+        case .external?: return remembered.map { "Display mode: \($0)." } ?? "The first connected display sets the size."
+        default: return "Fixed at \(m.screen.width) × \(m.screen.height) on every display."
         }
     }
 
@@ -146,7 +146,7 @@ struct ScreenControlPage: View {
                 }
             }
             if !Device.isPad, choice(m) == .phone {
-                SwitchRow(title: "Use the Whole Screen", subtitle: "Goes under the camera and the corners",
+                SwitchRow(title: "Use the Whole Screen", subtitle: "Draws outside the safe area",
                           on: Binding(get: { m.wholeScreen == true }, set: { v in PageEdit.machine(id) { $0.wholeScreen = v ? true : nil } }))
             }
             VStack(alignment: .leading) {

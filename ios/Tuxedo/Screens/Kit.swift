@@ -121,19 +121,19 @@ struct CoreBars: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Processor load")
+        .accessibilityLabel("vCPU load")
         .accessibilityValue(loads.enumerated().map { "\($0.offset + 1): \(Int($0.element * 100)) percent" }.joined(separator: ", "))
     }
 }
 
-/// "After restart, now 8 GB": a saved change that Linux takes at its next start.
+/// "8 GB until restart": a saved change that Linux takes at its next start.
 struct AfterRestartNote: View {
     var now: String?
     var body: some View {
         // Not a Label: a list gives one a wide icon column.
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Image(systemName: "arrow.clockwise").accessibilityHidden(true)
-            Text(now.map { "After restart, now \($0)" } ?? "After restart")
+            Text(now.map { "\($0) until restart" } ?? "After restart")
         }
         .font(.footnote.weight(.semibold)).foregroundStyle(.orange)
     }
@@ -194,13 +194,13 @@ enum HeatText {
     /// `heat`: ProcessInfo.ThermalState.
     static func short(_ heat: Int) -> String {
         switch heat {
-        case 0: return "Normal"
-        case 1: return "Warm"
-        case 2: return "Hot"
-        default: return "Very hot"
+        case 0: return "Nominal"
+        case 1: return "Fair"
+        case 2: return "Serious"
+        default: return "Critical"
         }
     }
-    static func note(_ heat: Int) -> String { heat >= 2 ? "slower" : "full speed" }
+    static func note(_ heat: Int) -> String { heat >= 2 ? "throttled" : "full speed" }
 }
 
 enum SpanText {

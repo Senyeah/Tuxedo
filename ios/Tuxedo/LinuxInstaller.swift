@@ -325,7 +325,7 @@ final class LinuxInstaller: ObservableObject {
         case .fits: break
         case .unknown: TuxLog.log("linux", "the system gave no free space figure: going on, a write that fails ends the install")
         case .short:
-            throw LinuxError.text("This install needs about \(LinuxCatalogue.sizeText(needed)) free; this device has \(LinuxCatalogue.sizeText(free)).")
+            throw LinuxError.text("The install needs about \(LinuxCatalogue.sizeText(needed)) free. This device has \(LinuxCatalogue.sizeText(free)).")
         }
     }
 

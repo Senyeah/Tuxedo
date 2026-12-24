@@ -48,7 +48,7 @@ enum CoreKinds {
     static func isPerformance(_ index: Int) -> Bool { index < performance }
     static func text(_ count: Int) -> String {
         let fast = min(count, performance), slow = max(count - performance, 0)
-        return slow == 0 ? "\(fast) performance" : "\(fast) performance, \(slow) efficiency"
+        return slow == 0 ? "\(fast) P-core\(fast == 1 ? "" : "s")" : "\(fast) P-core\(fast == 1 ? "" : "s"), \(slow) E-core\(slow == 1 ? "" : "s")"
     }
 }
 

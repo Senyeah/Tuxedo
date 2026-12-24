@@ -171,7 +171,7 @@ struct NewMachineInstallingFixture: View {
         NavigationStack {
             NewMachineInstallingBody(name: "Debian Desktop", lines: NewMachineDebug.lines(key) ?? InstallingModel.lines(InstallingModel.Facts()),
                                      savedPassword: key == "ready", mobileData: $mobile, secondsLeft: key == "down" ? 20 : nil, network: key == "down" ? "Wi-Fi" : nil,
-                                     rows: InstallRows(id: UUID(), hardware: "4 processors, 8 GB", folders: "None", network: "SSH on"))
+                                     rows: InstallRows(id: UUID(), hardware: "4 vCPUs, 8 GB", folders: "None", network: "SSH on"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Hide") { dismiss() } } }
                 .modifier(CancelInstallAlert(name: "Debian Desktop", info: NewMachineDebug.cancelInfo(NewMachineDebug.alertKind ?? ""), isPresented: $alert) { _ in })

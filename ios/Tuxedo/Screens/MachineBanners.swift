@@ -40,12 +40,12 @@ struct MachineBanners: View {
             Section {
                 if Device.chipTooOld { BannerRow(text: Device.chipTooOldText, symbol: "exclamationmark.triangle.fill", warn: true) }
                 if showSetup {
-                    CompactNotice(text: "Linux is not set up.", symbol: "exclamationmark.triangle.fill", button: MachineText.setupButton) {
+                    CompactNotice(text: "JIT is not set up.", symbol: "exclamationmark.triangle.fill", button: MachineText.setupButton) {
                         JITCoordinator.shared.showSetup = true
                     }
                 }
                 if showLow {
-                    CompactNotice(text: "Starting needs 3 GB free. \(MachineSize.string(shownFree)) is free.", symbol: "internaldrive", button: MachineText.freeUp) {
+                    CompactNotice(text: "A start needs 3 GB free. \(MachineSize.string(shownFree)) is free.", symbol: "internaldrive", button: MachineText.freeUp) {
                         c.openStorage()
                     }
                 }

@@ -22,7 +22,7 @@ struct FirstRunPage: View {
                         .padding(.horizontal, 18).padding(.vertical, 22)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    Text("Nothing leaves this \(Device.name).").font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 6)
+                    Text("Pairing and debugging stay on this \(Device.name).").font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 6)
                     // Large text: the buttons scroll with the page.
                     if type.isAccessibilitySize { buttons }
                 }
@@ -40,10 +40,10 @@ struct FirstRunPage: View {
 
     private var buttons: some View {
         VStack(spacing: 4) {
-            WideButton(allowed ? "Create a Machine" : "Allow Linux") {
+            WideButton(allowed ? "Create a Machine" : "Enable JIT") {
                 if allowed { c.showInstall = true } else { JITCoordinator.shared.showSetup = true }
             }
-            Button { c.showAddExisting = true } label: { Text("I Have a Machine Already").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44) }
+            Button { c.showAddExisting = true } label: { Text("Add Existing Machine").fontWeight(.semibold).frame(maxWidth: .infinity, minHeight: 44) }
         }
     }
 

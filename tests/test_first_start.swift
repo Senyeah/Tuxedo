@@ -174,7 +174,7 @@ struct FirstStartTests {
         r.start()
         check("start saves, keeps the screen awake, clears the issue", r.awake == true && r.issue == .some(nil) && r.saved == r.runner.plan)
         check("start does not delete a secret the account still needs", r.deletes == 0)
-        check("rows: four, in order", r.runner.rows.map(\.title) == ["Start Linux", "Prepare Tuxedo Additions", "Create your account", "Name the machine"])
+        check("rows: four, in order", r.runner.rows.map(\.title) == ["Start Linux", "Prepare Tuxedo Additions", "Create the account", "Name the machine"])
         check("counter at the start", r.runner.counter == "Step 1 of 4")
         check("no time line for the console", r.runner.subtitle == "Step 1 of 4.")
         r.report(report())
@@ -249,7 +249,7 @@ struct FirstStartTests {
         a.tick(299)
         check("the install has time until 300 s", a.runner.stall == .linuxInstallingTools)
         a.tick(300)
-        check("starting: no answer at 300 s", a.runner.stall == .linuxNoAnswer && a.row("start")?.line == "Linux has not answered and may have no Tuxedo Additions." && a.runner.phase == .startingLinux)
+        check("starting: no answer at 300 s", a.runner.stall == .linuxNoAnswer && a.row("start")?.line == "No answer from Linux. The guest may lack Tuxedo Additions." && a.runner.phase == .startingLinux)
         a.report(report())
         check("a late report still moves on", a.runner.phase == .preparingTools && a.runner.stall == nil)
 
@@ -341,9 +341,9 @@ struct FirstStartTests {
         check("issue: setup needs attention", r.issue == .some(.setupNeedsAttention) && r.awake == false)
         let sheet = r.runner.sheet
         check("sheet title", sheet?.title == "Setup Is Not Finished")
-        check("sheet: failed row has its reason", sheet?.rows.first { $0.id == "desktop.install" }?.reason == "A program could not be installed.")
-        check("sheet: account done line", sheet?.explanation == "The machine works, and Try Again runs the steps that are not done.")
-        check("sheet: two attempts add the connection line", sheet?.extra == "Try again when you have a good connection.")
+        check("sheet: failed row has its reason", sheet?.rows.first { $0.id == "desktop.install" }?.reason == "apt could not install a package.")
+        check("sheet: account done line", sheet?.explanation == "The machine works. Try Again runs the unfinished steps.")
+        check("sheet: two attempts add the connection line", sheet?.extra == "Try again on a stable connection.")
         check("sheet: try again, no change account", sheet?.canTryAgain == true && sheet?.canChangeAccount == false)
         check("sheet rows have final states", sheet?.rows.map(\.state) == [.done, .done, .done, .done, .failed, .pending])
         r.apply(r.runner.retry(now: 1))
@@ -374,12 +374,12 @@ struct FirstStartTests {
     static func codesAndTexts() {
         let cases: [(String?, String)] = [
             ("no_network", "Linux cannot reach the internet."),
-            ("no_space", "There is not enough space in Linux."),
-            ("apt", "A program could not be installed."),
-            ("apt_update", "Linux could not get the list of programs."),
+            ("no_space", "The guest disk has too little free space."),
+            ("apt", "apt could not install a package."),
+            ("apt_update", "apt could not update its package lists."),
             ("account_refused", "Linux refused this account."),
             ("password_refused", "Linux refused this password."),
-            ("cancelled", "You stopped setup."),
+            ("cancelled", "Setup was cancelled."),
             (nil, "This step did not finish."),
             ("something_new", "This step did not finish."),
         ]
@@ -634,7 +634,7 @@ struct FirstStartTests {
         check("missing item: no job, the sheet, setup needs a password", r.sent.isEmpty && r.runner.phase == .attention(.passwordMissing) && r.issue == .some(.setupNeedsPassword))
         check("missing item: the tools row is done", r.row("prepare")?.state == .done)
         let s = r.runner.sheet
-        check("missing item: account row says why", s?.rows.first { $0.id == "user.setup" }?.reason == "The saved password is gone.")
+        check("missing item: account row says why", s?.rows.first { $0.id == "user.setup" }?.reason == "The Keychain has no saved password.")
         check("missing item: Change Account Details, no Try Again", s?.canChangeAccount == true && s?.canTryAgain == false)
         check("missing item: the account is open, the line says so", s?.explanation.hasPrefix("Until the account has a password") == true)
         r.apply(r.runner.retry(now: 1))
@@ -764,16 +764,16 @@ struct FirstStartTests {
         check("just over a minute", fresh(61).row("desktop.install")?.seconds == 61 && FirstStartText.clock(61) == "1:01")
         check("under a minute: no line", fresh(30).row("desktop.install")?.line == nil)
         n.tick(10 + 601)
-        check("no event for 10 minutes: slow line", n.row("desktop.install")?.line == "This step is slow but still running.")
+        check("no event for 10 minutes: slow line", n.row("desktop.install")?.line == "No progress event for 10 minutes. The step still runs.")
         n.apply(n.runner.event(.log(job: n.sent[0].id, text: "x\n"), agentReady: true, now: n.clock))
-        check("an event ends the slow line", n.row("desktop.install")?.line != "This step is slow but still running.")
+        check("an event ends the slow line", n.row("desktop.install")?.line != "No progress event for 10 minutes. The step still runs.")
         let w = Rig(plan(.plasma))!
         w.toJob(); w.ack(); w.step(0, .running); w.step(0, .ok); w.step(1, .running); w.step(1, .ok)
         w.at(5); w.step(2, .running, "Waiting for the internet")
         w.tick(45)
         check("waiting for the network shows the seconds", w.row("desktop.install")?.line == "Waiting for the internet, 40 seconds.")
         w.tick(5 + 500)
-        check("the network wait shows 180 s at most", w.row("desktop.install")?.line?.hasSuffix("180 seconds.") == true || w.row("desktop.install")?.line == "This step is slow but still running.")
+        check("the network wait shows 180 s at most", w.row("desktop.install")?.line?.hasSuffix("180 seconds.") == true || w.row("desktop.install")?.line == "No progress event for 10 minutes. The step still runs.")
         // the desktop image line
         let d = Rig(plan())!
         d.start(); d.report(report(image: "desktop")); d.agent(report(n: 2, image: "desktop")); d.ack()
@@ -838,7 +838,7 @@ struct FirstStartTests {
         let j = Rig(plan())!
         j.start(); j.report(report()); j.agent()
         j.apply(j.runner.jobNotSent(.engine, now: 1))
-        check("job not sent: the sheet with its reason", j.runner.phase == .attention(.jobNotSent) && j.row("user.setup")?.reason == "The steps did not reach Linux.")
+        check("job not sent: the sheet with its reason", j.runner.phase == .attention(.jobNotSent) && j.row("user.setup")?.reason == "The job did not reach Linux.")
         j.apply(j.runner.retry(now: 2))
         check("job not sent: Try Again sends it", j.sent.count == 2)
         let d = Rig(plan())!
@@ -879,7 +879,7 @@ struct FirstStartTests {
         // a stalled starting state is not a phase change
         let s = Rig(plan())!
         s.start(); s.tick(155)
-        check("no answer at 150 s offers Show Console and Force Stop by text", FirstStartText.showConsole == "Show Console" && FirstStartText.forceStop == "Force Stop" && FirstStartText.linuxNoAnswer == "Linux has not answered and may have no Tuxedo Additions.")
+        check("no answer at 150 s offers Show Console and Force Stop by text", FirstStartText.showConsole == "Show Console" && FirstStartText.forceStop == "Force Stop" && FirstStartText.linuxNoAnswer == "No answer from Linux. The guest may lack Tuxedo Additions.")
     }
 
 
@@ -888,7 +888,7 @@ struct FirstStartTests {
     static func secretResults() {
         let a = Rig(plan())!
         a.start(state: .absent); a.report(report()); a.agent()
-        check("absent: the item is gone", a.runner.phase == .attention(.passwordMissing) && a.row("user.setup")?.reason == "The saved password is gone.")
+        check("absent: the item is gone", a.runner.phase == .attention(.passwordMissing) && a.row("user.setup")?.reason == "The Keychain has no saved password.")
         check("absent: Change Account Details is the button", a.runner.sheet?.primary == .changeAccount && a.sent.isEmpty)
 
         let n = Rig(plan())!
@@ -924,10 +924,10 @@ struct FirstStartTests {
         t.step(0, .running); t.step(0, .failed, "x", code: "apt"); t.step(1, .skipped); t.step(2, .skipped); t.done(ok: false)
         t.ack(); t.step(0, .running); t.step(0, .failed, "x", code: "apt"); t.step(1, .skipped); t.step(2, .skipped); t.done(ok: false)
         check("tools failed twice: the plan has no failed step", t.saved.steps.allSatisfy { $0.status != .failed } && t.saved.isOpen)
-        check("tools failed twice: the saved issue carries the reason", t.issue == .some(.setupNeedsAttention) && t.detail == "A program could not be installed.")
+        check("tools failed twice: the saved issue carries the reason", t.issue == .some(.setupNeedsAttention) && t.detail == "apt could not install a package.")
         check("tools failed twice: the live page says it is not finished", t.runner.sheet?.headline == "Setup is not finished")
         let sheet = SetupSheet.saved(plan: t.saved, machineName: "M", passwordMissing: false, reason: t.detail)
-        check("tools failed twice: the list shows a sheet with the reason", sheet != nil && sheet?.reason == "A program could not be installed." && sheet?.primary == .tryAgain)
+        check("tools failed twice: the list shows a sheet with the reason", sheet != nil && sheet?.reason == "apt could not install a package." && sheet?.primary == .tryAgain)
         check("tools failed twice: the rows have final states", sheet?.rows.map(\.state) == [.done, .done, .pending, .pending])
         // no answer
         let a = Rig(plan())!
@@ -941,13 +941,13 @@ struct FirstStartTests {
         // job not sent
         let j = Rig(plan())!
         j.toJob(); j.apply(j.runner.jobNotSent(.engine, now: 1))
-        check("job not sent: the list shows a sheet", SetupSheet.saved(plan: j.saved, machineName: "M", passwordMissing: false, reason: j.detail)?.reason == "The steps did not reach Linux." || j.detail == "The steps did not reach Linux.")
+        check("job not sent: the list shows a sheet", SetupSheet.saved(plan: j.saved, machineName: "M", passwordMissing: false, reason: j.detail)?.reason == "The job did not reach Linux." || j.detail == "The job did not reach Linux.")
         // an open plan with no issue at all
         check("an open plan with no saved issue still has a sheet", SetupSheet.saved(plan: plan(.plasma), machineName: "M", passwordMissing: false)?.primary == .tryAgain)
         check("only no plan or a closed plan has none", SetupSheet.saved(plan: nil, machineName: "M", passwordMissing: false) == nil)
         // a reason that a row already shows is not said twice
         var p = plan(); p.steps[1].status = .failed; p.steps[1].code = "apt"
-        check("a reason on a row is not repeated", SetupSheet.saved(plan: p, machineName: "M", passwordMissing: false, reason: "A program could not be installed.")?.reason == nil)
+        check("a reason on a row is not repeated", SetupSheet.saved(plan: p, machineName: "M", passwordMissing: false, reason: "apt could not install a package.")?.reason == nil)
     }
 
     // MARK: A stop that arrives as the last step ends
@@ -1070,7 +1070,7 @@ struct FirstStartTests {
         r.apply(r.runner.feed([.step(job: "j-1", index: 1, status: .skipped, message: "Skipped", code: nil, pct: nil, needs: "user.setup")], agentReady: true, now: 0))
         r.step(2, .skipped)
         r.done(ok: false)
-        check("a skipped step says which step it needs", r.row("hostname.set")?.line == "Needs \u{201C}Create your account\u{201D} first.")
+        check("a skipped step says which step it needs", r.row("hostname.set")?.line == "Needs \u{201C}Create the account\u{201D} first.")
         check("an old guest's skipped step says nothing", r.row("desktop.install")?.line == nil)
         // code bounds
         let c = Rig(plan())!
@@ -1175,7 +1175,7 @@ struct FirstStartTests {
         check("ssh failed: one more try of it alone", ids(r.sent[1]) == ["ssh.configure"])
         r.ack(); r.step(0, .running); r.step(0, .failed, "x", code: "apt"); r.done(ok: false)
         let sheet = r.runner.sheet
-        check("ssh failed: says what works", sheet?.headline == "SSH is not set up" && sheet?.summary == "Linux and your account work. Only SSH is missing.")
+        check("ssh failed: says what works", sheet?.headline == "SSH is not set up" && sheet?.summary == "Linux and the account work. SSH is missing.")
         check("ssh failed: not called terminal only", sheet?.skip.button == "Skip These Steps" && sheet?.skip.message == FirstStartText.skipDoneMessage)
         r.apply(r.runner.skipAll(now: 1))
         check("skip after a desktop: the restart is still offered", r.runner.phase == .finished(.restart) && !r.runner.plan.isOpen)
@@ -1221,7 +1221,7 @@ struct FirstStartTests {
         p.steps[0].status = .done; p.steps[1].status = .done
         p.steps[2].status = .failed; p.steps[2].code = "no_network"
         let s = SetupSheet.saved(plan: p, machineName: "M", passwordMissing: false)!
-        check("desktop: headline", s.headline == "Plasma is not installed" && s.summary == "Linux and your account work. Only the desktop is missing.")
+        check("desktop: headline", s.headline == "Plasma is not installed" && s.summary == "Linux and the account work. The desktop is missing.")
         check("desktop: terminal only", s.skip.button == "Use the Terminal Only" && s.skip.confirm == "Use the Terminal Only")
         check("desktop: rows end with the restart", s.rows.last?.id == "restart")
         let fresh = SetupSheet.saved(plan: plan(.plasma), machineName: "M", passwordMissing: false)!
@@ -1229,9 +1229,9 @@ struct FirstStartTests {
         var half = plan(.plasma)
         half.steps[0].status = .done
         let h = SetupSheet.saved(plan: half, machineName: "M", passwordMissing: false)!
-        check("stopped", h.headline == "Setup stopped" && h.summary == "Linux and your account work." && h.skip.button == "Skip These Steps")
+        check("stopped", h.headline == "Setup stopped" && h.summary == "Linux and the account work." && h.skip.button == "Skip These Steps")
         let pw = SetupSheet.saved(plan: plan(), machineName: "M", passwordMissing: true)!
-        let tools = SetupSheet.saved(plan: plan(), machineName: "M", passwordMissing: false, reason: "A program could not be installed.")!
+        let tools = SetupSheet.saved(plan: plan(), machineName: "M", passwordMissing: false, reason: "apt could not install a package.")!
         check("a saved problem is not \"not started\"", tools.headline == "Setup is not finished")
         check("no password: the warning stays", pw.headline == "Setup is not finished" && pw.accountOpenNote != nil && pw.skip.message == FirstStartText.skipMessage)
     }

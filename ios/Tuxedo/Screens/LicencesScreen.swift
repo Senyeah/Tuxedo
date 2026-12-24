@@ -63,7 +63,7 @@ struct LicenceFileScreen: View {
             if let text = LegalFiles.text(file) {
                 LegalTextView(text: text)
             } else {
-                ContentUnavailableView("Could not read this file.", systemImage: "doc")
+                ContentUnavailableView("This file could not be read.", systemImage: "doc")
             }
         }
         .navigationTitle(file.title)

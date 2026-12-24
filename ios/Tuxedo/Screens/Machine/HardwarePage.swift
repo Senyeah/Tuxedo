@@ -81,7 +81,7 @@ struct HardwarePage: View {
             processorRow(m, pending: processors)
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Linux sees the first two processors as fast and the others as efficient.")
+                Text("vCPUs 0 and 1 run at user-interactive QoS for P-cores. The others run at utility QoS for E-cores.")
                 ForEach(notes, id: \.self) { Text($0) }
             }
         }
@@ -89,8 +89,8 @@ struct HardwarePage: View {
 
     private func processorRow(_ m: VirtualMachine, pending: String?) -> some View {
         let count = m.cpuCount(fallback: globalCpus)
-        return SettingRow(title: "Processors", subtitle: CoreKinds.text(count), pending: pending) {
-            ValueStepper(label: "Processors", value: "\(count)",
+        return SettingRow(title: "vCPUs", subtitle: CoreKinds.text(count), pending: pending) {
+            ValueStepper(label: "vCPUs", value: "\(count)",
                          canLower: count > VirtualMachine.cpuRange.lowerBound, canRaise: count < VirtualMachine.cpuRange.upperBound,
                          lower: { PageEdit.machine(id) { $0.cpus = count - 1 } },
                          raise: { PageEdit.machine(id) { $0.cpus = count + 1 } })
@@ -104,27 +104,27 @@ struct HardwarePage: View {
                 Button("Grow…") { growing = true }
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
                     .disabled(locked)
-                    .accessibilityHint(locked ? "Shut down the machine first." : "")
+                    .accessibilityHint(locked ? "Needs the machine off." : "")
             }
         } footer: {
-            Text(live ? "A disk grows only while the machine is off. It cannot shrink." : "A disk can grow but not shrink.")
+            Text(live ? "The disk grows only while the machine is off and cannot shrink." : "The disk can grow and cannot shrink.")
         }
     }
 
     private func graphicsSection(_ m: VirtualMachine, now: (PendingChanges.Item) -> String?) -> some View {
         Section {
-            SwitchRow(title: "Graphics Acceleration", subtitle: "OpenGL ES 3.0, experimental", pending: now(.graphics),
+            SwitchRow(title: "Graphics Acceleration", subtitle: "virgl on ANGLE and Metal, OpenGL ES 3.0", pending: now(.graphics),
                       on: Binding(get: { m.accel == true }, set: { v in PageEdit.machine(id) { $0.accel = v } }))
             SwitchRow(title: "Video Decoding", subtitle: m.accel == true ? "H.264, VP9 and AV1" : "Needs graphics acceleration",
                       pending: now(.videoDecoding),
                       on: Binding(get: { m.decodesVideo }, set: { v in PageEdit.machine(id) { $0.video = v } }))
                 .disabled(m.accel != true)
-            SwitchRow(title: "Video Encoding", subtitle: "With tux-ffmpeg", pending: now(.videoEncoding),
+            SwitchRow(title: "Video Encoding", subtitle: "H.264 and HEVC through tux-ffmpeg", pending: now(.videoEncoding),
                       on: Binding(get: { m.encodesVideo }, set: { v in PageEdit.machine(id) { $0.encode = v } }))
         } header: {
             Text("Graphics")
         } footer: {
-            Text("Acceleration takes more memory, pauses Linux in the background, and can stop Linux when it fails. Video sends data from Linux to this \(Device.name)'s video hardware.")
+            Text("An accelerated machine uses more memory, pauses in the background and can end on a renderer fault. Video runs on VideoToolbox.")
         }
     }
 
@@ -179,7 +179,7 @@ private struct GrowDiskSheet: View {
                         }
                         if let error { Text(error).foregroundStyle(.red) }
                     } footer: {
-                        Text("A disk cannot shrink again. Linux uses the new space at its next start.")
+                        Text("The partition and the file system grow at the next boot. The disk cannot shrink again.")
                     }
                 }
                 .pageTitle("Grow Disk")
@@ -190,7 +190,7 @@ private struct GrowDiskSheet: View {
                 .alert("Grow the disk to \(size) GB?", isPresented: $confirm) {
                     Button("Grow Disk") { grow(m, toGB: size) }
                     Button("Cancel", role: .cancel) {}
-                } message: { Text("A disk cannot shrink again.") }
+                } message: { Text("The disk cannot shrink again.") }
             }
         }
         .presentationDetents([.medium, .large])
@@ -199,7 +199,7 @@ private struct GrowDiskSheet: View {
     private func grow(_ m: VirtualMachine, toGB: Int) {
         let state = tux_vm_state()
         guard SessionOwner.shared.core.machine != id || SessionOwner.shared.phase == .off, state != 1 && state != 3 else {
-            error = "Turn this machine off first."
+            error = "Shut down this machine first."
             return
         }
         do {

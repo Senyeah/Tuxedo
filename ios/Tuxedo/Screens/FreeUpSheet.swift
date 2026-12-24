@@ -26,7 +26,7 @@ struct FreeUpSheet: View {
                     ContentUnavailableView {
                         Label("Nothing to free up", systemImage: "checkmark")
                     } description: {
-                        Text("Remove a machine you do not use.")
+                        Text("Remove an unused machine to free storage.")
                     } actions: {
                         Button("Show Machines") { dismiss() }
                     }

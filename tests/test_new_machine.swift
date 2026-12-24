@@ -53,7 +53,7 @@ struct NewMachineTests {
     // The rules Change Account Details reuses.
     static func accountStatics() {
         check("static user rule", NewMachineModel.userNameProblem("tux", image: desktop) == nil && NewMachineModel.userNameProblem("root", image: desktop) != nil)
-        check("a name the guest refused is blocked for this edit", NewMachineModel.userNameProblem("sam", image: nil, extra: ["sam"]) == "Linux already uses this name. Choose another name.")
+        check("a name the guest refused is blocked for this edit", NewMachineModel.userNameProblem("sam", image: nil, extra: ["sam"]) == "Linux reserves this name. Choose another name.")
         check("the refused name is not blocked without it", NewMachineModel.userNameProblem("sam", image: nil) == nil)
         check("static password rules", NewMachineModel.passwordProblem("") == "Enter a password." && NewMachineModel.passwordProblem("abc") == "Use at least 4 characters." && NewMachineModel.passwordProblem("abcd") == nil)
         check("static confirm rule", NewMachineModel.confirmProblem("abcd", "abce") != nil && NewMachineModel.confirmProblem("abcd", "abcd") == nil && NewMachineModel.confirmProblem("", "x") == nil)
@@ -68,7 +68,7 @@ struct NewMachineTests {
         check("the Tuxedo row is the desktop entry, the others the console entry", o[2].image?.kind == "desktop" && o[0].image?.kind == "console" && o[3].image?.kind == "console")
         check("all available", o.allSatisfy(\.isAvailable))
         check("row texts", o.map(\.system.title) == ["KDE Plasma", "Xfce", "Tuxedo Desktop", "Terminal"]
-              && o.map(\.detail) == ["Full desktop, installs in Linux", "Small desktop, installs in Linux", "Light, made for touch", "No desktop"])
+              && o.map(\.detail) == ["apt install at first start", "apt install at first start", "labwc on Wayland", "No desktop"])
         check("sizes include what the desktop adds", o.map(\.size) == ["695 MB", "335 MB", "353 MB", "240 MB"])
         check("preselected row", m.system == .tuxedoDesktop && m.name == "Debian Desktop" && m.touch)
 
@@ -79,7 +79,7 @@ struct NewMachineTests {
 
         // one kind missing
         let only = model([console])
-        check("desktop row missing", only.options[2].availability == .missing && only.options[2].detail == "Not available now" && only.options[2].size == nil)
+        check("desktop row missing", only.options[2].availability == .missing && only.options[2].detail == "Not in the catalogue" && only.options[2].size == nil)
         check("console rows stay", only.options[0].isAvailable && only.options[3].isAvailable)
         check("Continue is off for the missing row", !only.canContinue)
         var chosen = only
@@ -123,15 +123,15 @@ struct NewMachineTests {
         var m = model(names: ["Work"])
         check("default name is fine", m.nameProblem == nil)
         m.rename("")
-        check("empty", m.nameProblem == "Enter a name for the machine.")
+        check("empty", m.nameProblem == "Enter a machine name.")
         m.rename("   ")
-        check("blank", m.nameProblem == "Enter a name for the machine.")
+        check("blank", m.nameProblem == "Enter a machine name.")
         m.rename("work")
         check("duplicate, any case", m.nameProblem == "Another machine has this name.")
         m.rename(" Work ")
         check("duplicate with spaces", m.nameProblem == "Another machine has this name.")
         m.rename("a/b")
-        check("slash", m.nameProblem == "Use a name with no slash and no control character.")
+        check("slash", m.nameProblem == "Remove slashes and control characters from the name.")
         m.rename("a\u{7}b")
         check("control character", m.nameProblem != nil)
         m.rename("..")
@@ -139,7 +139,7 @@ struct NewMachineTests {
         m.rename(String(repeating: "a", count: 101))
         check("too long", m.nameProblem == "Use 100 characters or fewer.")
         m.rename("日本語")
-        check("only letters Linux cannot use: no host name", m.hostName == "" && m.nameProblem == "Use at least one letter or number in the name.")
+        check("only letters Linux cannot use: no host name", m.hostName == "" && m.nameProblem == "The hostname needs a letter or a digit.")
         m.rename("Café Ünï 2")
         check("accents go, spaces become a dash", m.hostName == "cafe-uni-2" && m.nameProblem == nil)
         check("host name rule", AdditionsPolicy.validHostName(m.hostName))
@@ -161,10 +161,10 @@ struct NewMachineTests {
         m.userName = ""
         check("empty user name text", m.userNameProblem == "Enter a user name.")
         m.userName = "Tux"
-        check("rule text", m.userNameProblem == "Use lowercase letters, numbers, - or _, starting with a letter or _, up to 32 characters.")
+        check("rule text", m.userNameProblem == "Use up to 32 of a-z, 0-9, - and _. Start with a letter or _.")
         for reserved in ["root", "daemon", "nobody", "www-data", "sys", "_apt", "systemd-network"] {
             m.userName = reserved
-            check("reserved '\(reserved)'", m.userNameProblem == "Linux already uses this name. Choose another name.")
+            check("reserved '\(reserved)'", m.userNameProblem == "Linux reserves this name. Choose another name.")
         }
         m.userName = "_"
         check("a single underscore is a valid name", m.userNameProblem == nil)
@@ -220,7 +220,7 @@ struct NewMachineTests {
         check("disk default 16 GB", m.effectiveDiskGB == 16 && m.diskBytes() == 16 * gib)
         check("not changed", !m.hardwareDiffers)
         m.memoryText = "6"
-        check("above the suggested value warns", m.memoryNote == "More than 4 GB can make iOS close Tuxedo when Linux is busy." && m.hardwareDiffers)
+        check("above the suggested value warns", m.memoryNote == "Above 4 GB, jetsam can kill Tuxedo under load." && m.hardwareDiffers)
         m.memoryText = "1.25"
         check("a step of 0.5 only", m.memoryProblem == MemoryAmount.Problem.notAStep.message && m.memoryMB == nil)
         m.memoryText = "17"
@@ -236,7 +236,7 @@ struct NewMachineTests {
         // what the engine would give
         check("room for the memory: no cut", m.memoryCut(free: 100 * gib, largestMappingMB: 16896) == nil)
         m.memoryText = "4"
-        check("5 GB free cuts 4 GB to 3", m.memoryCut(free: 5 * gib, largestMappingMB: 16896) == "Running with 3 GB, not the 4 GB you chose. Free storage for the full amount.")
+        check("5 GB free cuts 4 GB to 3", m.memoryCut(free: 5 * gib, largestMappingMB: 16896) == "The guest gets 3 GB of 4 GB. Free storage for the full amount.")
         check("unknown free space cuts nothing", m.memoryCut(free: 0, largestMappingMB: 16896) == nil)
 
         // disk menu
@@ -340,7 +340,7 @@ struct NewMachineTests {
         ssh.configure(&open)
         check("Allow SSH: a plan step and one forward", open.firstStart?.steps.map(\.id) == ["user.setup", "hostname.set", "ssh.configure"]
               && open.forwards?.map { [$0.phonePort, $0.guestPort] } == [[2222, 22]] && open.forwards?.first?.enabled == true && open.forwards?.first?.name == "SSH")
-        check("the Hardware row", model().hardwareSummary == "4 processors, 4 GB")
+        check("the Hardware row", model().hardwareSummary == "4 vCPUs, 4 GB")
         var plasma = model()
         plasma.choose(.plasma)
         check("Plasma plan has a desktop step", plasma.plan().steps.map(\.id) == ["user.setup", "hostname.set", "desktop.install"])
@@ -427,11 +427,11 @@ struct NewMachineTests {
         check("disk queue", lines(.waitingDisk).reason == "Waiting to prepare the disk.")
         let d = lines(.downloading(percent: 60))
         check("downloading: bytes, pause", d.stage == "Downloading Debian" && d.detail == "212 of 353 MB" && d.action == .pause && d.fraction == 0.4)
-        check("checking the file has no pause", lines(.downloading(percent: 10), checking: true).stage == "Checking the file" && lines(.downloading(percent: 10), phase: .checking).action == .none)
+        check("checking the file has no pause", lines(.downloading(percent: 10), checking: true).stage == "Verifying SHA-256" && lines(.downloading(percent: 10), phase: .checking).action == .none)
         let h = lines(.onHold(done: 100_000_000, total: 353_000_000))
-        check("on hold: resume", h.stage == "On hold" && h.detail == "100 of 353 MB" && h.action == .resume)
+        check("on hold: resume", h.stage == "Paused" && h.detail == "100 of 353 MB" && h.action == .resume)
         check("open the app", lines(.openApp).reason == "Open Tuxedo to continue.")
-        check("preparing", lines(.preparing(percent: 45)).stage == "Preparing the disk" && lines(.preparing(percent: 45)).detail == "Making the disk.")
+        check("preparing", lines(.preparing(percent: 45)).stage == "Preparing the disk" && lines(.preparing(percent: 45)).detail == "LZFSE decode and sparse unpack.")
         check("finishing", lines(.finishing).stage == "Finishing" && lines(.finishing).action == .none)
         check("ready", lines(.ready).ready && lines(.ready).fraction == 1)
         check("cancelling", lines(.cancelling).stopping)
@@ -442,10 +442,10 @@ struct NewMachineTests {
             let l = lines(.failed(InstallFailure(kind, bytes: 1_400_000_000)))
             check("failure \(kind): button \(label)", l.action == .retry(label: label) && l.failure != nil && l.freeUpSpace == free)
         }
-        check("server stopped names the megabytes", lines(.failed(InstallFailure(.serverStopped, bytes: 212_000_000))).failure == "The server stopped at 212 of 353 MB. Try again later.")
-        check("low storage names the space", lines(.failed(InstallFailure(.lowStorage, bytes: 1_400_000_000))).failure == "Free 1.4 GB in Settings, General, iPhone Storage, then tap Resume.")
+        check("server stopped names the megabytes", lines(.failed(InstallFailure(.serverStopped, bytes: 212_000_000))).failure == "The transfer failed at 212 of 353 MB. Try again later.")
+        check("low storage names the space", lines(.failed(InstallFailure(.lowStorage, bytes: 1_400_000_000))).failure == "Free 1.4 GB in Settings › General › iPhone Storage and tap Resume.")
         let newer = lines(.failed(InstallFailure(.needsNewerApp)))
-        check("a newer app is needed: no retry", newer.action == .none && newer.failure == "“Work” needs a newer Tuxedo. Update Tuxedo in the App Store.")
+        check("a newer app is needed: no retry", newer.action == .none && newer.failure == "“Work” needs a newer build of Tuxedo.")
         var rate = TransferRate()
         rate.add(100_000_000, at: 0)
         rate.add(104_000_000, at: 2)

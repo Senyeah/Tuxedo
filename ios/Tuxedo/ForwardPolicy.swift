@@ -49,9 +49,9 @@ enum ForwardPolicy {
 
     static func problemText(_ p: Problem) -> String {
         switch p {
-        case .phonePort: return "The phone port must be from 1024 to 65535: iOS does not allow lower ones."
-        case .guestPort: return "The guest port must be from 1 to 65535."
-        case .duplicate: return "Another forward has this phone port."
+        case .phonePort: return "The phone port must be 1024 to 65535. iOS refuses lower ports."
+        case .guestPort: return "The guest port must be 1 to 65535."
+        case .duplicate: return "Another forward uses this phone port."
         }
     }
 
@@ -129,5 +129,5 @@ enum ForwardPolicy {
         return .listening(local: local, loopback: all.contains { $0.isLoopback })
     }
 
-    static let noLocalNetworkText = "No local network. Join Wi-Fi or a VPN, or connect Ethernet, to reach this port from another device."
+    static let noLocalNetworkText = "No local network interface. Other devices need Wi-Fi, Ethernet or a VPN to reach this port."
 }

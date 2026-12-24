@@ -114,7 +114,7 @@ struct LinuxStatusRow: View {
         }
     }
 
-    private var label: some View { Label { Text("Linux on This \(Device.name)") } icon: { Image(systemName: "bolt").foregroundStyle(.tint) } }
+    private var label: some View { Label { Text("JIT") } icon: { Image(systemName: "bolt").foregroundStyle(.tint) } }
 
     @ViewBuilder private var badge: some View {
         switch status {
@@ -160,16 +160,16 @@ struct InputSettingsScreen: View {
             }
             group("Mouse") {
                 if Device.isPad {
-                    slider("Pointer Speed", "After restart", $mouseSpeed, 0.5...3, value: String(format: "%.1f times normal", mouseSpeed))
+                    slider("Pointer Speed", "Applies at the next machine start", $mouseSpeed, 0.5...3, value: String(format: "%.1f times normal", mouseSpeed))
                 }
-                slider("Scroll Speed", nil, $scrollSpeed, 0.1...1.5, value: "\(Int(scrollSpeed / 1.5 * 100)) percent of the top speed")
+                slider("Scroll Speed", nil, $scrollSpeed, 0.1...1.5, value: "\(Int(scrollSpeed / 1.5 * 100)) percent")
                 if Device.isPad {
                     Toggle("Reverse Scrolling", isOn: $reverseScrolling)
-                    Toggle(isOn: $swapMouseButtons) { Captioned("Swap Right and Middle Buttons", "After restart") }
+                    Toggle(isOn: $swapMouseButtons) { Captioned("Swap Right and Middle Buttons", "Applies at the next machine start") }
                 }
-                Toggle(isOn: $swapScrollAxes) { Captioned("Swap Scroll Directions", "After restart") }
+                Toggle(isOn: $swapScrollAxes) { Captioned("Swap Scroll Directions", "Applies at the next machine start") }
                 if !Device.isPad {
-                    Toggle(isOn: Binding(get: { !phoneLockOff }, set: { phoneLockOff = !$0 })) { Captioned("Capture the Mouse", "After Tuxedo reopens") }
+                    Toggle(isOn: Binding(get: { !phoneLockOff }, set: { phoneLockOff = !$0 })) { Captioned("Capture the Mouse", "Pointer lock. Applies at the next app launch") }
                 }
             }
         }
@@ -204,9 +204,9 @@ struct ClickWithScreen: View {
     private var footer: String {
         if inputMode == .touchscreen { return "Tap to click, hold to drag, two-finger tap to right-click." }
         switch volumeMode {
-        case .delayHold: return "Every click lasts about half a second."
-        case .tapThenDrag: return "Clicks are shorter; a click comes before a hold."
-        case .intercept: return "Keeps the camera on, which warms the \(Device.name)."
+        case .delayHold: return "Each press holds the button for at least 0.5 s."
+        case .tapThenDrag: return "Each press sends one click. A repeat within 0.7 s starts a drag."
+        case .intercept: return "Runs a capture session for real press and release events. The camera indicator stays on and the \(Device.name) gets warmer."
         }
     }
 
@@ -267,12 +267,12 @@ struct AppearanceScreen: View {
 
     var body: some View {
         Form {
-            group(nil, footer: "A running machine always uses a dark screen.") {
+            group(nil, footer: "A machine session is always dark.") {
                 Picker("Appearance", selection: $appearance) { ForEach(DeskAppearance.allCases) { Text($0.title).tag($0) } }
                     .pickerStyle(.inline).labelsHidden()
             }
             Section {
-                Toggle(isOn: $matchScreenColors) { Captioned("Match Screen Colors", "Off uses the screen's own colors.") }
+                Toggle(isOn: $matchScreenColors) { Captioned("sRGB Color Matching", "Off shows guest values in the panel's native gamut") }
             }
         }
         .readableWidth()

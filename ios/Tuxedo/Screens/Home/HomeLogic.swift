@@ -66,10 +66,10 @@ enum HomeLogic {
 
     static func cause(_ run: LastRun) -> String? {
         switch run.cause {
-        case .memory: return "Tuxedo was close to its memory limit."
+        case .memory: return "Tuxedo was near its memory limit."
         case .tuxedoClosed: return "Linux stopped when Tuxedo closed."
         case .engine:
-            guard let first = run.detail?.split(separator: "\n").first, !first.isEmpty else { return "Linux stopped with no reason." }
+            guard let first = run.detail?.split(separator: "\n").first, !first.isEmpty else { return "The engine gave no reason." }
             return String(first.prefix(120))
         case .asked: return nil // the person asked: an older end does not explain this one
         }
@@ -87,7 +87,7 @@ enum HomeLogic {
     /// The quiet line under the machines; nothing when it is not known.
     static func readiness(_ f: VPNFacts) -> (text: String, good: Bool)? {
         guard f.builtIn, f.paired || f.launchReady, let connected = f.connected else { return nil }
-        if connected { return ("LocalDevVPN is connected, so Start is quick.", true) }
+        if connected { return ("LocalDevVPN is connected.", true) }
         return !f.launchReady && f.installed ? ("Start opens LocalDevVPN.", false) : nil
     }
 

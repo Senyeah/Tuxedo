@@ -201,15 +201,15 @@ enum DisplayReportPolicy {
     /// Whether the guest fills the screen, and what keeps it from doing so.
     static func coverage(guest: GuestMode, facts: ExternalScreenFacts) -> String {
         let all = guest.w == Int(facts.mode.width) && guest.h == Int(facts.mode.height)
-        if all { return "Linux fills the whole screen, one guest pixel for each screen pixel." }
+        if all { return "1:1 scanout. Each guest pixel maps to one display pixel." }
         let limit = DisplayModePolicy.externalMode(pixels: facts.mode, insets: facts.overscan)
         if guest == limit {
             let capped = facts.mode.width > DisplayModePolicy.externalCap.width || facts.mode.height > DisplayModePolicy.externalCap.height
-            return capped ? "Linux is at its largest size (4K). The screen shows it scaled up."
-                          : "Linux is a few pixels smaller than the screen: its size is a multiple of 8."
+            return capped ? "Linux is at the 4K cap. The picture is scaled up to the display."
+                          : "Linux rounds its mode down to a multiple of 8 pixels."
         }
         let shown = Int((Double(guest.w * guest.h) / max(facts.mode.width * facts.mode.height, 1) * 100).rounded())
-        return "Linux uses \(shown) % of the screen's pixels. This machine has a fixed screen size, so the screen scales it."
+        return "Fixed mode with \(shown)% of the display's pixels. The picture is scaled to fit."
     }
 
     static func modeRange(_ modes: [CGSize]) -> String? {

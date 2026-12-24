@@ -129,7 +129,7 @@ struct HomeCard: View {
         guard let v = live.vitals else { return system }
         let load = v.cores.isEmpty ? min(v.cpuPercent, 100) : Int((v.cores.reduce(0, +) / Double(v.cores.count) * 100).rounded())
         var parts = ["CPU \(load)%", "memory \(Self.memory(v.usedMB, of: v.limitMB))"]
-        if v.heat > 0 { parts.append(HeatText.short(v.heat).lowercased()) }
+        if v.heat > 0 { parts.append("thermal " + HeatText.short(v.heat).lowercased()) }
         return parts.joined(separator: ", ")
     }
 
@@ -153,7 +153,7 @@ struct HomeCard: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 if HomeLogic.overdue(since: live.shutdownSince, keptWaiting: live.keptWaiting, now: context.date, wait: SessionMachine.shutdownWait) {
                     VStack(spacing: 14) {
-                        warning("Linux has not answered.", detail: "Force Stop loses unsaved work.")
+                        warning("Linux has not powered off.", detail: "Force Stop skips sync and unmount. Unsaved work is lost.")
                         AdaptiveRow {
                             WideButton("Force Stop", kind: .destructive) { c.askForceStop(machine) }
                             WideButton("Keep Waiting", kind: .plain) { c.keepWaiting() }
@@ -195,7 +195,7 @@ struct HomeCard: View {
             warning(cause) {
                 AdaptiveRow {
                     measure("Memory", Self.memory(run.usedMB, of: run.limitMB))
-                    measure("Temperature", HeatText.short(run.heat))
+                    measure("Thermal State", HeatText.short(run.heat))
                     measure("Ran for", SpanText.string(run.seconds))
                 }
             }

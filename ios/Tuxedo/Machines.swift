@@ -276,7 +276,7 @@ final class Machines: ObservableObject {
             let info: MachineFile
             switch MachineFolder.read(folder) {
             case .success(let file): info = file
-            case .failure(.newerFormat): throw message("Update Tuxedo in the App Store to use this machine.")
+            case .failure(.newerFormat): throw message("This machine needs a newer build of Tuxedo.")
             case .failure(.unreadable): throw message("The folder has no readable machine.json.")
             }
             let missing = MachineFolder.required.filter { !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
@@ -307,14 +307,14 @@ final class Machines: ObservableObject {
                         Task { @MainActor in Machines.shared.unpacked = fraction; Machines.shared.noticeProgress(.adding, fraction) }
                     }, nil) == 0
                 }.value
-                guard ok else { try? PathGuard.remove(dest, inside: Self.root); throw message("The packed disk could not be unpacked (not enough space?).") }
+                guard ok else { try? PathGuard.remove(dest, inside: Self.root); throw message("The packed disk could not be unpacked. Check the free space.") }
                 if move { try? fm.removeItem(at: packed) }
             }
             if move { try? fm.removeItem(at: folder) }
             machine.diskBytes = (try? fm.attributesOfItem(atPath: machine.disk.path)[.size] as? Int64) ?? 0
             try? MachineFolder.writeIdentity(of: machine, in: dest) // the folder names itself: a rescan finds it
             list([machine])
-            guard persist() else { throw message("The list of machines could not be saved. The files are in Tuxedo's folder; Look for Machines finds them.") }
+            guard persist() else { throw message("machines.json could not be saved. Look for Machines finds the files again.") }
             try? fm.removeItem(at: installing) // after the list has it
             if let noticeID { notices.remove(noticeID) }
             TuxLog.log("machines", "imported \(machine.name) (\(machine.diskBytes >> 30) GB disk)")
@@ -417,7 +417,7 @@ final class Machines: ObservableObject {
         let free = freeBytes
         let needed = Int64(used) + (256 << 20)
         if free > 0 && free < needed {
-            throw message("Exporting \(machine.name) needs about \(ByteText.string(UInt64(needed))) free; this \(Device.name) has \(ByteText.string(UInt64(free))). Deleting a downloaded Linux image (Install, the trash button) frees space.")
+            throw message("Exporting \(machine.name) needs about \(ByteText.string(UInt64(needed))) of free space. This \(Device.name) has \(ByteText.string(UInt64(free))).")
         }
         try fm.createDirectory(at: partial, withIntermediateDirectories: true)
         Self.excludeFromBackup(exports) // an export folder in Tuxedo's own Documents stays out of backups
@@ -434,7 +434,7 @@ final class Machines: ObservableObject {
                     Task { @MainActor in Machines.shared.exported = fraction; Machines.shared.noticeProgress(.exporting, fraction) }
                 }, nil) == 0
             }.value
-            guard ok else { throw message("The disk could not be written (not enough space?).") }
+            guard ok else { throw message("The disk could not be written. Check the free space.") }
             guard board.isLive(token) else { throw message("The export was stopped.") } // cancelled while packing: nothing is published
             try ExportFolder.publish(partial: partial, final: final, inside: exports)
         } catch {
@@ -467,7 +467,7 @@ final class Machines: ObservableObject {
             guard persist() else {
                 all.removeAll { $0.id == copy.id }
                 try? PathGuard.remove(copy.directory, inside: root) // ours: made a moment ago
-                throw MachineDuplicate.Failure.copyFailed("The list of machines could not be saved.")
+                throw MachineDuplicate.Failure.copyFailed("machines.json could not be saved.")
             }
             notices.remove(noticeID)
             TuxLog.log("machines", "duplicated \(source.name) as \(copy.name)")
@@ -622,7 +622,7 @@ final class Machines: ObservableObject {
         guard persist() else {
             store.cancelRemoval([id])
             restore(machine, whole: wasAll, installing: wasInstalling)
-            throw MachineRemoval.Failure.moveFailed("The list of machines could not be saved.")
+            throw MachineRemoval.Failure.moveFailed("machines.json could not be saved.")
         }
         var kept: URL?
         do {

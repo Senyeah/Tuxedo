@@ -79,7 +79,7 @@ struct MachinePageTests {
     static func rows() {
         check("the six rows keep their order", PageRows.first + PageRows.rest == MachineRoute.allCases)
         check("over the picture: hardware, folders, network", PageRows.first == [.hardware, .folders, .network])
-        check("hardware", PageRows.hardware(cpus: 4, ramMB: 8192) == "4 processors, 8 GB" && PageRows.hardware(cpus: 1, ramMB: 2560) == "1 processor, 2.5 GB")
+        check("hardware", PageRows.hardware(cpus: 4, ramMB: 8192) == "4 vCPUs, 8 GB" && PageRows.hardware(cpus: 1, ramMB: 2560) == "1 vCPU, 2.5 GB")
         check("folders", PageRows.folders(0) == "None" && PageRows.folders(2) == "2")
         let web = PortForward(phonePort: 8080, guestPort: 80)
         check("network", PageRows.network([]) == "SSH off" && PageRows.network([web]) == "1 port" && PageRows.network([web, PortForward(phonePort: 2222, guestPort: 22)]) == "SSH on")
@@ -147,7 +147,7 @@ struct MachinePageTests {
     }
 
     static func words() {
-        check("one change", PendingText.title(1) == "1 change waits" && PendingText.title(2) == "2 changes wait")
+        check("one change", PendingText.title(1) == "1 pending change" && PendingText.title(2) == "2 pending changes")
         let started = VirtualMachine(name: "A", ramMB: 8192, diskBytes: 1)
         var now = started
         now.ramMB = 12288
@@ -157,7 +157,7 @@ struct MachinePageTests {
         check("the value in use", PendingText.now(.memory, started: started, fallbackCpus: 4) == "8 GB" && PendingText.now(.graphics, started: started, fallbackCpus: 4) == "off" && PendingText.now(.processors, started: started, fallbackCpus: 3) == "3")
         check("no note for a safe choice", PageText.memoryNotes(ramMB: 4096, suggestedGB: 6, startsWithMB: 4096, free: 1 << 34).isEmpty)
         check("two notes", PageText.memoryNotes(ramMB: 8192, suggestedGB: 6, startsWithMB: 4096, free: 1 << 33).count == 2)
-        check("no room at all", PageText.memoryNotes(ramMB: 2048, suggestedGB: 6, startsWithMB: 0, free: 1).first == "Not enough free space to start")
+        check("no room at all", PageText.memoryNotes(ramMB: 2048, suggestedGB: 6, startsWithMB: 0, free: 1).first == "A start needs 3 GB of free storage")
 
         let now2 = Date(timeIntervalSince1970: 1_800_000_000)
         check("off today", PageText.off(since: now2, neverStarted: false, used: 4 << 30, total: 16 << 30, now: now2).hasSuffix("today · 4 of 16 GB"))

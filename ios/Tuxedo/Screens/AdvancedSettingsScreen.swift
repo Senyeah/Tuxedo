@@ -14,19 +14,19 @@ struct EngineScreen: View {
         Form {
             now
             externalDisplay
-            group("Speed", footer: "All three apply after restart.") {
-                Toggle(isOn: $fastFlush) { Captioned("Faster Disk Writes", "A power loss can lose recent writes") }
-                Toggle(isOn: $wfiSpin) { Captioned("Quicker Wake From Idle", "Uses more battery") }
-                Toggle(isOn: $superblocks) { Captioned("Faster Processing", "Experimental, can be unstable") }
+            group("Speed", footer: "All three apply at the next machine start.") {
+                Toggle(isOn: $fastFlush) { Captioned("Barrier Flush", "F_BARRIERFSYNC in place of fsync. Power loss can drop the last writes") }
+                Toggle(isOn: $wfiSpin) { Captioned("WFI Spin", "An idle vCPU polls for 50 µs before it sleeps. Uses more power") }
+                Toggle(isOn: $superblocks) { Captioned("Superblocks", "Blocks run past conditional branches. On an M4 Pro, 0 to 2% faster with 23% more code") }
             }
-            group(nil, footer: jit.method == .automatic ? jit.automaticDescription : "Tuxedo uses \(Self.title(jit.method)).") {
-                Picker("How Linux Is Allowed", selection: $jit.method) {
+            group(nil, footer: jit.method == .automatic ? jit.automaticDescription : "Selected method: \(Self.title(jit.method)).") {
+                Picker("JIT Method", selection: $jit.method) {
                     ForEach(JITMethod.allCases) { Text(Self.title($0)).tag($0) }
                 }
                 .pickerStyle(.navigationLink)
-                Button("Set Up Again") { jit.showSetup = true }
+                Button("Set Up JIT Again") { jit.showSetup = true }
             }
-            Section { LabeledContent("Startup Overrides", value: "tux-env.txt in Files") }
+            Section { LabeledContent("Engine Overrides", value: "tux-env.txt in Files") }
         }
         .readableWidth()
         .navigationTitle("Engine")
@@ -39,35 +39,35 @@ struct EngineScreen: View {
     /// The size in use now differs from the choice until Tuxedo opens again.
     private var cacheCaption: String {
         let inUse = Int(JITBootstrap.jitBytes >> 20)
-        let note = "1 GB helps if Linux stops starting. After Tuxedo reopens"
-        return inUse == (codeCacheMB == 1536 ? 1536 : 1024) ? note : "\(note), now \(MemoryAmount.text(inUse)) GB"
+        let note = "A full cache is flushed and retranslated. Applies at the next app launch"
+        return inUse == (codeCacheMB == 1536 ? 1536 : 1024) ? note : "\(note), \(MemoryAmount.text(inUse)) GB until then"
     }
 
     private var now: some View {
-        group("Now", footer: Entitlements.increasedMemory ? nil : "Reinstall Tuxedo with extra memory to raise this limit.") {
+        group("Memory", footer: Entitlements.increasedMemory ? nil : "Signing with the increased-memory-limit entitlement raises this limit.") {
             Picker(selection: $codeCacheMB) {
                 Text("1 GB").tag(1024)
                 Text("1.5 GB").tag(1536)
-            } label: { Captioned("Code Cache", cacheCaption) }
+            } label: { Captioned("JIT Code Cache", cacheCaption) }
             .pickerStyle(.navigationLink)
-            LabeledContent("Extra Memory", value: Entitlements.increasedMemory ? "On" : "Off")
-            LabeledContent("Memory Limit", value: SizeText.reading(UInt64(max(Entitlements.memoryLimitAtLaunch, 0))))
-            LabeledContent("Free for Tuxedo", value: SizeText.reading(UInt64(max(tux_available_memory(), 0))))
+            LabeledContent("Increased Memory Limit", value: Entitlements.increasedMemory ? "On" : "Off")
+            LabeledContent("Limit at App Launch", value: SizeText.reading(UInt64(max(Entitlements.memoryLimitAtLaunch, 0))))
+            LabeledContent("Available Now", value: SizeText.reading(UInt64(max(tux_available_memory(), 0))))
         }
     }
 
     private var externalDisplay: some View {
-        group("External Display", footer: screen.facts == nil ? nil : "iOS does not tell apps the display's name or model.") {
+        group("External Display", footer: screen.facts == nil ? nil : "iOS gives apps no display name or model.") {
             if let f = screen.facts {
-                LabeledContent("Screen", value: "\(DisplayReportPolicy.size(f.mode)) px, \(f.hz) Hz")
-                if f.native != f.mode { LabeledContent("Panel", value: "\(DisplayReportPolicy.size(f.native)) px") }
-                if let range = DisplayReportPolicy.modeRange(f.modes) { LabeledContent("It Offers", value: range) }
-                if f.overscan != .zero { LabeledContent("Overscan", value: "The screen cuts off part of the picture") }
+                LabeledContent("Current Mode", value: "\(DisplayReportPolicy.size(f.mode)) px, \(f.hz) Hz")
+                if f.native != f.mode { LabeledContent("Native Size", value: "\(DisplayReportPolicy.size(f.native)) px") }
+                if let range = DisplayReportPolicy.modeRange(f.modes) { LabeledContent("Modes", value: range) }
+                if f.overscan != .zero { LabeledContent("Overscan", value: "The display crops the edges") }
                 if let g = screen.guest {
                     LabeledContent("Linux", value: "\(DisplayReportPolicy.size(g.mode)), scale \(Int(g.scale))")
                     Text(DisplayReportPolicy.coverage(guest: g.mode, facts: f)).font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    Text("No machine is running on it.").foregroundStyle(.secondary)
+                    Text("No machine uses this display.").foregroundStyle(.secondary)
                 }
             } else {
                 Text("No external display is connected.").foregroundStyle(.secondary)

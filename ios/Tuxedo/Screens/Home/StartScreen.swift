@@ -120,7 +120,7 @@ struct StartScreen: View {
             if let other = start.other,
                HomeLogic.overdue(since: c.shutdownSince, keptWaiting: c.keptWaitingAt, now: context.date, wait: SessionMachine.shutdownWait) {
                 VStack(spacing: 8) {
-                    Text("Linux has not answered.").font(.headline)
+                    Text("Linux has not powered off.").font(.headline)
                     HStack(spacing: 10) {
                         WideButton("Force Stop", kind: .destructive) { c.askForceStop(other) }
                         WideButton("Keep Waiting", kind: .plain) { c.keepWaiting() }

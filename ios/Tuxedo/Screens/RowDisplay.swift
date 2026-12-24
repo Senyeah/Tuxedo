@@ -24,7 +24,7 @@ struct RowDisplay: Equatable {
         case .starting: text = "Starting"; spinner = true
         case .running: text = "Running"; symbol = "circle.fill"; tone = .good
         case .shuttingDown(let overdue):
-            text = overdue ? "Linux has not answered" : "Shutting down"
+            text = overdue ? "Linux has not powered off" : "Shutting down"
             spinner = !overdue
             if overdue { symbol = "exclamationmark.triangle.fill"; tone = .warn }
         case .settingUp: text = "Setting up"; spinner = true
@@ -37,7 +37,7 @@ struct RowDisplay: Equatable {
         case .waitingOther(let id): text = nameOf(id).map { "Waiting for “\($0)”" } ?? "Waiting for another install"
         case .waitingDisk: text = "Waiting to prepare the disk"
         case .downloading(let p): text = "Downloading \(p)%"; progress = Double(p) / 100
-        case .onHold(let done, let total): text = "On hold, \(MachineSize.pair(done, of: total))"
+        case .onHold(let done, let total): text = "Paused, \(MachineSize.pair(done, of: total))"
         case .openApp: text = "Open Tuxedo to continue"
         case .preparing(let p): text = "Preparing the disk \(p)%"; progress = Double(p) / 100
         case .finishing: text = "Finishing"; spinner = true

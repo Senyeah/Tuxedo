@@ -32,7 +32,7 @@ enum LinuxUnpack {
         guard inFD >= 0 else { throw LinuxError.text("The downloaded disk could not be opened.") }
         defer { close(inFD) }
         let outFD = open(dst.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
-        guard outFD >= 0 else { throw LinuxError.text("The disk could not be written (not enough space?).") }
+        guard outFD >= 0 else { throw LinuxError.text("The disk could not be written. Check the free space.") }
         var outClosed = false
         defer { if !outClosed { close(outFD) } }
 
@@ -50,7 +50,7 @@ enum LinuxUnpack {
         defer { dummy.deallocate() }
         var stream = compression_stream(dst_ptr: dummy, dst_size: 0, src_ptr: UnsafePointer(dummy), src_size: 0, state: nil)
         guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_LZFSE) == COMPRESSION_STATUS_OK else {
-            throw LinuxError.text("The disk could not be decoded.")
+            throw LinuxError.text("The LZFSE decoder did not start.")
         }
         defer { compression_stream_destroy(&stream) }
 
@@ -85,10 +85,10 @@ enum LinuxUnpack {
                 if status == COMPRESSION_STATUS_END { ended = true }
                 progress(read, total)
             default:
-                throw LinuxError.text("The downloaded disk is not a valid compressed image.")
+                throw LinuxError.text("The downloaded disk is not valid LZFSE data.")
             }
         }
-        guard fsync(outFD) == 0, close(outFD) == 0 else { outClosed = true; throw LinuxError.text("The disk could not be written (not enough space?).") }
+        guard fsync(outFD) == 0, close(outFD) == 0 else { outClosed = true; throw LinuxError.text("The disk could not be written. Check the free space.") }
         outClosed = true
         progress(total, total)
         return written
@@ -98,7 +98,7 @@ enum LinuxUnpack {
         var off = 0
         while off < n {
             let w = write(fd, p + off, n - off)
-            if w <= 0 { throw LinuxError.text("The disk could not be written (not enough space?).") }
+            if w <= 0 { throw LinuxError.text("The disk could not be written. Check the free space.") }
             off += w
         }
     }
@@ -120,7 +120,7 @@ enum LinuxUnpack {
         })
         withExtendedLifetime(box) {}
         if rc == HV_SPARSE_ABORTED { throw CancellationError() }
-        guard rc == 0 else { throw LinuxError.text("The disk could not be unpacked (not enough space?).") }
+        guard rc == 0 else { throw LinuxError.text("The sparse disk could not be unpacked. Check the free space.") }
     }
 
     /// Makes the machine's folder: disk.img at the chosen size, u-boot.bin, machine.json, then the installed marker.

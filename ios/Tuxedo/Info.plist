@@ -68,11 +68,11 @@
 		<string>_tuxedo-screen._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Tuxedo can use the volume buttons as the trackpad's mouse buttons. Receiving those presses needs the camera active; no video is recorded, saved or shown.</string>
+	<string>Press and release events of the volume buttons need an active capture session. No video is recorded, saved or shown.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Tuxedo asks for Face ID before a machine opens or comes back, and to open the vault and the passwords a Linux machine keeps in the Keychain.</string>
+	<string>Face ID unlocks machines, the vault and the passwords that Linux saved in the Keychain.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Tuxedo uses the local network to pair with this iPhone for JIT, to download Linux images from a computer on your network, to accept connections from your other devices to a Linux machine's port forwards, such as SSH, and to send a Linux machine's screen to your iPad and take its touch, mouse and keyboard input.</string>
+	<string>Tuxedo pairs with this iPhone for JIT, downloads Linux images from local hosts, accepts connections to port forwards such as SSH, and exchanges video and input with an iPad.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -155,7 +155,7 @@ struct SettingsResetTests {
         // Reset sets: the design's lists, spelled out.
         check(Set(SettingsReset.warningKeys) == ["tux.trackpad.ghostShown"], "Reset Warnings clears the two hint counters")
         // Each place names a screen that exists.
-        let places = ["Settings > Appearance", "Settings > Input", "Settings > Engine", "Settings > Connect When Tuxedo Opens", "Settings > Ask for Face ID", "Settings > Reset Settings", "Running machine", "none"]
+        let places = ["Settings > Appearance", "Settings > Input", "Settings > Engine", "Settings > Attach JIT at App Launch", "Settings > Ask for Face ID", "Settings > Reset Settings", "Running machine", "none"]
         for k in SettingsReset.keys { check(places.contains { k.place.hasPrefix($0) }, "\(k.key) is shown at \(k.place)") }
         let design: Set<String> = ["appearance", "tux.matchScreenColors", "tux.display.brightness",
                                    "tux.trackpad.haptics", "tux.trackpad.motionFeel", "tux.trackpad.inputMode", "tux.trackpad.volumeMode", "tux.trackpad.swapButtons",

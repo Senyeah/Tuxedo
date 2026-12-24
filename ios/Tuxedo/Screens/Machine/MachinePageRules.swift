@@ -88,7 +88,7 @@ enum PageRows {
     }
 
     static func hardware(cpus: Int, ramMB: Int) -> String {
-        "\(cpus) \(cpus == 1 ? "processor" : "processors"), \(memory(ramMB))"
+        "\(cpus) \(cpus == 1 ? "vCPU" : "vCPUs"), \(memory(ramMB))"
     }
 
     static func memory(_ mb: Int) -> String { MemoryAmount.text(mb) + " GB" }
@@ -176,12 +176,12 @@ enum SSHRules {
 
 /// The saved changes that wait for a restart, as the bar and the rows say them.
 enum PendingText {
-    static func title(_ count: Int) -> String { count == 1 ? "1 change waits" : "\(count) changes wait" }
+    static func title(_ count: Int) -> String { count == 1 ? "1 pending change" : "\(count) pending changes" }
 
     static func name(_ item: PendingChanges.Item) -> String {
         switch item {
         case .memory: return "Memory"
-        case .processors: return "Processors"
+        case .processors: return "vCPUs"
         case .graphics: return "Graphics Acceleration"
         case .videoDecoding: return "Video Decoding"
         case .videoEncoding: return "Video Encoding"
@@ -206,9 +206,9 @@ enum PageText {
     /// What the memory choice risks, and what the next start gets when storage is short.
     static func memoryNotes(ramMB: Int, suggestedGB: Int, startsWithMB: Int, free: Int64) -> [String] {
         var out: [String] = []
-        if ramMB > suggestedGB * 1024 { out.append("Above \(suggestedGB) GB, iOS can close Tuxedo when Linux is busy") }
-        if startsWithMB < 1024 { out.append("Not enough free space to start") }
-        else if startsWithMB < ramMB { out.append("Starts with \(PageRows.memory(startsWithMB)) while \(MachineSize.string(free)) is free") }
+        if ramMB > suggestedGB * 1024 { out.append("Above \(suggestedGB) GB, jetsam can kill Tuxedo under load") }
+        if startsWithMB < 1024 { out.append("A start needs 3 GB of free storage") }
+        else if startsWithMB < ramMB { out.append("The guest gets \(PageRows.memory(startsWithMB)) with \(MachineSize.string(free)) of free storage") }
         return out
     }
 

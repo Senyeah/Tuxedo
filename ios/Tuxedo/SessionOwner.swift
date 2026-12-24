@@ -663,7 +663,7 @@ final class SessionOwner: ObservableObject {
         SwapDisk.prepare(current ?? machine, ramMB: ram)
         TuxLog.log("session", "available memory \(tux_available_memory() >> 20) MB")
         guard ram >= 1024 else {
-            error = "There is not room for this machine's memory: it needs a few GB of free storage."
+            error = "The guest RAM does not fit. A start needs 3 GB of free storage."
             bootDidFail()
             return
         }

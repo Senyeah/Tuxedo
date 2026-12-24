@@ -29,7 +29,7 @@ struct FoldersPage: View {
                         NavigationLink { FolderDetailView(machine: machine, id: folder.id) } label: { row(folder) }
                     }
                 } footer: {
-                    Text("Linux sees them in /media/tux.")
+                    Text("Mounted over virtio-fs at /media/tux.")
                 }
             }
             ForEach(lost) { lostSection($0) }
@@ -37,7 +37,7 @@ struct FoldersPage: View {
                 Section {
                     Button("Add Folder") { pick(nil) }
                 } footer: {
-                    Text("Linux sees shared folders in /media/tux.")
+                    Text("Mounted over virtio-fs at /media/tux.")
                 }
             }
             if let error { Section { Text(error).foregroundStyle(.red) } }
@@ -74,7 +74,7 @@ struct FoldersPage: View {
             NavigationLink { FolderDetailView(machine: machine, id: folder.id) } label: {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
-                    RowLabel(title: folder.name, subtitle: "iOS no longer lets Tuxedo open this folder.")
+                    RowLabel(title: folder.name, subtitle: "The security-scoped bookmark no longer resolves.")
                 }
             }
             WideButton("Choose It Again", kind: .plain) { pick(folder.id) }
@@ -89,7 +89,7 @@ struct FoldersPage: View {
         case .failure(let e): error = e.localizedDescription
         case .success(let url):
             guard let made = FolderPick.bookmark(url) else {
-                error = "Tuxedo cannot keep access to that folder."
+                error = "iOS refused a bookmark for that folder."
                 return
             }
             var added: SharedFolder?
@@ -186,7 +186,7 @@ struct FolderDetailView: View {
                 } header: {
                     Text("Where")
                 } footer: {
-                    Text("Choose it again if it moved or after a reinstall of Tuxedo. Copy-on-write changes stay.")
+                    Text("A move or a reinstall of Tuxedo can break the bookmark. Copy-on-write changes stay.")
                 }
                 Section {
                     ChoiceRows(items: SharedFolder.Mode.allCases.map { .init(value: $0, title: PageText.modeTitle($0), subtitle: FolderPolicy.detail($0)) },
@@ -197,7 +197,7 @@ struct FolderDetailView: View {
                 } header: {
                     Text("Mode")
                 } footer: {
-                    Text("A new mode applies when nothing in Linux has the folder open.")
+                    Text("A new mode applies once no Linux process has the folder open.")
                 }
                 if folder.mode == .copyOnWrite { changes(folder) }
                 Section {
@@ -244,7 +244,7 @@ struct FolderDetailView: View {
             case .exporting?: ProgressView("Exporting…")
             case .discarding?: ProgressView("Discarding…")
             case .exported(let url, let summary)?:
-                Text("Exported to Files, under Tuxedo, Shared, Exports, \(url.lastPathComponent)\(summary.isEmpty ? "" : ": \(summary)"). Linux can pause while Files is in front.")
+                Text("Exported to Tuxedo › Shared › Exports › \(url.lastPathComponent)\(summary.isEmpty ? "" : ": \(summary)"). Linux can pause while Files is in front.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("Show in Files") {
                     if let files = FolderPolicy.filesURL(url) { UIApplication.shared.open(files) }
@@ -257,8 +257,8 @@ struct FolderDetailView: View {
             Text("Changes in Linux")
         } footer: {
             Text(running && session.device
-                 ? "Export copies the changed files to Files, with a list of what Linux deleted."
-                 : "Start this machine to export or discard the changes.")
+                 ? "Export copies the changed files and a list of deleted files to Files."
+                 : "Needs a running machine.")
         }
     }
 
@@ -289,7 +289,7 @@ struct FolderDetailView: View {
         case .failure(let e): error = e.localizedDescription
         case .success(let url):
             guard let made = FolderPick.bookmark(url) else {
-                error = "Tuxedo cannot keep access to that folder."
+                error = "iOS refused a bookmark for that folder."
                 return
             }
             save {

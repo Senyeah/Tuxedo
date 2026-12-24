@@ -286,7 +286,7 @@ final class FolderSession: ObservableObject {
         guard let slot = slots[id] else { return }
         let n = tux_vm_folder_ask(Int32(slot), Int32(what))
         guard n > 0 else {
-            asks[id] = .failed("Only a Copy-on-write folder has changes of its own.")
+            asks[id] = .failed("Only a copy-on-write folder has an overlay.")
             return
         }
         asks[id] = what == 1 ? .exporting : .discarding
@@ -306,7 +306,7 @@ final class FolderSession: ObservableObject {
                 if self?.slots[id] != slot { return }
             }
             tux_vm_folder_ask(Int32(slot), 0)
-            await self?.answered(id, what: what, ok: false, text: "Linux did not answer. The machine needs tux-guest (sudo apt install tux-guest).")
+            await self?.answered(id, what: what, ok: false, text: "Linux did not answer in 300 s. If tux-guest is missing, run sudo apt install tux-guest.")
         }
     }
 
@@ -334,7 +334,7 @@ final class FolderSession: ObservableObject {
                 last = bytes
                 if still >= 60 { // 30 s with nothing new
                     TuxLog.log("folders", "export to \(url.lastPathComponent): \(found.count) of \(want.files) files, \(bytes) of \(want.bytes) bytes")
-                    asks[id] = .failed("Only part of the export reached Files, in Tuxedo, Shared, Exports, \(url.lastPathComponent). Keep Tuxedo open while it exports, then export again.")
+                    asks[id] = .failed("The export to Tuxedo › Shared › Exports › \(url.lastPathComponent) is incomplete. Export again and keep Tuxedo open.")
                     return
                 }
                 try? await Task.sleep(nanoseconds: 500_000_000)

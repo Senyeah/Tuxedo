@@ -77,8 +77,8 @@ enum VaultRules {
         var text: String? {
             switch self {
             case .noTitle, .noPassword: return nil // the empty field says it
-            case .tooLong: return "One of the fields is too long."
-            case .badCharacter: return "The password has a line break or a control character. Linux cannot use it."
+            case .tooLong: return "A field is too long."
+            case .badCharacter: return "Linux cannot use a password with a line break or a control character."
             }
         }
     }

@@ -14,10 +14,10 @@ enum MemoryAmount {
         var message: String {
             switch self {
             case .empty: return "Enter a size in GB."
-            case .notANumber: return "Use numbers only, such as 1.5."
-            case .tooSmall: return "The least is \(MemoryAmount.text(MemoryAmount.minMB)) GB."
-            case .tooLarge: return "The most is \(MemoryAmount.text(MemoryAmount.maxMB)) GB."
-            case .notAStep: return "Use steps of \(MemoryAmount.text(MemoryAmount.stepMB)) GB, such as 1.5 or 2."
+            case .notANumber: return "Enter a number such as 1.5."
+            case .tooSmall: return "The minimum is \(MemoryAmount.text(MemoryAmount.minMB)) GB."
+            case .tooLarge: return "The maximum is \(MemoryAmount.text(MemoryAmount.maxMB)) GB."
+            case .notAStep: return "Use a multiple of \(MemoryAmount.text(MemoryAmount.stepMB)) GB."
             }
         }
     }
