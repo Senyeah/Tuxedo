@@ -505,6 +505,8 @@ make && make linux-additions
 uv run tools/linux/additions-check.py
 ```
 
+`additions-check.py --only u --image build/linux/debian-console.img` runs the app's update on an image from 1.11.0 or later: one `additions.install` job, also with the package lock held, with `tuxvm` stopped for 100 s, and after a power cut in the middle of dpkg. With `--save-boot1 FILE` it keeps the updated disk, which `--boot1-disk FILE` takes for the other scenarios.
+
 `additions-check.py --help` lists its options. It was not in the tree when this section was written (15/11/2026), so nothing here says it passed. A clone of a 1.10.2 console image from `build/linux` is the right start for the bootstrap case, because that guest has no `tux-additions-launch`.
 
 ### How the app inserts it

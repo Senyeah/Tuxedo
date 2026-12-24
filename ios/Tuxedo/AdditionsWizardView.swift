@@ -8,14 +8,12 @@ struct AdditionsWizardPresenter: ViewModifier {
     let additions: TuxAdditions
     /// Types a line into the console (the paste path of Sharing.swift).
     let typeCommand: (String) -> Void
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
+    // Both presenters stay on the session's view: a branch would build that view, and its Metal layer, again.
     func body(content: Content) -> some View {
-        if Device.isPad, sizeClass == .regular {
-            content.sheet(item: $request) { wizard($0).modifier(PageSheet()) }
-        } else {
-            content.fullScreenCover(item: $request) { wizard($0) }
-        }
+        content
+            .sheet(item: Device.isPad ? $request : .constant(nil)) { wizard($0).modifier(PageSheet()) }
+            .fullScreenCover(item: Device.isPad ? .constant(nil) : $request) { wizard($0) }
     }
 
     private func wizard(_ r: AdditionsWizardRequest) -> some View {
@@ -230,7 +228,7 @@ struct AdditionsWizardView: View {
     private func modeDetail(_ mode: AdditionsAccountMode) -> String? {
         switch mode {
         case .existing: return model.caps?.account?.passwordSet == true ? "Has a password" : "No password"
-        case .new: return model.renamesStock ? "Renames tux and keeps uid 1000" : "Created with useradd"
+        case .new: return model.hasStockAccount ? "Renames tux and keeps uid 1000" : "Created with useradd"
         case .unchanged: return nil
         }
     }

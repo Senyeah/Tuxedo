@@ -30,7 +30,7 @@ import UIKit
 ///   snap [NAME]        the guest's screen (1920x1080) into Documents/NAME.jpg (snap.jpg)
 ///   log TEXT           a marker in tux.log
 ///   details [forwards] open the session's Details (and its Port Forwards page), for a screenshot
-///   additions-demo [STEP]  the Tuxedo Additions wizard over the machine list, with a sample guest and no machine
+///   additions-demo [STATE] the Tuxedo Additions wizard over the machine list, with a sample guest and no machine (AdditionsDebug)
 ///                      (STEP: account opens it as the account prompt does; "switch" opens the Desktop step of a guest
 ///                      that has labwc and Plasma installed), for a screenshot
 ///   stop               stop the machine

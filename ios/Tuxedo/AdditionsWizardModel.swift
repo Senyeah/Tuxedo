@@ -205,10 +205,8 @@ struct AdditionsWizardModel {
     }
 
     /// The agent turns the images' tux, while it has no password, into the new account: uid 1000, the home and ~/Tux move.
-    var renamesStock: Bool {
-        guard let a = caps?.account else { return false }
-        return accountMode == .new && a.exists && a.name == AdditionsPolicy.defaultUser && !a.passwordSet && userName != AdditionsPolicy.defaultUser
-    }
+    var renamesStock: Bool { accountMode == .new && hasStockAccount && userName != AdditionsPolicy.defaultUser }
+    var hasStockAccount: Bool { caps?.account.map { $0.exists && $0.name == AdditionsPolicy.defaultUser && !$0.passwordSet } ?? false }
 
     var accountModes: [AdditionsAccountMode] {
         (existingName == nil ? [] : [.existing]) + [.new, .unchanged]
