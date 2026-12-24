@@ -202,32 +202,3 @@ enum Autopilot {
         }
     }
 }
-
-extension TuxAdditions {
-    /// The sample guest of additions-demo: the example of docs/guest-additions-design.md, 5.4, and a small catalogue.
-    static func demo(switching: Bool = false) -> TuxAdditions {
-        let report = switching ? """
-        {"n":1,"agent":"1.11.0","protocol":1,"caps":{"installed":{"tux-guest":"1.11.0","tux-va":"1.0.1","tux-ffmpeg":"9.0.2-tux10"},
-         "legacy":false,"account":{"name":"sam","uid":1000,"exists":true,"password_set":true,"configured":true,"sudo":true,"autologin":"user"},
-         "root":true,"network":true,"desktop":"labwc","desktops":["labwc","plasma"],"ssh":{"installed":false,"enabled":false,"port":22,"password_auth":true},
-         "apps":{"git":true},"hostname":"debian","disk_free_mb":9800,"image":"desktop","ips":["10.0.2.15"],"kernel":"6.12.x-arm64-16k"}}
-        """ : """
-        {"n":1,"agent":"1.11.0","protocol":1,"caps":{"installed":{"tux-guest":"1.10.2","tux-va":"1.0.1","tux-ffmpeg":"9.0.2-tux2"},
-         "legacy":false,"account":{"name":"tux","uid":1000,"exists":true,"password_set":false,"configured":false,"sudo":true,"autologin":"root"},
-         "root":true,"network":true,"desktop":"none","ssh":{"installed":false,"enabled":false,"port":22,"password_auth":true},
-         "apps":{"git":true},"hostname":"debian","disk_free_mb":1800,"image":"console","ips":["10.0.2.15"],"kernel":"6.12.x-arm64-16k",
-         "swap":{"devices":[{"path":"/swapfile","kind":"file","size_mb":8191,"used_mb":868,"active":true,"fstab":true}],"tux_installed":false,"tux_device":false,"tux_active":false}}}
-        """
-        let actions = """
-        {"protocol":1,"desktops":[{"id":"labwc","title":"Tuxedo desktop (labwc)","size_mb":150},{"id":"plasma","title":"KDE Plasma","size_mb":1500},
-         {"id":"xfce","title":"Xfce","size_mb":600}],
-         "apps":[{"id":"firefox","title":"Firefox","group":"web","size_mb":80},{"id":"chromium","title":"Chromium","group":"web","size_mb":100},
-         {"id":"libreoffice","title":"LibreOffice","group":"office","size_mb":400},{"id":"vlc","title":"VLC","group":"media","size_mb":60},
-         {"id":"git","title":"git","group":"develop","size_mb":20},{"id":"htop","title":"htop","group":"tools","size_mb":2}],
-         "ssh":{"port_min":1,"port_max":65535,"default_port":22}}
-        """
-        let versions = #"{"additions":"1.11.0+5","packages":{"tux-guest":"1.11.0","tux-va":"1.0.1","tux-ffmpeg":"9.0.2-tux10"}}"#
-        return TuxAdditions(demo: (try? JSONDecoder().decode(AdditionsReport.self, from: Data(report.utf8))) ?? AdditionsReport(),
-                            versions: AdditionsVersions.decode(Data(versions.utf8)), catalogue: AdditionsCatalogue.decode(Data(actions.utf8)))
-    }
-}

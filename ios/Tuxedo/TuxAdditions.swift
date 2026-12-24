@@ -4,10 +4,17 @@ import SwiftUI
 /// A request to show the wizard: from the Details button, or from the account prompt.
 struct AdditionsWizardRequest: Identifiable, Equatable {
     let id = UUID()
-    /// nil: the first step.
+    /// nil: the choices.
     var step: AdditionsStep?
-    /// The account step opens with the question (Set up, Not now).
+    /// The app opened it by itself: Not Now in place of Close, and it does not ask again for this machine.
     var intro = false
+}
+
+struct AdditionsStepTime: Equatable {
+    var began: Date
+    var ended: Date?
+
+    func seconds(now: Date) -> Int { Int((ended ?? now).timeIntervalSince(began)) }
 }
 
 /// A running session's Tuxedo Additions: the media in the guest, the agent's events replayed into a state, the job,
@@ -20,6 +27,13 @@ final class TuxAdditions: ObservableObject {
     @Published private(set) var lastError: String?
     /// The account prompt wants the wizard on screen (SessionView shows it).
     @Published private(set) var promptRequest: AdditionsWizardRequest?
+    /// The update of the Tuxedo packages, and the machine it is for. It stays after its end until the person leaves it.
+    @Published private(set) var update: AdditionsUpdate?
+    private(set) var updateMachine: UUID?
+    /// Linux runs older Tuxedo code than its disk has.
+    @Published private(set) var restartNeeded = false
+    /// When each step of the job began and ended.
+    @Published private(set) var times: [Int: AdditionsStepTime] = [:]
 
     /// The bundled media: Tuxedo.app/TuxAdditions (a copy of build/linux/additions/tux-additions, made by the build:
     /// see "Copy Tuxedo Additions" in project.yml). nil in a build with no media.
@@ -28,7 +42,7 @@ final class TuxAdditions: ObservableObject {
     let versions: AdditionsVersions?
     let catalogue: AdditionsCatalogue?
     /// The picture of the wizard with no machine (Autopilot additions-demo): no engine, no media.
-    private let isDemo: Bool
+    let isDemo: Bool
     /// The build carries the media and its versions.json reads. Without it nothing here starts: no prompt, no job.
     var hasMedia: Bool { isDemo || (Self.mediaURL != nil && versions != nil) }
 
@@ -40,6 +54,12 @@ final class TuxAdditions: ObservableObject {
     /// The step of the job that sets up the account, and the name it sets; saved as guestUser when that step is ok.
     private var accountStep: (index: Int, name: String)?
     private var startTimer: Task<Void, Never>?
+    private var updateTimer: Task<Void, Never>?
+    private var endedWith: AdditionsUpdate.Outcome?
+    /// The update put the CD in, so it takes it out.
+    private var updateInserted = false
+    /// The versions of the first report since Linux started.
+    private var bootVersions: [String: String]?
     /// First-start setup runs the job: it gets the new events, and the account prompt stays quiet.
     var eventSink: (([AdditionsEvent]) -> Void)?
     var promptSuppressed = false
@@ -52,7 +72,7 @@ final class TuxAdditions: ObservableObject {
     }
 
     /// For a picture of the wizard with no machine (Autopilot additions-demo): the media and the report are given.
-    init(demo report: AdditionsReport, versions: AdditionsVersions?, catalogue: AdditionsCatalogue?) {
+    init(demo report: AdditionsReport?, versions: AdditionsVersions?, catalogue: AdditionsCatalogue?) {
         self.versions = versions
         self.catalogue = catalogue
         isDemo = true
@@ -61,9 +81,23 @@ final class TuxAdditions: ObservableObject {
         state.report = report
     }
 
+    #if DEBUG
+    /// A fixed state for a screenshot.
+    func debugShow(_ state: AdditionsState, plan: [String] = [], times: [Int: AdditionsStepTime] = [:], update: AdditionsUpdate? = nil,
+                   machine: UUID? = nil, restart: Bool = false) {
+        self.state = state
+        self.plan = plan
+        self.times = times
+        self.update = update
+        updateMachine = machine
+        restartNeeded = restart
+    }
+    #endif
+
     deinit {
         poller?.stop()
         startTimer?.cancel()
+        updateTimer?.cancel()
     }
 
     // MARK: The session
@@ -72,6 +106,7 @@ final class TuxAdditions: ObservableObject {
     /// (tux-status at boot) are seen.
     func begin(_ machine: VirtualMachine) {
         stop()
+        update = nil
         self.machine = machine.id
         state = AdditionsState()
         plan = []
@@ -91,6 +126,12 @@ final class TuxAdditions: ObservableObject {
         poller = nil
         startTimer?.cancel()
         startTimer = nil
+        updateTimer?.cancel()
+        updateTimer = nil
+        if update?.active == true { update?.machineStopped() } else { update = nil }
+        bootVersions = nil
+        restartNeeded = false
+        times = [:]
         machine = nil
         hv_additions_job_clear()
         state = AdditionsState()
@@ -121,7 +162,7 @@ final class TuxAdditions: ObservableObject {
         let n = url.path.withCString { hv_additions_insert($0) }
         let why = String(cString: strerror(errno)) // before anything else can change errno
         guard n > 0 else {
-            lastError = "The media did not open (\(why))."
+            lastError = "The media did not open: \(why)."
             TuxLog.log("additions", "insert failed: \(why)")
             return false
         }
@@ -136,9 +177,13 @@ final class TuxAdditions: ObservableObject {
     }
 
     /// The guest starts its agent again, and the agent sends a new report. It stops a job that runs.
-    func nudge() {
-        guard !isDemo, engineInserted, !state.running else { return }
-        if hv_additions_nudge() > 0 { lastNudge = Date() }
+    @discardableResult
+    func nudge() -> Int? {
+        guard !isDemo, engineInserted, !state.running else { return nil }
+        let n = hv_additions_nudge()
+        guard n > 0 else { return nil }
+        lastNudge = Date()
+        return Int(n)
     }
 
     /// "Ask the guest again": a new agent when the media is in, else the media goes in.
@@ -148,12 +193,20 @@ final class TuxAdditions: ObservableObject {
 
     var inserted: Bool { state.inserted }
 
+    /// The job that the wizard shows: any but the one of an update.
+    var wizardJob: AdditionsJobProgress? { state.job.flatMap { $0.id == update?.jobID ? nil : $0 } }
+
+    /// The last 200 lines of the job's output.
+    var logLines: [String] {
+        (state.job?.log ?? "").split(separator: "\n", omittingEmptySubsequences: true).suffix(200).map(String.init)
+    }
+
     // MARK: The job
 
     /// Gives the job to the agent. The password goes in the engine's memory and is not kept here. Never with no media or
     /// with the media out: no agent would run it.
     @discardableResult
-    func start(job: AdditionsJob, armTimer: Bool = true) -> Bool {
+    func start(job: AdditionsJob, titles: [String]? = nil, armTimer: Bool = true) -> Bool {
         guard hasMedia else {
             lastError = AdditionsText.notInThisApp
             return false
@@ -163,7 +216,7 @@ final class TuxAdditions: ObservableObject {
             return false
         }
         guard var bytes = job.jsonBytes() else {
-            lastError = "The job is too big or empty."
+            lastError = AdditionsText.jobTooLarge
             return false
         }
         defer { bytes.withUnsafeMutableBytes { hv_additions_wipe($0.baseAddress, $0.count) } }
@@ -174,7 +227,7 @@ final class TuxAdditions: ObservableObject {
         let why = String(cString: strerror(errno))
         guard rc == 0 else {
             state.clearJob()
-            lastError = "The engine did not accept the job."
+            lastError = "The engine refused the job: \(why)."
             TuxLog.log("additions", "job_set failed: \(why)")
             return false
         }
@@ -183,7 +236,8 @@ final class TuxAdditions: ObservableObject {
         if let id = machine, job.steps.contains(where: { if case .swapDevice = $0 { return true } else { return false } }) {
             Machines.shared.updateAdditions(of: id) { $0.swapDisk = true }
         }
-        plan = job.steps.map { $0.title(catalogue) }
+        times = [:]
+        plan = titles ?? job.steps.map { $0.title(catalogue) }
         if let i = job.accountStepIndex, let name = job.accountName { accountStep = (i, name) } else { accountStep = nil }
         if AdditionsPolicy.leavesAccountUnset(job: job.accountName, caps: state.caps) { dismissPrompt() } // the person chose to leave it
         if armTimer { armStartTimer(job.id) }
@@ -195,8 +249,10 @@ final class TuxAdditions: ObservableObject {
     private func armStartTimer(_ id: String) {
         startTimer?.cancel()
         startTimer = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(AdditionsPolicy.jobStartTimeout * 1_000_000_000))
-            guard !Task.isCancelled else { return }
+            for _ in 0..<Int(AdditionsPolicy.jobStartTimeout) { // short sleeps: time that iOS holds the app does not count
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+            }
             self?.startTimedOut(id)
         }
     }
@@ -204,6 +260,7 @@ final class TuxAdditions: ObservableObject {
     private func startTimedOut(_ id: String) {
         guard state.job?.id == id, state.abandon(.noAnswer) else { return }
         hv_additions_job_cancel() // wipes the job: the password does not wait for an agent that is not there
+        advanceUpdate()
         TuxLog.log("additions", "the guest did not answer: job cancelled")
     }
 
@@ -212,6 +269,7 @@ final class TuxAdditions: ObservableObject {
     func cancel() {
         hv_additions_job_cancel()
         state.abandon(.cancelled)
+        advanceUpdate()
         TuxLog.log("additions", "job cancelled")
     }
 
@@ -221,7 +279,87 @@ final class TuxAdditions: ObservableObject {
         startTimer = nil
         state.clearJob()
         plan = []
+        times = [:]
         accountStep = nil
+    }
+
+    // MARK: The update
+
+    /// Brings the Tuxedo packages in Linux to the app's versions: the CD, a new agent, one job with one step. No choice
+    /// and no password: the launcher checks the signature and the agent runs as root.
+    func startUpdate() {
+        guard let machine, !state.running, update?.active != true else { return }
+        updateMachine = machine
+        lastError = nil
+        state.badMedia = nil // an older refusal is not this one's
+        state.clearJob()
+        plan = [AdditionsText.installStep]
+        times = [:]
+        endedWith = nil
+        updateInserted = !engineInserted
+        let target: Int
+        if engineInserted {
+            guard let n = nudge() else { return failUpdate(.media(AdditionsText.badMedia)) } // the last agent may have ended (60 min idle)
+            target = n
+        } else {
+            guard insert() else { return failUpdate(.media(lastError ?? AdditionsText.notInThisApp)) }
+            target = Int(hv_additions_inserted())
+        }
+        update = AdditionsUpdate(target: target, state: state, versions: versions)
+        TuxLog.log("additions", "update: n=\(target), \(update?.changes.map(AdditionsUpdate.line).joined(separator: ", ") ?? "")")
+        updateTimer?.cancel()
+        updateTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.update?.active == true else { return }
+                self.update?.tick()
+                self.noteUpdateEnd()
+            }
+        }
+    }
+
+    private func failUpdate(_ why: AdditionsUpdate.Failure) {
+        update = AdditionsUpdate(failed: why, state: state, versions: versions)
+        noteUpdateEnd()
+    }
+
+    private func advanceUpdate() {
+        guard var next = update, updateMachine == machine else { return }
+        let effect = next.advance(state, versions: versions)
+        if next != update { update = next }
+        if case .send(let job)? = effect, !start(job: job.job, titles: plan) { update?.notSent(lastError ?? "") }
+        noteUpdateEnd()
+    }
+
+    private func noteUpdateEnd() {
+        guard let outcome = update?.outcome, outcome != endedWith else { return }
+        endedWith = outcome
+        updateTimer?.cancel()
+        updateTimer = nil
+        TuxLog.log("additions", "update ended: \(outcome)")
+        if outcome == .updated || outcome == .upToDate { ejectAfterUpdate() } // after a failure the command may need the CD
+    }
+
+    private func ejectAfterUpdate() {
+        guard updateInserted else { return }
+        updateInserted = false
+        eject()
+    }
+
+    func cancelUpdate() {
+        guard update?.active == true else { return }
+        if update?.phase == .agent {
+            update?.cancelledBeforeJob()
+            noteUpdateEnd()
+        } else { cancel() }
+    }
+
+    /// The person leaves the result.
+    func closeUpdate() {
+        guard update?.active != true else { return }
+        update = nil
+        ejectAfterUpdate()
+        if !state.running { finishJob() }
     }
 
     // MARK: The prompt
@@ -258,9 +396,16 @@ final class TuxAdditions: ObservableObject {
         let known = state.lastK
         state.apply(feed)
         if wasRunning, state.job?.stopped != nil { hv_additions_job_clear() } // the launcher refused the media: no agent has the job
-        if state.report != before, let report = state.report { save(report) }
+        noteTimes()
+        if state.report != before, let report = state.report {
+            save(report)
+            if bootVersions == nil { bootVersions = report.caps.installed }
+            let restart = AdditionsPolicy.restartNeeded(booted: bootVersions, now: report.caps.installed)
+            if restart != restartNeeded { restartNeeded = restart }
+        }
         if before == nil, let report = state.report { TuxLog.log("additions", "first report: n=\(report.n), account \(report.caps.account?.configured == true ? "set" : "not set")") }
         saveGuestUser()
+        advanceUpdate()
         evaluatePrompt()
         let fresh = feed.events.filter { $0.k > known }.map(\.event)
         if !fresh.isEmpty { eventSink?(fresh) }
@@ -268,6 +413,15 @@ final class TuxAdditions: ObservableObject {
             TuxLog.log("additions", "events missed: asking for a new report")
             nudge()
         }
+    }
+
+    private func noteTimes() {
+        var next = times
+        for (i, step) in state.job?.steps ?? [:] {
+            if next[i] == nil { next[i] = AdditionsStepTime(began: Date()) }
+            if step.status.finished, next[i]?.ended == nil { next[i]?.ended = Date() }
+        }
+        if next != times { times = next }
     }
 
     private func save(_ report: AdditionsReport) {

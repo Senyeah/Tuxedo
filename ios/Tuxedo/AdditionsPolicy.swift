@@ -101,7 +101,7 @@ enum AdditionsPolicy {
         }
     }
 
-    /// The banner in Details: never for a legacy guest, and only when a package is older than the app's set.
+    /// The value on the machine page: never for a legacy guest, and only when a package is older than the app's set.
     static func updateAvailable(_ caps: AdditionsCaps?, versions: AdditionsVersions?) -> Bool {
         guard let caps, let versions, !caps.legacy else { return false }
         return !outdated(installed: caps.installed, bundled: versions.packages).isEmpty
@@ -109,6 +109,28 @@ enum AdditionsPolicy {
 
     /// The guest's tux-guest version, for the state rows.
     static func guestVersion(_ caps: AdditionsCaps?) -> String? { caps?.installed["tux-guest"] }
+
+    struct Row: Equatable {
+        var label: String
+        var value: String
+    }
+
+    /// What Linux reported about itself, for the Additions page.
+    static func guestRows(_ caps: AdditionsCaps, catalogue: AdditionsCatalogue?) -> [Row] {
+        var rows: [Row] = []
+        if !caps.hostname.isEmpty { rows.append(Row(label: "Host Name", value: caps.hostname)) }
+        if !caps.kernel.isEmpty { rows.append(Row(label: "Kernel", value: caps.kernel)) }
+        rows.append(Row(label: "Desktop", value: caps.desktop == "none" ? "None" : catalogue?.desktop(caps.desktop)?.title ?? caps.desktop))
+        if let a = caps.account {
+            let name = a.name ?? defaultUser
+            rows.append(Row(label: "Account", value: !a.exists ? "None" : a.passwordSet ? name : "\(name), no password"))
+            rows.append(Row(label: "Console", value: a.autologin == "root" ? "Root shell" : a.autologin == "user" ? "Autologin" : "Login prompt"))
+        }
+        if let ssh = caps.ssh { rows.append(Row(label: "SSH", value: !ssh.installed ? "Not installed" : ssh.enabled ? "Port \(ssh.port)" : "Off")) }
+        rows.append(Row(label: "Network", value: !caps.network ? "Offline" : caps.ips.first ?? "Online"))
+        if let free = caps.diskFreeMB { rows.append(Row(label: "Free Disk", value: AdditionsCatalogue.sizeText(free))) }
+        return rows
+    }
 
     static func protocolSupported(_ report: AdditionsReport?) -> Bool {
         guard let p = report?.protocolVersion else { return true }
@@ -256,7 +278,7 @@ enum AdditionsPolicy {
         return now.timeIntervalSince(lastNudge) >= every
     }
 
-    /// 20 s with no report, then the commands.
+    /// 20 s with no report, then the command.
     static let connectWait: TimeInterval = 20
 
     /// No ack and no step 90 s after Start: the agent is not there. The app cancels the job.
@@ -266,79 +288,59 @@ enum AdditionsPolicy {
     static let bootstrapCommand = "s=; [ \"$(id -u)\" = 0 ] || s=sudo; $s mkdir -p /mnt/tux && $s mount -t virtiofs -o ro tux-files /mnt/tux && $s sh /mnt/tux/tux-additions/install"
 }
 
-/// The texts of Tuxedo Additions, short, in Simplified Technical English.
+/// The texts of Tuxedo Additions.
 enum AdditionsText {
     static let sectionTitle = "Tuxedo Additions"
-    static let insert = "Insert Tuxedo Additions CD"
-    static let eject = "Eject Tuxedo Additions CD"
-    /// For a button that has little room; its accessibility label stays the full one.
+    static let insert = "Insert CD"
+    static let eject = "Eject the Tuxedo Additions CD"
     static let ejectShort = "Eject CD"
-    static let open = "Open Tuxedo Additions"
-    static let detailsNote = "Tuxedo Additions sets up the machine: the account, a desktop, applications and SSH. The app does the work through a small agent in the guest."
     static let notInThisApp = "This build has no Additions media."
-    static let noReport = "No report yet"
+    static let noReport = "No report"
     static let notInstalled = "Not installed"
-    static let legacyGuest = "This is an older machine. It does not use Tuxedo Additions."
-    static let updateBanner = "The guest has an older version. Open Tuxedo Additions to update it."
-    static let protocolOld = "The guest uses a different protocol. Update Tuxedo and insert the CD again."
-    static let badMedia = "The guest did not accept the media. Eject the CD and insert it again."
+    static let legacyGuest = "This machine has henge-* packages. Tuxedo Additions needs a machine from a Tuxedo image."
+    static let protocolOld = "The agent speaks another protocol version. Update Tuxedo and insert the CD again."
+    static let badMedia = "Linux refused the media. Eject the CD and insert it again."
 
-    static let noNetwork = "No network. Connect the machine to a network first."
+    static let noNetwork = "Needs a network"
     static let installed = "Installed"
     static let current = "In use"
-    static let needsNetwork = "Needs network"
 
-    static let passwordMismatch = "The two passwords are not the same."
-    static let passwordControl = "A password cannot hold a line break or a control character."
-    static let passwordLong = "A password can have 128 bytes at most."
-    static let userNameRule = "Use lower-case letters, digits, - and _. Start with a letter or _. 32 characters at most."
-    static let hostNameRule = "Use lower-case letters, digits and -. Start and end with a letter or a digit. 63 characters at most."
-    static let portRule = "Use a number from 1 to 65535."
-    static let keyRule = "Paste one public key on one line. It starts with ssh-ed25519, ecdsa-sha2-nistp256, ssh-rsa or a similar type."
-    static let noPasswordWarning = "With no password and no automatic sign-in, the sign-in prompt accepts an empty password."
+    static let passwordMismatch = "The two passwords differ."
+    static let passwordControl = "The password has a line break or a control character."
+    static let passwordLong = "The password is longer than 128 bytes."
+    static let userNameRule = "User: a-z, 0-9, - and _. Starts with a letter or _. 32 characters at most."
+    static let hostNameRule = "Host name: a-z, 0-9 and -. Starts and ends with a letter or a digit. 63 characters at most."
+    static let portRule = "Port: 1 to 65535."
+    static let keyRule = "The key is not one valid OpenSSH public key line."
+    static let sudoOrRoot = "No account can become root. Turn on sudo or leave the root password unlocked."
+    static let sshNeedsLogin = "SSH needs a public key or an account with a password."
+    static let nothingToDo = "No changes selected."
+    static let noPasswordWarning = "The console login accepts an empty password."
+    static let tuxMountNote = "The shared folder stays at /home/tux/Tux."
+    static func diskShort(free: String) -> String { "The download is larger than the \(free) free in Linux." }
 
-    static let rootShellNote = "Until this step runs, the console is a root shell."
-    static let promptTitle = "This machine has no account yet"
-    static let promptBody = "Set it up now? You choose a name and a password. The console then stops signing in as root."
-    static let promptSetUp = "Set up"
-    static let promptNotNow = "Not now"
+    static let rootShellNote = "The console is a root shell until an account exists."
+    static let passwordNote = "The password crosses to the agent once and goes to chpasswd."
+    static let keepPassword = "Empty keeps the current password."
 
-    static let autologinNote = "The console opens as this account with no password."
-    static let sudoNote = "The account can run commands as root with sudo."
-    static let lockRootNote = "Root cannot sign in at the console. Use sudo from the account."
-    static let tuxMountNote = "The ~/Tux folder still uses /home/tux."
+    static let connecting = "Waiting for the agent in Linux."
+    static let noAnswerYet = "Linux sent no report in 20 s. If tux-guest is absent, this command installs it from the CD:"
+    static let restartToggle = "Restart When Done"
 
-    static let connectWaiting = "Connecting to the machine. This takes a few seconds while it starts."
-    static let connectBootstrap = "The machine has not answered. An image from the Tuxedo catalogue answers by itself, so this one may come from somewhere else and lack the Tuxedo tools. Run this command in the machine to add them. It uses sudo when you are not root."
-    static let typeCommands = "Type the commands"
-    static let copyCommands = "Copy"
-    static func restartToggle(desktop: Bool, swap: Bool) -> String {
-        let what = desktop && swap ? "The new desktop and the swap disk start" : swap ? "The swap disk starts" : "The new desktop starts"
-        return what + " after the restart. Turn this off to restart the machine yourself later."
-    }
-    static let restartingNote = "The machine restarts in a moment to start the new desktop."
-    static let restartNote = "Restart the machine to use the new desktop and settings."
-    static let reviewNote = "Pressing Start sends these choices to the machine. Keep Tuxedo open while it works."
-    static let introPoints = [
-        "Account: a name, a password, sudo and how the console signs in.",
-        "Desktop and applications: Debian installs them. This needs a network.",
-        "SSH: sign in to the machine from another computer.",
-        "Nothing changes until you press Start on the last step.",
-    ]
-    static let desktopPoints = [
-        "The console is small and fast. It has no windows.",
-        "A desktop adds windows, a panel and a menu. It takes more disk and more memory.",
-        "The sizes are the download. The machine needs more free disk than that.",
-        "The machine restarts to start a new desktop. You can switch desktops again later.",
-    ]
-    static let sshPoints = [
-        "SSH lets you sign in from another computer. It is off until you turn it on.",
-        "Tuxedo shows the host key fingerprints when the job ends.",
-        "To reach the machine from outside, add a port forward in Details.",
-    ]
-    static let waitingForAgent = "Waiting for the agent in the guest…"
-    static let cancelled = "The job was cancelled."
-    static let noAnswer = "The guest did not answer."
-    static let noAnswerHelp = "The job did not start. Check that the machine runs, then try again."
-    static let notInserted = "The Tuxedo Additions CD is not in. Insert it and try again."
+    static let needsRunning = "Needs a running machine."
+    static let jobRunning = "Another job runs in Linux."
+    static let waitingForAgent = "Waiting for the agent"
+    static let installStep = "Install the packages"
+    static let keepOpen = "Keep Tuxedo open."
+    static let cancelTitle = "Cancel the Job?"
+    static let cancelMessage = "apt gets SIGTERM. The next job finishes the packages that dpkg left half configured."
+    static let cancelled = "Job cancelled"
+    static let failed = "Job failed"
+    static let noAnswer = "The agent did not answer."
+    static let noAnswerHelp = "The agent took no job in 90 s. Restart Linux and try again."
+    static let notInserted = "The Tuxedo Additions CD is out. Insert it and try again."
+    static let jobTooLarge = "The job is empty or larger than 16 KB."
+
+    /// An agent message as a sentence of its own.
+    static func sentence(_ s: String) -> String { s.isEmpty || s.hasSuffix(".") ? s : s + "." }
 }
