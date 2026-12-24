@@ -355,7 +355,7 @@ struct AdditionsWizardView: View {
             } header: {
                 Text("Remove Old Swap").textCase(nil)
             } footer: {
-                Text("swapoff for each, then the job deletes the files and keeps the partitions.")
+                Text("The job runs swapoff on each. It deletes swap files and keeps swap partitions.")
             }
         }
     }
