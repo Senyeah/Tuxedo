@@ -24,7 +24,7 @@
 #define TAIL_OFF 64
 #define STATUS_OFF 128
 #define BUF_OFF 4096
-#define ANSWER_S 20
+unsigned vnc_answer_s = 20;
 
 struct vn_ring {
     uint32_t ctx;
@@ -76,7 +76,7 @@ static void notify(void) {
     vnc_submit_raw(b, vn_cs_encoder_get_len(&e));
 }
 static int wait_head(uint32_t want) {
-    uint64_t end = now() + ANSWER_S * 1000000000ull;
+    uint64_t end = now() + vnc_answer_s * 1000000000ull;
     for (unsigned n = 0; (int32_t)(atomic_load_explicit(word(HEAD_OFF), memory_order_acquire) - want) < 0; n++) {
         if (n > 2000) usleep(20);
         if ((n & 1023) == 1023 && (now() > end || (atomic_load(word(STATUS_OFF)) & VK_RING_STATUS_FATAL_BIT_MESA))) {

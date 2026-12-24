@@ -25,6 +25,23 @@
 #include "virtio_gpu.h"
 #include "vkprobe.h"
 
+#ifdef VGPU_VENUS_EMBED // inside the phone probe (tools/gfx/venus/probe): lines go to its log, and nothing may run as code
+#include <stdarg.h>
+#include <sys/mman.h>
+static void (*embed_log)(const char *);
+__attribute__((format(printf, 1, 2))) static int embed_say(const char *fmt, ...) {
+    char l[700];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(l, sizeof l, fmt, ap);
+    va_end(ap);
+    l[strcspn(l, "\n")] = 0;
+    embed_log(l);
+    return n;
+}
+#define printf embed_say
+#endif
+
 static int checks, failures;
 static void check(const char *what, uint64_t got, uint64_t want) {
     checks++;
@@ -39,7 +56,7 @@ static HvCpu cpus[1];
 static HvVirt b;
 static HvDisk root = {.fd = -1, .wfd = -1};
 static HvVgpuVirgl *rend;
-static char dir[] = "/tmp/tux-vgpu-venus-XXXXXX";
+static char dir[512];
 
 #define GPU_SLOT 7
 #define GPU_CFG (VIRT_PCIE_ECAM + ((uint64_t)GPU_SLOT << 15))
@@ -394,6 +411,7 @@ static void damage(void *data, size_t n) {
 }
 static void fuzz_stream(int count) {
     int fine = 0;
+    vnc_answer_s = 2;
     char why[500];
     for (int i = 0; i < count; i++) {
         seen_cmds = 0, damaged = 0, damage_from = (int)(rnd() % 90);
@@ -409,16 +427,17 @@ static void fuzz_stream(int count) {
     c_ctx_destroy(CTX);
 }
 
-int main(int argc, char **argv) {
-    setvbuf(stdout, NULL, _IONBF, 0);
+static int run(int argc, char **argv) {
+    checks = failures = 0;
     if (!getenv("VKR_VULKAN_LIBRARY")) return printf("test_vgpu_venus: VKR_VULKAN_LIBRARY names no driver\n"), 1;
     int n = argc > 2 ? atoi(argv[2]) : 0;
     rng = argc > 3 ? strtoull(argv[3], NULL, 0) * 0x9e3779b97f4a7c15ull + 1 : 0x1234567;
-    alarm(600);
+    const char *tmp = getenv("TMPDIR");
+    snprintf(dir, sizeof dir, "%s/tux-vgpu-venus-XXXXXX", tmp ? tmp : "/tmp");
     if (!mkdtemp(dir)) return 1;
     setenv("HV_RAM_NO_LEDGER", "1", 1), setenv("HV_NO_SOUND", "1", 1), setenv("HV_GL_CACHE", "off", 1);
     setenv("HV_GPU_VENUS", "1", 1), setenv("MVK_CONFIG_LOG_LEVEL", "0", 0);
-    char mb[16], path[256];
+    char mb[16], path[600];
     snprintf(mb, sizeof mb, "%d", MEM_MB);
     setenv("HV_VENUS_MEM_MB", mb, 1);
     snprintf(path, sizeof path, "%s/root", dir);
@@ -426,7 +445,15 @@ int main(int argc, char **argv) {
     if (fd < 0 || ftruncate(fd, 1 << 20)) return 1;
     close(fd);
     static const uint8_t mac[6] = {0x52, 0x54, 0x00, 0x12, 0x34, 0x56};
-    if (hv_disk_open(&root, path, 0, 0) != 0 || hv_machine_init(&m, 4 << 20) != 0 || hv_virt_create(&b, &m, cpus, 1, 64ull << 20, &root, mac, 0) != 0)
+    memset(&b, 0, sizeof b);
+#ifdef VGPU_VENUS_EMBED
+    static uint8_t *code; // no CPU runs here, so plain pages do
+    if (!code) code = mmap(NULL, 4 << 20, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    int made = hv_machine_init_jit(&m, code, code, 4 << 20);
+#else
+    int made = hv_machine_init(&m, 4 << 20);
+#endif
+    if (hv_disk_open(&root, path, 0, 0) != 0 || made != 0 || hv_virt_create(&b, &m, cpus, 1, 64ull << 20, &root, mac, 0) != 0)
         return printf("cannot build the board\n"), 1;
     hv_virt_reset(&b);
     if (!(rend = hv_vgpu_virgl_create())) return printf("no renderer\n"), 1;
@@ -458,3 +485,21 @@ int main(int argc, char **argv) {
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
+
+#ifdef VGPU_VENUS_EMBED
+int tux_vkprobe_device(const char *driver, void (*log)(const char *line)) {
+    static const char *const keys[] = {"HV_RAM_NO_LEDGER", "HV_NO_SOUND", "HV_GL_CACHE", "HV_GPU_VENUS", "HV_VENUS_MEM_MB"};
+    char *argv[] = {"device", NULL};
+    embed_log = log;
+    setenv("VKR_VULKAN_LIBRARY", driver, 1);
+    int bad = run(1, argv);
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) unsetenv(keys[i]); // a machine may start in this process later
+    return bad;
+}
+#else
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    alarm(600);
+    return run(argc, argv);
+}
+#endif

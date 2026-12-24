@@ -8,6 +8,9 @@ struct EngineScreen: View {
     @AppStorage(EngineTuning.fastFlushKey) private var fastFlush = true
     @AppStorage(EngineTuning.wfiSpinKey) private var wfiSpin = false
     @AppStorage(EngineTuning.superblocksKey) private var superblocks = false
+    #if TUX_VULKAN
+    @AppStorage(EngineTuning.vulkanKey) private var vulkan = false
+    #endif
     @AppStorage(JITBootstrap.codeCacheKey) private var codeCacheMB = JITBootstrap.defaultCodeCacheMB
 
     var body: some View {
@@ -19,6 +22,13 @@ struct EngineScreen: View {
                 Toggle(isOn: $wfiSpin) { Captioned("Quicker Wake From Idle", "Uses more battery") }
                 Toggle(isOn: $superblocks) { Captioned("Faster Processing", "Experimental, can be unstable") }
             }
+            #if TUX_VULKAN
+            if EngineTuning.vulkanDriver != nil {
+                group("Graphics", footer: "Applies at the next machine start. A GPU driver fault ends Tuxedo and the machine.") {
+                    Toggle(isOn: $vulkan) { Captioned("Vulkan", "Experimental, Venus on KosmicKrisp, 1 GB limit") }
+                }
+            }
+            #endif
             group(nil, footer: jit.method == .automatic ? jit.automaticDescription : "Tuxedo uses \(Self.title(jit.method)).") {
                 Picker("How Linux Is Allowed", selection: $jit.method) {
                     ForEach(JITMethod.allCases) { Text(Self.title($0)).tag($0) }

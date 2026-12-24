@@ -19,6 +19,7 @@ void vnc_close(void);
 uint64_t vnc_commands(void);
 /* Tests: sees each command before the server does, and may change it (same length). */
 extern void (*vnc_tap)(void *cmd, size_t len);
+extern unsigned vnc_answer_s; // how long it waits for an answer
 /* The raw ways in, for tests. */
 int vnc_submit_raw(const void *cmd, size_t len); // through the context's queue
 void vnc_ring_raw(const void *cmd, size_t len);  // through the ring, with no answer

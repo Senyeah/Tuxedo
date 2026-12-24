@@ -610,6 +610,24 @@ static int venus(const char *driver_name, const char *path) {
     return bad;
 }
 
+#ifdef VKPROBE_DEVICE
+static void device_line(const char *l) { say("%s", l); }
+static int device(const char *driver_name, const char *path) {
+    snprintf(tag, sizeof tag, "device");
+    say("---- start, over %s; next, a virtio GPU with OpenGL and Vulkan, driven through its queue", driver_name);
+    void (*to)(const char *) = sink;
+    double t = now_ms(), f0 = footprint_mb();
+    int bad = tux_vkprobe_device(path, device_line);
+    sink = to;
+    double left = footprint_mb();
+    *tag = 0;
+    say("RESULT device over %s: %s; %.1f s, footprint %+.1f MB at the end", driver_name, bad ? "FAIL" : "PASS", (now_ms() - t) / 1000, left - f0);
+    return bad;
+}
+#else
+static int device(const char *driver_name, const char *path) { return (void)driver_name, (void)path, 0; }
+#endif
+
 int tux_vkprobe_run(const char *which, const char *moltenvk, const char *kosmickrisp, void (*log)(const char *)) {
     sink = log;
     *tag = 0;
@@ -625,9 +643,9 @@ int tux_vkprobe_run(const char *which, const char *moltenvk, const char *kosmick
     if (!pthread_create(&w, NULL, watch, NULL)) pthread_detach(w);
     say("begin: %s, pid %d, page size %d", which, getpid(), getpagesize());
     host_calls();
-    if (m) bad += driver("moltenvk", moltenvk), bad += venus("moltenvk", moltenvk);
-    if (k) bad += driver("kosmickrisp", kosmickrisp), bad += venus("kosmickrisp", kosmickrisp);
-    say("end: %d of %d parts failed", bad, 2 * (m + k));
+    if (m) bad += driver("moltenvk", moltenvk), bad += venus("moltenvk", moltenvk), bad += device("moltenvk", moltenvk);
+    if (k) bad += driver("kosmickrisp", kosmickrisp), bad += venus("kosmickrisp", kosmickrisp), bad += device("kosmickrisp", kosmickrisp);
+    say("end: %d of %d parts failed", bad, 3 * (m + k));
     atomic_store(&last_ns, 0);
     return bad;
 }
