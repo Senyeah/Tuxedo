@@ -20,8 +20,8 @@ struct ShutdownCover: View {
                 VStack(spacing: 18) {
                     if overdue {
                         VStack(spacing: 6) {
-                            Text("Linux has not answered.").font(.headline)
-                            Text("Force Stop loses unsaved work.").font(.subheadline).foregroundStyle(Desk.dim)
+                            Text("Linux has not powered off.").font(.headline)
+                            Text("Force Stop skips sync and unmount. Unsaved work is lost.").font(.subheadline).foregroundStyle(Desk.dim)
                         }
                         AdaptiveRow {
                             WideButton("Force Stop", kind: .destructive) { confirmStop = true }

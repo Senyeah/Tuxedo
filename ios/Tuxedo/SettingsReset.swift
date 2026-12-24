@@ -61,7 +61,7 @@ enum SettingsReset {
         .init("tux.perf.superblocks", .speed, .neither, "Settings > Engine"),
         .init("tux.perf.codeCacheMB", .speed, .neither, "Settings > Engine"),
         .init("tux.jitMethod", .allowingLinux, .neither, "Settings > Engine"),
-        .init("tux.jit.autoEnable", .allowingLinux, .neither, "Settings > Connect When Tuxedo Opens"),
+        .init("tux.jit.autoEnable", .allowingLinux, .neither, "Settings > Attach JIT at App Launch"),
         .init("tux.controls.tabPlace", .runningMachine, .neither, "Running machine: drag the tab of full screen"),
         .init("tux.controls.barHidden", .runningMachine, .neither, "Running machine: swipe the controls down or up"),
         .init("tux.jit.trollStoreAuto", .allowingLinux, .neither, "none (hidden)"),

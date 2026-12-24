@@ -40,7 +40,7 @@ private enum TuxJITWork {
 
             guard let pairingData = request.pairingData, !pairingData.isEmpty else {
                 throw NSError(domain: "TuxJITHelper", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "The pairing file was not provided."])
+                              userInfo: [NSLocalizedDescriptionKey: "The request has no pairing file."])
             }
             let pairingURL = root.appendingPathComponent("pairingFile-\(UUID().uuidString).plist")
             try pairingData.write(to: pairingURL, options: .atomic)
@@ -75,7 +75,7 @@ private enum TuxJITWork {
                       let scriptBase64 = request.scriptBase64, !scriptBase64.isEmpty else {
                     throw NSError(domain: "TuxJITHelper", code: 2,
                                   userInfo: [NSLocalizedDescriptionKey:
-                                    "The target process or Tuxedo's script was not provided."])
+                                    "The request has no target PID or no JIT script."])
                 }
                 try StikJIT.enableJIT(
                     targetPID: targetPID,
@@ -86,7 +86,7 @@ private enum TuxJITWork {
                     forceScript: true,
                     preparationProgress: { NSLog("[TuxJIT] prepare: %@", String(describing: $0)) },
                     progress: { NSLog("[TuxJIT] %@", $0) })
-                return .init(success: true, message: "Tuxedo detached cleanly from its built-in JIT helper." + portNote,
+                return .init(success: true, message: "The JIT helper detached from Tuxedo." + portNote,
                              txmPresent: StikJIT.isTXMPresent)
             case .resetDDI:
                 preconditionFailure("Handled above")

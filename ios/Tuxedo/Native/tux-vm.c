@@ -87,7 +87,7 @@ static int started(char *err, size_t errlen) {
     exit_reason = exit_outcome = 0;
     state = 1;
     if (hv_vm_start(1, on_exit) != 0) {
-        snprintf(err, errlen, "There are not enough resources to start the machine's CPU threads.");
+        snprintf(err, errlen, "The vCPU threads could not be created.");
         return failed_start();
     }
     atomic_fetch_add(&generation, 1);
@@ -203,13 +203,13 @@ int tux_vm_boot_linux(const char *firmware, const char *disk, uint64_t ram_mb, i
                         char *err, size_t errlen) {
     { extern void hv_prof_ios_start(void); hv_prof_ios_start(); }
     if (!firmware) {
-        snprintf(err, errlen, "A Linux machine needs its firmware (u-boot.bin).");
+        snprintf(err, errlen, "The firmware u-boot.bin is missing.");
         return -1;
     }
     if (begin_start(err, errlen)) return -1;
     TuxDualMapping *jit = tux_ios_jit_get_mapping();
     if (!jit || !jit->rw_addr) {
-        snprintf(err, errlen, "Tuxedo has no JIT region. Turn on JIT first.");
+        snprintf(err, errlen, "Tuxedo has no JIT region. Set up JIT first.");
         return failed_start();
     }
     HvVmFolder folders[HV_FS_MAX_FOLDERS] = {{0}};

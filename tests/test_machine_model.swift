@@ -151,7 +151,7 @@ struct MachineModelTests {
         precondition(StopText.title(.error) == "Debian stopped unexpectedly")
         precondition(StopText.detail(.error, reason: "boom").contains("boom"))
         precondition(StopText.startLabel == "Start")
-        precondition(StopText.detail(.shutdown, reason: "").contains("machines"))
+        precondition(StopText.detail(.shutdown, reason: "").contains("close the session"))
         precondition(StopText.detail(.restart, reason: "") == "The machine is ready to start again.")
 
         precondition(MachineFolder.required == ["u-boot.bin", "machine.json"])

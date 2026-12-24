@@ -13,10 +13,10 @@ struct FirstRunPart: Equatable, Identifiable {
 
 enum FirstRunModel {
     static func parts(allowed: Bool) -> [FirstRunPart] {
-        [FirstRunPart(id: 1, title: "Allow Linux", detail: "About 5 minutes, needed once. You use the Settings app and a free app, LocalDevVPN.",
+        [FirstRunPart(id: 1, title: "Enable JIT", detail: "Pairs in the Settings app and installs LocalDevVPN. Takes about 5 minutes once.",
                       state: allowed ? .done : .now),
-         FirstRunPart(id: 2, title: "Create a machine", detail: "Choose a system and a password.", state: allowed ? .now : .later),
-         FirstRunPart(id: 3, title: "Start it", detail: "Terminal starts at once. KDE Plasma installs for 15 minutes or more.", state: .later)]
+         FirstRunPart(id: 2, title: "Create a machine", detail: "Sets the system, the account and the hardware.", state: allowed ? .now : .later),
+         FirstRunPart(id: 3, title: "Start it", detail: "Terminal boots to a shell. KDE Plasma needs 15 minutes or more of apt installs.", state: .later)]
     }
 
     /// Linux can run here already, by the built-in helper or another way.

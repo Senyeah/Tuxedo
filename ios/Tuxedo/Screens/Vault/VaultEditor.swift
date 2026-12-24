@@ -39,7 +39,7 @@ struct VaultEditor: View {
                     FieldRow(name: "User Name") { TextField("User Name", text: $entry.user, prompt: Text("Optional")).textInputAutocapitalization(.never).keyboardType(.emailAddress) }
                     FieldRow(name: "Website") { TextField("Website", text: $entry.website, prompt: Text("Optional")).textInputAutocapitalization(.never).keyboardType(.URL) }
                 } footer: {
-                    Text("For a server, use an address such as sftp://nas.local.")
+                    Text("A server takes a URL such as sftp://nas.local.")
                 }
                 Section {
                     HStack(spacing: 4) {
@@ -57,12 +57,12 @@ struct VaultEditor: View {
                     if let text = problem?.text { warning(text) }
                 }
                 Section {
-                    Toggle(isOn: $entry.inLinux) { RowLabel(title: "Use in Linux", subtitle: "Machines show it after Face ID") }
+                    Toggle(isOn: $entry.inLinux) { RowLabel(title: "Use in Linux", subtitle: "Listed in the KDE wallet and the Secret Service") }
                 }
                 Section {
                     TextField("Notes", text: $secret.notes, axis: .vertical).lineLimit(3...12).accessibilityLabel("Notes")
                 } footer: {
-                    Text("Notes stay in Tuxedo.")
+                    Text("Notes never go to Linux.")
                 }
                 if failed { Section { warning("The entry could not be saved. Try again.") } }
             }

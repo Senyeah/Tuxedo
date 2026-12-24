@@ -32,9 +32,9 @@ enum NewMachineSystem: String, CaseIterable, Identifiable {
 
     var about: String {
         switch self {
-        case .tuxedoDesktop: return "Light, made for touch"
-        case .plasma: return "Full desktop, installs in Linux"
-        case .xfce: return "Small desktop, installs in Linux"
+        case .tuxedoDesktop: return "labwc on Wayland"
+        case .plasma: return "apt install at first start"
+        case .xfce: return "apt install at first start"
         case .terminal: return "No desktop"
         }
     }
@@ -69,8 +69,8 @@ struct SystemOption: Equatable, Identifiable {
 
     var detail: String {
         switch availability {
-        case .missing: return "Not available now"
-        case .needsNewerApp: return "Needs a newer Tuxedo"
+        case .missing: return "Not in the catalogue"
+        case .needsNewerApp: return "Needs a newer Tuxedo build"
         case .available: return system.about
         }
     }
@@ -223,13 +223,13 @@ struct NewMachineModel: Equatable {
 
     var nameProblem: String? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return "Enter a name for the machine." }
-        if MachineName.problem(name) != nil { return "Use a name with no slash and no control character." }
+        if trimmed.isEmpty { return "Enter a machine name." }
+        if MachineName.problem(name) != nil { return "Remove slashes and control characters from the name." }
         if trimmed.count > Self.nameMaxLength { return "Use \(Self.nameMaxLength) characters or fewer." }
         if existingNames.contains(where: { $0.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(trimmed) == .orderedSame }) {
             return "Another machine has this name."
         }
-        if hostName.isEmpty { return "Use at least one letter or number in the name." }
+        if hostName.isEmpty { return "The hostname needs a letter or a digit." }
         return nil
     }
 
@@ -258,8 +258,8 @@ struct NewMachineModel: Equatable {
     /// `extra`: names the guest refused for this machine; they are blocked as well.
     static func userNameProblem(_ user: String, image: LinuxImage?, extra: Set<String> = []) -> String? {
         if user.isEmpty { return "Enter a user name." }
-        if !AdditionsPolicy.validUserName(user) { return "Use lowercase letters, numbers, - or _, starting with a letter or _, up to 32 characters." }
-        if isReserved(user, image: image) || extra.contains(user) { return "Linux already uses this name. Choose another name." }
+        if !AdditionsPolicy.validUserName(user) { return "Use up to 32 of a-z, 0-9, - and _. Start with a letter or _." }
+        if isReserved(user, image: image) || extra.contains(user) { return "Linux reserves this name. Choose another name." }
         return nil
     }
 
@@ -288,7 +288,7 @@ struct NewMachineModel: Equatable {
 
     var memoryNote: String? {
         guard let mb = memoryMB, mb > suggestedRAMGB * 1024 else { return nil }
-        return "More than \(suggestedRAMGB) GB can make iOS close Tuxedo when Linux is busy."
+        return "Above \(suggestedRAMGB) GB, jetsam can kill Tuxedo under load."
     }
 
     /// What the engine would give at this free space, when it is less than asked (SHARED 3.14).
@@ -296,7 +296,7 @@ struct NewMachineModel: Equatable {
         guard let mb = memoryMB else { return nil }
         let plan = GuestMemoryRule.plan(askedMB: mb, free: free, largestMappingMB: largestMappingMB)
         guard plan.cut, !plan.refused else { return nil }
-        return "Running with \(MemoryAmount.text(Int(plan.ramMB))) GB, not the \(MemoryAmount.text(mb)) GB you chose. Free storage for the full amount."
+        return "The guest gets \(MemoryAmount.text(Int(plan.ramMB))) GB of \(MemoryAmount.text(mb)) GB. Free storage for the full amount."
     }
 
     /// The disk cannot be smaller than the image's disk. A desktop that installs at first start needs room: 16 GB.
@@ -414,8 +414,8 @@ struct NewMachineModel: Equatable {
         machine.firstStart = plan(now: now)
     }
 
-    /// "4 processors, 8 GB", for the Hardware row.
+    /// "4 vCPUs, 8 GB", for the Hardware row.
     var hardwareSummary: String {
-        "\(cpus) processor\(cpus == 1 ? "" : "s")" + (memoryMB.map { ", \(MemoryAmount.text($0)) GB" } ?? "")
+        "\(cpus) vCPU\(cpus == 1 ? "" : "s")" + (memoryMB.map { ", \(MemoryAmount.text($0)) GB" } ?? "")
     }
 }

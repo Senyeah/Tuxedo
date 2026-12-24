@@ -19,7 +19,7 @@ struct NewMachineCustomizePage: View {
             }
 
             Section {
-                Picker("Processors", selection: $store.model.cpus) {
+                Picker("vCPUs", selection: $store.model.cpus) {
                     ForEach(Array(NewMachineModel.cpuRange), id: \.self) { Text("\($0)").tag($0) }
                 }
                 .adaptivePicker()
@@ -43,7 +43,7 @@ struct NewMachineCustomizePage: View {
             } header: {
                 Text("Hardware").textCase(nil)
             } footer: {
-                Text("The disk file grows as Linux uses it and can be enlarged later, never shrunk.")
+                Text("The disk is a sparse file that can grow later and cannot shrink.")
             }
 
             Section {
@@ -62,7 +62,7 @@ struct NewMachineCustomizePage: View {
             } header: {
                 Text("Options").textCase(nil)
             } footer: {
-                Text("Touch moves the pointer where you tap. Pointer works like a trackpad.")
+                Text("Touch is a virtio touchscreen. Pointer is an emulated Magic Trackpad 2.")
             }
         }
         .navigationTitle("Hardware")
@@ -102,7 +102,7 @@ struct NewMachineFoldersPage: View {
                     .disabled(store.model.folders.count >= FolderPolicy.maxFolders)
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Folders appear in Linux under /media/tux.")
+                    Text("Mounted over virtio-fs at /media/tux.")
                     if let error { Label { Text(error).foregroundStyle(.primary) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) } }
                 }
             }
@@ -116,7 +116,7 @@ struct NewMachineFoldersPage: View {
         switch mode {
         case .readWrite: return "Read and Write"
         case .readOnly: return "Read Only"
-        case .copyOnWrite: return "Keep Changes in the Machine"
+        case .copyOnWrite: return "Copy-on-Write"
         }
     }
 
@@ -125,7 +125,7 @@ struct NewMachineFoldersPage: View {
         switch result {
         case .failure(let e): error = e.localizedDescription
         case .success(let url):
-            guard let bookmark = FolderPick.bookmark(url) else { error = "Tuxedo cannot keep access to that folder."; return }
+            guard let bookmark = FolderPick.bookmark(url) else { error = "iOS refused a bookmark for that folder."; return }
             let name = FolderPolicy.safeName(url.lastPathComponent, taken: store.model.folders.map(\.name))
             store.model.folders.append(SharedFolder(name: name, bookmark: bookmark, displayPath: FolderPick.place(url)))
         }

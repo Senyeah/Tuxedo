@@ -89,7 +89,7 @@ struct CatalogueSourceTests {
             if case .success(let o) = r.result {
                 check(o.images.count == 2 && o.saved == .init(at: now, because: kind), "saved list stands in for \(kind)")
                 check(o.note(locale: Locale(identifier: "en_NZ"), timeZone: TimeZone(identifier: "UTC")!)?.contains("2027") == true || o.note(locale: Locale(identifier: "en_NZ"), timeZone: TimeZone(identifier: "UTC")!)?.contains("2026") == true, "every stand-in has a note with the date")
-                check((o.note()?.hasPrefix("You are offline.") == true) == (kind == .offline), "offline says so")
+                check((o.note()?.hasPrefix("No internet connection.") == true) == (kind == .offline), "offline says so")
             } else { check(false, "no saved list for \(kind)") }
             check(r.newCache == nil, "a failure never rewrites the cache")
             let none = CatalogueResolve.resolve(.failure(f), source: builtIn, saved: nil, now: now, appBuild: 103)
@@ -208,7 +208,7 @@ struct CatalogueSourceTests {
         for f in lanFailures {
             let r = CatalogueResolve.resolve(.failure(f), source: override, saved: nil, now: now, appBuild: 103)
             if case .failure(let e) = r.result {
-                check(e.kind == .customAddress && e.message == "Tuxedo cannot load the list from http://192.168.1.5:8000/linux-images.json.", "override text: \(e.message)")
+                check(e.kind == .customAddress && e.message == "The catalogue at http://192.168.1.5:8000/linux-images.json did not load.", "override text: \(e.message)")
             } else { check(false, "override failure") }
         }
         let builtinOffline = CatalogueResolve.resolve(.failure(CatalogueFailure.transport(URLError(.notConnectedToInternet))), source: builtIn, saved: nil, now: now, appBuild: 103)
@@ -221,15 +221,15 @@ struct CatalogueSourceTests {
 
         // The note names the date, in the locale given.
         let sample = CatalogueOutcome(images: [], source: builtIn, saved: .init(at: Date(timeIntervalSince1970: 1_700_000_000), because: .badData))
-        check(sample.note(locale: Locale(identifier: "en_NZ"), timeZone: TimeZone(identifier: "UTC")!) == "The list could not be refreshed. Showing the list saved on 14 Nov 2023.", "note text: \(sample.note(locale: Locale(identifier: "en_NZ"), timeZone: TimeZone(identifier: "UTC")!) ?? "nil")")
+        check(sample.note(locale: Locale(identifier: "en_NZ"), timeZone: TimeZone(identifier: "UTC")!) == "The catalogue did not refresh. This is the copy saved on 14 Nov 2023.", "note text: \(sample.note(locale: Locale(identifier: "en_NZ"), timeZone: TimeZone(identifier: "UTC")!) ?? "nil")")
         check(CatalogueOutcome(images: [], source: builtIn, saved: nil).note() == nil, "no note for a fresh list")
 
         // One text for each kind, none empty, the pair that the design gives.
         check(Set(CatalogueFailure.Kind.allCases.map(\.message)).count == 5, "five texts for six kinds: bad data and server error read the same")
         check(CatalogueFailure.Kind.allCases.allSatisfy { !$0.title.isEmpty }, "texts are not empty")
-        check(CatalogueFailure.Kind.needsNewerApp.message == "These systems need a newer Tuxedo. Update Tuxedo in the App Store.", "newer text")
-        check(CatalogueFailure.Kind.offline.message == "Tuxedo cannot load the list of systems. Check your internet connection.", "offline text")
-        check(CatalogueFailure.Kind.empty.message == "No system is available now. Try again later.", "empty text")
+        check(CatalogueFailure.Kind.needsNewerApp.message == "These systems need a newer Tuxedo build. Install the latest build.", "newer text")
+        check(CatalogueFailure.Kind.offline.message == "The system catalogue did not load. Check the internet connection.", "offline text")
+        check(CatalogueFailure.Kind.empty.message == "The system catalogue is empty. Try again later.", "empty text")
         check(CatalogueFailure.Kind.serverError.message == CatalogueFailure.Kind.badData.message, "same text for server error and bad data")
         check(CatalogueFailure(.offline, detail: "x").localizedDescription == CatalogueFailure.Kind.offline.message, "localizedDescription is the text")
 

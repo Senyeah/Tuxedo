@@ -45,9 +45,9 @@ struct NetworkPage: View {
 
     private func offerText(_ offer: SSHRules.Offer) -> String {
         switch offer {
-        case .startFirst: return "Start the machine first."
-        case .busy: return "Another job runs in Linux now."
-        case .wizard: return "SSH needs a password or a key first."
+        case .startFirst: return "Needs a running machine."
+        case .busy: return "Another Tuxedo Additions job is running."
+        case .wizard: return "The SSH server needs a password or a key."
         case .install, .none: return ""
         }
     }
@@ -79,7 +79,7 @@ struct NetworkPage: View {
     @ViewBuilder private func sshSection(_ m: VirtualMachine, _ forwards: [PortForward]) -> some View {
         let on = SSHRules.isOn(forwards)
         Section {
-            SwitchRow(title: "SSH", subtitle: "From devices on the same network",
+            SwitchRow(title: "SSH", subtitle: "Forwards a phone port to guest port 22",
                       on: Binding(get: { on }, set: { toggle($0, m) }))
                 .disabled(!SSHRules.canTurnOn(forwards))
             if on, let rule = SSHRules.rule(forwards) {
@@ -92,7 +92,7 @@ struct NetworkPage: View {
             }
             server(m, on: on)
         } footer: {
-            Text(SSHRules.canTurnOn(forwards) ? "Wi-Fi, Ethernet or VPN. Never mobile data." : "Remove a port to make room for SSH.")
+            Text(SSHRules.canTurnOn(forwards) ? "Reachable over Wi-Fi, Ethernet and VPN, never over cellular." : "All \(ForwardPolicy.maxRules) forwards are in use. Remove one for SSH.")
         }
     }
 
@@ -103,7 +103,7 @@ struct NetworkPage: View {
             } else if additions.state.job?.stopped != nil {
                 Text(AdditionsText.noAnswer).foregroundStyle(.red)
             } else {
-                HStack { ProgressView(); Text("Setting up the SSH server") }.accessibilityElement(children: .combine)
+                HStack { ProgressView(); Text("Configuring the SSH server") }.accessibilityElement(children: .combine)
             }
         } else if on, offer(m) != .none {
             Button(serverMissing ? "Install the SSH Server" : "Turn On SSH in Linux") { ask = offer(m) }
@@ -148,7 +148,7 @@ struct NetworkPage: View {
             Section("Linux") {
                 LabeledContent("Internet") { Text(caps.network ? "Connected" : "Not connected").foregroundStyle(caps.network ? Color.green : .secondary) }
                 if let address = caps.ips.first {
-                    LabeledContent("Address in Linux") { Text(address).font(.system(.subheadline, design: .monospaced)).textSelection(.enabled) }
+                    LabeledContent("Guest IP") { Text(address).font(.system(.subheadline, design: .monospaced)).textSelection(.enabled) }
                 }
             }
         }
@@ -165,7 +165,7 @@ struct ForwardConnection: View {
 
     var body: some View {
         if session.machine != machine {
-            Text("Start the machine to see the command.").foregroundStyle(.secondary)
+            Text("Needs a running machine.").foregroundStyle(.secondary)
         } else {
             switch session.states[rule.id] ?? .off {
             case .off:
@@ -192,7 +192,7 @@ struct ForwardConnection: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if named {
-                Text(address.isLoopback ? "Only from an app on this \(Device.name)" : ForwardPolicy.networkName(address.interface))
+                Text(address.isLoopback ? "Loopback, for apps on this \(Device.name)" : ForwardPolicy.networkName(address.interface))
                     .font(.footnote).foregroundStyle(.secondary)
             }
             HStack(spacing: 10) {

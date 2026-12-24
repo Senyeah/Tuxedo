@@ -49,7 +49,7 @@ struct StartProgressTests {
 
     static func vpnNeeded() {
         var p = StartProgress(waitsForOther: false, vpn: true, opens: .localDevVPN, now: 0)
-        check("vpn: the note comes first", p.note(p.rows[0], usual: 3, device: "iPhone") == "Opens LocalDevVPN, then comes back")
+        check("vpn: the note comes first", p.note(p.rows[0], usual: 3, device: "iPhone") == "Opens LocalDevVPN and returns")
         p.connect(.checking, now: 0.1)
         p.connect(.connectingVPN(stalled: false), now: 1)
         check("vpn: connecting", status(p) == [.running, .waiting, .waiting] && p.failure == nil)
@@ -95,7 +95,7 @@ struct StartProgressTests {
         p.connect(.failed(.helperTimeout), now: 90)
         check("helper: the second stage warns", status(p) == [.done, .failed, .waiting] && !p.over)
         check("helper: VPN first", StartProgress.actions(p.failure!, builtIn: true).first == .openLocalDevVPN)
-        check("helper: the reason", p.note(p.rows[1], usual: nil, device: "iPhone") == "The helper did not attach in 90 s.")
+        check("helper: the reason", p.note(p.rows[1], usual: nil, device: "iPhone") == "The JIT helper did not attach in 90 s.")
         check("no VPN method: try again", StartProgress.actions(.connect(.externalTimeout(.stikDebug)), builtIn: false) == [.tryAgain, .cancelStart])
         check("no retry offered: still try again", StartProgress.actions(.connect(.scriptMissing), builtIn: true) == [.tryAgain, .cancelStart])
     }
@@ -162,7 +162,7 @@ struct StartProgressTests {
     static func noVPN() {
         var p = StartProgress(waitsForOther: false, vpn: false, opens: .stikDebug, now: 0)
         check("no VPN: two stages", p.rows.map(\.stage) == [.allow, .boot])
-        check("no VPN: the note", p.note(p.rows[0], usual: nil, device: "iPhone") == "Opens StikDebug, then comes back")
+        check("no VPN: the note", p.note(p.rows[0], usual: nil, device: "iPhone") == "Opens StikDebug and returns")
         p.connect(.connectingVPN(stalled: false), now: 1)
         check("no VPN: ignored", p.row(.vpn) == nil && status(p) == [.running, .waiting])
         p.connect(.failed(.externalMissing(.stikDebug)), now: 1)
@@ -175,7 +175,7 @@ struct StartProgressTests {
         check("usual", p.note(p.rows[1], usual: 9.4, device: "iPad") == "Usually 9 s on this iPad")
         check("no usual, no line", p.note(p.rows[1], usual: nil, device: "iPad") == nil)
         check("title", p.title(.boot, system: "Debian", other: "") == "Start Debian")
-        check("stall words", StartProgress.reason(.vpnStalled, device: "iPhone") == "It did not connect in 20 s. Another VPN can block it.")
+        check("stall words", StartProgress.reason(.vpnStalled, device: "iPhone") == "No tunnel after 20 s. Another VPN can block it.")
         check("boot words", StartProgress.reason(.boot(""), device: "iPhone") == "The machine did not start.")
     }
 

@@ -2,7 +2,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// "Other Ways to Allow Linux" and its pages (design 3.1c). Choosing a way sets `JITCoordinator.method` and goes back to the page.
+/// "Other JIT Methods" and its pages (design 3.1c). Choosing a way sets `JITCoordinator.method` and goes back to the page.
 extension SetUpLinuxModel.OtherWaysFacts {
     @MainActor static func live(env: SetUpLinuxEnvironment) -> SetUpLinuxModel.OtherWaysFacts {
         let jit = JITCoordinator.shared
@@ -64,7 +64,7 @@ struct SetUpLinuxOtherWaysView: View {
             }
         }
         .readableWidth()
-        .navigationTitle("Other Ways to Allow Linux")
+        .navigationTitle("Other JIT Methods")
         .navigationBarTitleDisplayMode(.inline)
     }
 

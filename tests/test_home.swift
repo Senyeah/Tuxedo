@@ -47,7 +47,7 @@ struct HomeTests {
 
     static func words() {
         check("system", HomeLogic.systemWord("Debian 13 desktop") == "Debian")
-        check("system, two words", HomeLogic.systemWord("Test Linux") == "Test Linux")
+        check("system, two words", HomeLogic.systemWord("Test JIT") == "Test JIT")
         check("system, unknown", HomeLogic.systemWord(nil) == "Linux")
         check("desktop", HomeLogic.desktopName(.plasma) == "KDE Plasma" && HomeLogic.desktopName(FirstStartPlan.Desktop.none) == nil && HomeLogic.desktopName(nil) == nil)
         var calendar = Calendar(identifier: .gregorian)
@@ -61,7 +61,7 @@ struct HomeTests {
         check("stopped before", HomeLogic.stoppedLine(at(0), now: now, calendar: calendar).hasPrefix("Stopped by itself on "))
         check("stopped, no time", HomeLogic.stoppedLine(nil, now: now) == "Stopped by itself")
         var run = LastRun(cause: .memory, started: at(0), ended: at(1), usedMB: 1, freeMB: 1, heat: 0)
-        check("memory", HomeLogic.cause(run) == "Tuxedo was close to its memory limit.")
+        check("memory", HomeLogic.cause(run) == "Tuxedo was near its memory limit.")
         run.cause = .tuxedoClosed
         check("closed", HomeLogic.cause(run) == "Linux stopped when Tuxedo closed.")
         run.cause = .engine
@@ -75,7 +75,7 @@ struct HomeTests {
         var f = HomeLogic.VPNFacts(builtIn: true, paired: true, launchReady: false, installed: true, connected: nil)
         check("unknown", HomeLogic.readiness(f) == nil)
         f.connected = true
-        check("connected", HomeLogic.readiness(f)?.text == "LocalDevVPN is connected, so Start is quick.")
+        check("connected", HomeLogic.readiness(f)?.text == "LocalDevVPN is connected.")
         f.connected = false
         check("needs a connect", HomeLogic.readiness(f)?.text == "Start opens LocalDevVPN.")
         f.launchReady = true

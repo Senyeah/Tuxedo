@@ -20,8 +20,8 @@ struct ScreenLinkDetails: View {
             }
             if link.tool == nil && link.screenName == nil {
                 Text(peers.pairedCount(override: .current) == 0
-                     ? "No iPad is paired. Pair one in Settings, under iPad screens."
-                     : "Open Tuxedo Screen on a paired iPad to show this machine there.")
+                     ? "Pair an iPad in Settings › iPad Screens."
+                     : "Tuxedo Screen on a paired iPad shows this machine.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -40,13 +40,13 @@ struct IPadScreensSection: View {
                 }
                 PairIPadButton()
                 Text(peers.awareDevices.isEmpty
-                     ? "Tuxedo Screen on an iPad can show a running machine and send its touch, mouse and keyboard input back. Pair the iPad once."
-                     : "A paired iPad shows a running machine when Tuxedo Screen opens on it.")
+                     ? "Tuxedo Screen shows a running machine on an iPad and returns touch, mouse and keyboard input."
+                     : "Tuxedo Screen on a paired iPad shows the running machine.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Text("To remove a paired iPad, use the system Settings app.")
+                Text("Remove a paired iPad in the iOS Settings app.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
-                Text("iPad screens need Wi-Fi Aware. This iPhone or this install does not have it.")
+                Text("iPad screens need iOS 26, Wi-Fi Aware hardware and the wifi-aware entitlement.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

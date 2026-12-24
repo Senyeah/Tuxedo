@@ -26,7 +26,7 @@ struct SettingsScreen: View {
             Form {
                 Section {
                     LinuxStatusRow(readiness: readiness)
-                    Toggle(isOn: $connectAtLaunch) { Captioned("Connect When Tuxedo Opens", "Start is quicker, but LocalDevVPN can open first") }
+                    Toggle(isOn: $connectAtLaunch) { Captioned("Attach JIT at App Launch", "Start then skips the JIT attach. LocalDevVPN may open first.") }
                 }
                 Section {
                     link(.input, "Input", "computermouse", value: Device.isPad ? "Keyboard, mouse" : "Keyboard, mouse, pad")
@@ -47,7 +47,7 @@ struct SettingsScreen: View {
                     ShareLink(item: TuxLog.logFileURL) { Label { Text("Share Log").foregroundStyle(Color.primary) } icon: { Image(systemName: "doc.text").foregroundStyle(.tint) } }
                     link(.about, "About", "info.circle", value: Self.shortVersion)
                 } footer: {
-                    Text("The log has machine names, iPad names and file paths.")
+                    Text("The log contains machine names, iPad names and file paths.")
                 }
                 resetSection
             }
@@ -92,7 +92,7 @@ struct SettingsScreen: View {
                     Button("Reset Warnings") { SettingsReset.resetWarnings(); note("Warnings reset.") }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Look, mouse, trackpad and keyboard settings go back to their defaults. Reset Warnings shows the hints again.")
+                    Text("Reset Settings restores the display, mouse, trackpad and keyboard defaults. Reset Warnings restores the hints.")
                 }
         } footer: {
             if let resetNote { Text(resetNote) }

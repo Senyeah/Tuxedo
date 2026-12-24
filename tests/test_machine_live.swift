@@ -20,7 +20,7 @@ struct MachineLiveTests {
         check("a CPU that came later", Vitals.between(a, grown, heat: 0)?.cores.last == 0.5)
         check("unknown room has no limit", Vitals.between(a, grown, heat: 0)?.limitMB == nil)
 
-        check("core kinds", CoreKinds.text(1) == "1 performance" && CoreKinds.text(2) == "2 performance" && CoreKinds.text(4) == "2 performance, 2 efficiency")
+        check("core kinds", CoreKinds.text(1) == "1 P-core" && CoreKinds.text(2) == "2 P-cores" && CoreKinds.text(4) == "2 P-cores, 2 E-cores" && CoreKinds.text(3) == "2 P-cores, 1 E-core")
 
         var m = VirtualMachine(name: "A", ramMB: 4096, diskBytes: 1)
         let started = m

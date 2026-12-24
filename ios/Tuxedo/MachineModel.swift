@@ -901,7 +901,7 @@ enum StopText {
     }
 
     static func detail(_ kind: StopKind, reason: String) -> String {
-        let next = "You can start this machine again or return to your machines."
+        let next = "Start the machine again or close the session."
         switch kind {
         case .shutdown, .hostStop: return next
         case .restart: return "The machine is ready to start again."

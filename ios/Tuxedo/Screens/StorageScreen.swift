@@ -87,7 +87,7 @@ struct StorageScreen: View {
                 summary(report)
                 if report.unreadable {
                     Section {
-                        Label("Could not count some files.", systemImage: "exclamationmark.triangle.fill")
+                        Label("Some files could not be counted.", systemImage: "exclamationmark.triangle.fill")
                             Button("Try Again") { model.load() }
                     }
                 }
@@ -105,7 +105,7 @@ struct StorageScreen: View {
                                 .swipeActions { deleteAction("kept:" + k.id) }
                         }
                     } header: { Text("Kept Machines").textCase(nil) }
-                    footer: { Text("Delete them from Free Up Space.") }
+                    footer: { Text("Swipe a row to delete it.") }
                 }
                 if !report.saved.isEmpty {
                     Section {
@@ -114,7 +114,7 @@ struct StorageScreen: View {
                                 .swipeActions { if !s.inUse { deleteAction("saved:" + s.id) } }
                         }
                     } header: { Text("Saved System Files").textCase(nil) }
-                    footer: { Text("Kept so the next machine needs no download.") }
+                    footer: { Text("Cached images let a new machine install without a download.") }
                 }
                 if !report.unfinished.isEmpty {
                     Section {
@@ -137,7 +137,7 @@ struct StorageScreen: View {
                                 .swipeActions { deleteAction("export:" + e.id) }
                         }
                     } header: { Text("Exports").textCase(nil) }
-                    footer: { Text("Delete them from Free Up Space.") }
+                    footer: { Text("Swipe a row to delete it.") }
                 }
             }
         }

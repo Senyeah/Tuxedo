@@ -65,7 +65,7 @@ struct NewMachineInstallingBody: View {
                         Text(headline).monospacedDigit().foregroundStyle(.secondary)
                         if headline == lines.stage, let detail = lines.detail { Text(detail).foregroundStyle(.secondary) }
                         if let reason = lines.reason { Text(reason).foregroundStyle(.secondary) }
-                        if savedPassword { Text("Face ID protects the saved password.").font(.footnote).foregroundStyle(.secondary) }
+                        if savedPassword { Text("The password is in the Keychain behind Face ID.").font(.footnote).foregroundStyle(.secondary) }
                     }
                     .accessibilityElement(children: .combine)
                     if let failure = lines.failure {

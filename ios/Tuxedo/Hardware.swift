@@ -32,7 +32,7 @@ enum Device {
 
     /// What a choice risks on this device, if anything.
     static func memoryNote(mb: Int) -> String? {
-        mb > suggestedRAMGB * 1024 ? "More than \(suggestedRAMGB) GB is a lot for this \(name): iOS may close Tuxedo when Linux gets busy." : nil
+        mb > suggestedRAMGB * 1024 ? "Above \(suggestedRAMGB) GB, jetsam can kill Tuxedo under load on this \(name)." : nil
     }
 
     /// The virtual CPU offers Armv8.5 instructions (core/sysreg.c), and Linux uses them. They run as
@@ -44,7 +44,7 @@ enum Device {
         return major < 13
     }()
 
-    static let chipTooOldText = "Linux won't run on this \(name). Tuxedo needs an A14 or M1 chip or newer."
+    static let chipTooOldText = "The Armv8.5 instructions of the guest CPU need an A14, an M1 or later. This \(name) has an older chip."
 }
 
 /// A keyboard attached to the device. iOS reports each key going down and coming up by its HID usage,

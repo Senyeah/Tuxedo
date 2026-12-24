@@ -68,19 +68,17 @@ enum JITNetworkAdvice {
         guard let problem = JITConnectionProblem(helperMessage: helperMessage) else { return nil }
         if problem == .pairing {
             return JITAdvice(
-                message: "This device closed the connection, which usually means it no longer accepts "
-                       + "Tuxedo's pairing. Pair again, and check that LocalDevVPN is connected.",
+                message: "This device reset the connection and probably rejects the pairing. "
+                       + "Check that LocalDevVPN is connected and pair again.",
                 actions: [.pairAgain, .connectLocalDevVPN])
         }
         guard situation == .cellularOnly else {
-            return JITAdvice(message: "Tuxedo couldn't reach this device. Connect LocalDevVPN, then try again.",
+            return JITAdvice(message: "This device did not answer over LocalDevVPN. Connect LocalDevVPN and try again.",
                              actions: [.connectLocalDevVPN])
         }
         return JITAdvice(
-            message: "LocalDevVPN can show Connected while iOS still sends Tuxedo's connection over cellular. "
-                   + "Turn Cellular Data off in Control Center, wait 2 seconds, then turn it back on. "
-                   + "Or join any Wi-Fi once; a hotspot works. "
-                   + "Keep LocalDevVPN connected, turn off other VPNs such as Tailscale, then try again.",
+            message: "iOS sends the connection over cellular while LocalDevVPN shows Connected. "
+                   + "Turn off other VPNs such as Tailscale and turn Cellular Data off in Control Center for 2 s or join any Wi-Fi.",
             actions: [.connectLocalDevVPN])
     }
 }

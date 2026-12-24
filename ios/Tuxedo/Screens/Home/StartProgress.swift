@@ -176,7 +176,7 @@ struct StartProgress: Equatable {
         switch stage {
         case .shutDown: return "Shut down \(other)"
         case .vpn: return "Connect LocalDevVPN"
-        case .allow: return "Allow Linux"
+        case .allow: return "Enable JIT"
         case .boot: return "Start \(system)"
         }
     }
@@ -185,33 +185,33 @@ struct StartProgress: Equatable {
     func note(_ row: Row, usual: TimeInterval?, device: String) -> String? {
         if row.status == .failed { return failure.map { Self.reason($0, device: device) } }
         guard row.status == .running else { return nil }
-        if let opens, row.stage == (opens == .localDevVPN ? .vpn : .allow) { return "Opens \(opens.name), then comes back" }
+        if let opens, row.stage == (opens == .localDevVPN ? .vpn : .allow) { return "Opens \(opens.name) and returns" }
         return usual.map { "Usually \(max(Int($0.rounded()), 1)) s on this \(device)" }
     }
 
     static func reason(_ failure: Failure, device: String) -> String {
         switch failure {
-        case .vpnStalled: return "It did not connect in \(Int(ReadinessMachine.vpnReturnSeconds)) s. Another VPN can block it."
+        case .vpnStalled: return "No tunnel after \(Int(ReadinessMachine.vpnReturnSeconds)) s. Another VPN can block it."
         case .boot(let why): return why.isEmpty ? "The machine did not start." : why
         case .connect(let why):
             switch why {
             case .noPairing: return "This \(device) is not paired."
             case .vpnMissing: return "LocalDevVPN is not installed."
-            case .vpnNotConnected: return "It is not connected. Another VPN can block it."
-            case .helperTimeout: return "The helper did not attach in \(Int(ReadinessMachine.helperSeconds)) s."
-            case .helperNotStarted: return "The helper did not start. Close Tuxedo and open it again."
-            case .prepareTimeout: return "The setup check took too long."
-            case .unreachable: return "This \(device) could not be reached over LocalDevVPN."
-            case .cellularOnly: return "iOS used cellular. Turn Cellular Data off and on, then try again."
+            case .vpnNotConnected: return "The tunnel is down. Another VPN can block it."
+            case .helperTimeout: return "The JIT helper did not attach in \(Int(ReadinessMachine.helperSeconds)) s."
+            case .helperNotStarted: return "The JIT helper did not start. Close and reopen Tuxedo."
+            case .prepareTimeout: return "The Developer Disk Image check timed out."
+            case .unreachable: return "This \(device) did not answer over LocalDevVPN."
+            case .cellularOnly: return "iOS bypassed the tunnel over cellular. Turn Cellular Data off and on."
             case .pairingRefused: return "This \(device) no longer accepts the pairing."
             case .helperUnavailable(let why): return why
-            case .scriptMissing: return "A file is missing. Install Tuxedo again."
+            case .scriptMissing: return "The JIT script is missing. Reinstall Tuxedo."
             case .externalTimeout(.stikDebug): return "StikDebug did not attach in \(Int(ReadinessMachine.externalSeconds)) s."
             case .externalTimeout(.trollStore): return "TrollStore did not answer. Turn on URL Scheme in its Settings."
             case .externalMissing(.stikDebug): return "StikDebug is not installed."
             case .externalMissing(.trollStore): return "TrollStore could not be opened."
-            case .jailbreakNotAllowed: return "Turn on Allow JIT in Apps in Dopamine, then open Tuxedo again."
-            case .regionNotHeld(let why): return why ?? "iOS did not give Linux its memory."
+            case .jailbreakNotAllowed: return "Turn on Allow JIT in Apps in Dopamine and reopen Tuxedo."
+            case .regionNotHeld(let why): return why ?? "The JIT region could not be claimed."
             case .other(let message): return String(message.prefix(200))
             }
         }

@@ -59,9 +59,9 @@ enum FolderPolicy {
 
     static func detail(_ mode: SharedFolder.Mode) -> String {
         switch mode {
-        case .readWrite: return "Linux changes the folder in Files."
-        case .copyOnWrite: return "Linux's changes stay on the machine's disk. The folder in Files does not change."
-        case .readOnly: return "Linux can read the folder but not change it."
+        case .readWrite: return "Writes go to the folder in Files."
+        case .copyOnWrite: return "Writes go to an overlay on the machine's disk. The folder in Files stays unchanged."
+        case .readOnly: return "Linux can read the folder. Writes are refused."
         }
     }
 
@@ -130,7 +130,7 @@ enum FolderPolicy {
     }
 
     static func unreachableNotice(_ name: String) -> String {
-        "Tuxedo cannot reach \(name). Choose it again in the machine's Folders."
+        "Tuxedo cannot open \(name). Choose it again under Folders."
     }
 
     static func downloadingNotice(_ file: String) -> String { "Downloading \(file)…" }
@@ -146,16 +146,16 @@ enum FolderPolicy {
     /// folder then shows the original.
     static func modeChangeWarning(from old: SharedFolder.Mode, to new: SharedFolder.Mode) -> String? {
         guard old == .copyOnWrite, new != .copyOnWrite else { return nil }
-        return "Linux then sees the folder in Files as it is, without the changes it made in Copy-on-write. They stay on the machine's disk, and come back if you choose Copy-on-write again. Export them first to keep them in Files."
+        return "Linux then sees the folder in Files without its overlay. The overlay stays on the machine's disk and returns with Copy-on-write."
     }
 
     static func removeMessage(_ folder: SharedFolder) -> String {
         folder.mode == .copyOnWrite
-            ? "Linux no longer sees it. The changes Linux made stay on the machine's disk: discard them first to free the space, or remove them later with tux-files reset."
-            : "Linux no longer sees it. The folder stays in Files."
+            ? "Linux loses the mount. The overlay stays on the machine's disk until a discard or tux-files reset."
+            : "Linux loses the mount. The folder stays in Files."
     }
 
-    static let discardMessage = "The changes Linux made to this folder are deleted from the machine's disk, and Linux sees the folder in Files as it is. This cannot be undone."
+    static let discardMessage = "This deletes the folder's overlay from the machine's disk. This cannot be undone."
 
     /// Where a folder is, for settings: the part a person knows from Files.
     static func displayPath(_ path: String, appDocuments: String? = nil) -> String {

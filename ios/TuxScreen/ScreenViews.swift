@@ -45,9 +45,9 @@ struct WaitingView: View {
 
     private var title: String {
         if !model.autoConnect { return "Disconnected" }
-        if needsPairing { return "Pair with your iPhone" }
+        if needsPairing { return "Pair with the iPhone" }
         if pairedCount == 1, let name = names.first, !name.isEmpty { return "Looking for \(name)" }
-        return "Looking for your iPhone"
+        return "Looking for the iPhone"
     }
 
     var body: some View {
@@ -57,11 +57,11 @@ struct WaitingView: View {
                 .foregroundStyle(Desk.accentLight)
             Text(title).font(.system(size: 28, weight: .bold)).foregroundStyle(Desk.text).multilineTextAlignment(.center)
             if needsPairing {
-                Text("Open Tuxedo on your iPhone, go to Settings, then iPad screens, and choose Pair an iPad. Then choose Pair with iPhone here.")
+                Text("On the iPhone, choose Pair an iPad in Tuxedo › Settings › iPad Screens. On this iPad, choose Pair with iPhone.")
                     .font(.system(size: 16)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
                 PairWithPhoneButton(model: model, prominent: true).padding(.top, 8)
             } else if model.autoConnect {
-                Text("Open Tuxedo on your iPhone and start your machine. The picture comes here by itself.")
+                Text("Start a machine in Tuxedo on the iPhone. This iPad links to it automatically.")
                     .font(.system(size: 16)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
                 ProgressView().padding(.top, 4)
             } else {
@@ -74,10 +74,10 @@ struct WaitingView: View {
             VStack(spacing: 2) {
                 if model.aware.supported {
                     if !needsPairing { PairWithPhoneButton(model: model, prominent: false) }
-                    Text("To remove a paired iPhone, use the system Settings app.")
+                    Text("Remove a paired iPhone in the iPadOS Settings app.")
                         .font(.system(size: 13)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
                 } else {
-                    Text("This iPad cannot use Wi-Fi Aware, so it cannot pair with an iPhone.")
+                    Text("Pairing needs Wi-Fi Aware hardware and the wifi-aware entitlement.")
                         .font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
                 }
             }
@@ -190,7 +190,7 @@ struct RelayScreen: View {
         ZStack {
             Color(TrackpadUIView.ground)
             TrackpadRepresentable(model: model, settingsOpen: model.settingsOpen, sendsMouse: model.settings.sendMouse, keyboardOpen: model.padKeyboardOpen)
-            Text("The picture is on the display. Use this screen as a trackpad.")
+            Text("The picture is on the display. This screen is the trackpad.")
                 .font(.system(size: 17))
                 .foregroundStyle(Desk.dim)
                 .multilineTextAlignment(.center)
@@ -210,7 +210,7 @@ struct RelayScreen: View {
 /// Words for corner touches: the iPadOS windowing mode may take them. Not confirmed by Apple's documentation.
 enum CornerHint {
     static let dismissedKey = "screen.cornerHintDismissed"
-    static let text = "If touches in the screen corners do not work, set iPadOS to Full Screen Apps. Open Settings, then Multitasking & Gestures, then choose Full Screen Apps."
+    static let text = "If touches in the corners fail, choose Full Screen Apps in Settings › Multitasking & Gestures."
 }
 
 struct CornerHintCard: View {
@@ -219,7 +219,7 @@ struct CornerHintCard: View {
     var body: some View {
         VStack(spacing: 8) {
             Text(CornerHint.text).font(.system(size: 15)).foregroundStyle(Desk.dim).multilineTextAlignment(.center)
-            Button("Don't show again") { model.dismissCornerHint() }.buttonStyle(DeskLinkStyle())
+            Button("Do Not Show Again") { model.dismissCornerHint() }.buttonStyle(DeskLinkStyle())
         }
         .padding(16)
         .deskCard()

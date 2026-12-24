@@ -356,7 +356,7 @@ struct SessionView: View {
         if !typing {
             VStack(spacing: 2) {
                 Text("Trackpad").font(.headline)
-                Text("Tap to click, use two fingers to scroll").font(.subheadline)
+                Text("Tap to click. Two fingers scroll.").font(.subheadline)
             }
             .foregroundStyle(Color(white: 0.68))
             .multilineTextAlignment(.center)
@@ -372,7 +372,7 @@ struct SessionView: View {
         FirstStartReopen(session: owner.firstStart)
             .position(x: full.width / 2, y: top + 24)
         if pointerRefused {
-            toast("Make Tuxedo full screen to use the trackpad or mouse as the machine's", "cursorarrow.rays", full: full)
+            toast("Pointer lock needs Tuxedo in full screen", "cursorarrow.rays", full: full)
                 .position(x: full.width / 2, y: top + (owner.firstStart.canReopen ? 84 : 40))
         }
         if let folderNotice, !hidesGuest {
@@ -491,11 +491,11 @@ struct SessionView: View {
                     Text("\(machine.name) is locked").font(.headline)
                     Text(owner.gateMessage ?? "Face ID did not pass.").font(.subheadline).foregroundStyle(Desk.dim)
                     if state == 1 {
-                        Text("Turn Off stops it at once: anything not saved on it is lost.").font(.subheadline).foregroundStyle(Desk.dim)
+                        Text("Force Stop skips sync and unmount. Unsaved work is lost.").font(.subheadline).foregroundStyle(Desk.dim)
                     }
                     HStack(spacing: 24) {
                         Button("Try Again") { owner.askToOpen() }.foregroundStyle(Desk.accentLight)
-                        Button(state == 1 ? "Turn Off" : "Close") {
+                        Button(state == 1 ? "Force Stop" : "Close") {
                             if state == 1 { owner.forceStop() }
                             close()
                         }

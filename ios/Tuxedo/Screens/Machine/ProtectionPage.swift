@@ -22,13 +22,13 @@ struct ProtectionPage: View {
                                selected: m.requireFaceID ?? .eachLaunch) { setFaceID($0, m) }
                 }
                 Section("When I Leave the Machine") {
-                    ChoiceRows(items: [.init(value: OnClose.keepRunning, title: "Keep Running", subtitle: "iOS can still close Tuxedo in the background"),
+                    ChoiceRows(items: [.init(value: OnClose.keepRunning, title: "Keep Running", subtitle: "iOS can kill Tuxedo in the background"),
                                        .init(value: .askMe, title: "Ask Me"),
                                        .init(value: .shutDown, title: "Shut Down")],
                                selected: m.onClose ?? .keepRunning) { choice in PageEdit.machine(id) { $0.onClose = choice } }
                 }
                 Section {
-                    SwitchRow(title: "Share the Vault", subtitle: "Linux can read its entries and not change them",
+                    SwitchRow(title: "Share the Vault", subtitle: "Read-only in the KDE wallet and the Secret Service",
                               on: Binding(get: { m.sharesVault != false }, set: { setShares($0, m) }))
                     SwitchRow(title: "Unlock 1Password", subtitle: OnePasswordText.subtitle(shares: m.sharesVault != false, install: m.additionsReport?.caps.onePassword),
                               on: Binding(get: { m.sharesVault != false && m.unlocks1Password != false }, set: { setUnlocks($0, m) }))
@@ -37,7 +37,7 @@ struct ProtectionPage: View {
                         LabeledContent("Saved by Linux", value: passwords.map { "\($0)" } ?? "Unknown")
                     }
                 } footer: {
-                    Text("Programs in Linux can read both while the machine is unlocked.")
+                    Text("Any process of the guest user can read both while the machine is unlocked.")
                 }
             }
             .listStyle(.insetGrouped)

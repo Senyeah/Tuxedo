@@ -62,15 +62,15 @@ enum InstallingModel {
         case .waitingDisk: return waiting("Waiting to prepare the disk.")
         case .downloading:
             if f.checking || f.phase == .checking {
-                return InstallingLines(stage: "Checking the file", detail: nil, reason: nil, fraction: f.fraction, action: .none)
+                return InstallingLines(stage: "Verifying SHA-256", detail: nil, reason: nil, fraction: f.fraction, action: .none)
             }
             return InstallingLines(stage: "Downloading Debian", detail: bytes, reason: nil, fraction: f.fraction, action: .pause)
         case .onHold(let done, let total):
-            return InstallingLines(stage: "On hold", detail: pair(done, of: total), reason: nil, fraction: f.fraction, action: .resume)
+            return InstallingLines(stage: "Paused", detail: pair(done, of: total), reason: nil, fraction: f.fraction, action: .resume)
         case .openApp:
             return InstallingLines(stage: "Waiting", detail: nil, reason: "Open Tuxedo to continue.", fraction: f.fraction, action: .none)
         case .preparing:
-            return InstallingLines(stage: "Preparing the disk", detail: "Making the disk.", reason: nil, fraction: f.fraction, action: .none)
+            return InstallingLines(stage: "Preparing the disk", detail: "LZFSE decode and sparse unpack.", reason: nil, fraction: f.fraction, action: .none)
         case .finishing:
             return InstallingLines(stage: "Finishing", detail: nil, reason: nil, fraction: f.fraction, action: .none)
         case .failed(let failure):

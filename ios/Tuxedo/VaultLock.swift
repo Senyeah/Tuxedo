@@ -54,9 +54,9 @@ enum VaultExposure {
 enum OnePasswordText {
     static func subtitle(shares: Bool, install: OnePasswordInstall?) -> String {
         switch install {
-        case .flatpak: return "The Flatpak version cannot do this. Install 1Password from 1password.com"
-        case .unregistered: return "Run sudo /opt/1Password/after-install.sh in Linux first"
-        case .system, nil: return shares ? "No password in Linux while the vault is open" : "Needs “Share the Vault”"
+        case .flatpak: return "No system unlock in the Flatpak. Use the tarball from 1password.com"
+        case .unregistered: return "Install the policy with sudo /opt/1Password/after-install.sh in Linux"
+        case .system, nil: return shares ? "Approves the polkit prompt while the vault is open" : "Needs “Share the Vault”"
         }
     }
 }

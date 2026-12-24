@@ -81,7 +81,7 @@ import UserNotifications
         guard Self.isSupported, !active, session == nil else { return }
         var error: UnsafeMutablePointer<CChar>?
         guard let session = husk_rppairing_new(Self.hostName, &error) else {
-            fail(Self.take(error) ?? "Tuxedo could not open its pairing port.")
+            fail(Self.take(error) ?? "The pairing port could not be opened.")
             return
         }
         self.session = session
@@ -98,7 +98,7 @@ import UserNotifications
         beginBackground()
         deadline = Timer.scheduledTimer(withTimeInterval: Self.timeout, repeats: false) { _ in
             MainActor.assumeIsolated {
-                OnDevicePairing.shared.cancel(reason: "Pairing timed out. Try again when you are ready to pair from Settings.")
+                OnDevicePairing.shared.cancel(reason: "Pairing timed out after \(Int(Self.timeout / 60)) minutes. Try again.")
             }
         }
 
@@ -143,12 +143,12 @@ import UserNotifications
         log("code shown")
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
-            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it on this \(Self.deviceKind) to pair with Tuxedo")
+            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it in Settings on this \(Self.deviceKind)")
             task.progress.completedUnitCount = 1
         }
         #endif
         if UIApplication.shared.applicationState != .active {
-            notify("Tuxedo pairing code: \(pin)", body: "Enter this code on your \(Self.deviceKind) to finish pairing.")
+            notify("Tuxedo pairing code: \(pin)", body: "Enter this code in Settings on this \(Self.deviceKind).")
         }
     }
 
@@ -170,7 +170,7 @@ import UserNotifications
                 }
                 endBackground(success: true)
             } catch {
-                fail("Pairing finished, but Tuxedo could not save the pairing file.")
+                fail("Pairing finished. Tuxedo could not save the pairing file.")
             }
         case 2:
             endBackground(success: false)
@@ -227,8 +227,8 @@ import UserNotifications
         guard active else { return }
         log("advertising failed error=\(error)")
         fail(error == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
-             ? "Tuxedo needs Local Network access to pair. Allow it in Settings › Apps › Tuxedo, then try again."
-             : "Tuxedo could not announce itself on the local network. Check that Wi-Fi is on, then try again.")
+             ? "Pairing needs Local Network access. Allow it in Settings › Apps › Tuxedo and try again."
+             : "Tuxedo could not announce its Bonjour service. Turn on Wi-Fi and try again.")
     }
 
     private func stopAdvertising() {
@@ -251,7 +251,7 @@ import UserNotifications
                 let pairing = OnDevicePairing.shared
                 if pairing.continued == nil && pairing.active {
                     pairing.cancel(reason: "iOS stopped Tuxedo in the background before pairing finished. "
-                                         + "Try again, and pair from Settings straight away.")
+                                         + "Try again and open Settings within 30 s.")
                 }
                 pairing.endGrace()
             }
@@ -293,7 +293,7 @@ import UserNotifications
         continued = task
         task.progress.totalUnitCount = 2
         if case .pin(let pin) = phase {
-            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it on this \(Self.deviceKind) to pair with Tuxedo")
+            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it in Settings on this \(Self.deviceKind)")
             task.progress.completedUnitCount = 1
         }
         task.expirationHandler = {

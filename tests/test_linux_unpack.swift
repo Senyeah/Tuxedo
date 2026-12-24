@@ -51,7 +51,7 @@ struct LinuxUnpackTests {
         let files = LinuxDownload.Files(disk: lzfse, firmware: fw)
 
         func image(unpacked: Int64 = unpackedBytes) -> LinuxImage {
-            LinuxImage(id: "t", name: "Test Linux", version: "1", kind: "console", diskURL: URL(string: "http://x/d")!, diskBytes: 1,
+            LinuxImage(id: "t", name: "Test JIT", version: "1", kind: "console", diskURL: URL(string: "http://x/d")!, diskBytes: 1,
                        diskSHA256: "", unpackedBytes: unpacked, logicalBytes: Int64(logical), firmwareURL: URL(string: "http://x/f")!,
                        firmwareBytes: 8, firmwareSHA256: "")
         }
@@ -92,10 +92,10 @@ struct LinuxUnpackTests {
         precondition(!fm.fileExists(atPath: dir.appendingPathComponent("disk.img.hvsparse").path))
         let info = MachineFolder.info(dir)
         precondition(info?.ramMB == 1536 && info?.name == "Dev \"quoted\"" && info?.guestUser == "tux") // a quote must not break the file
-        try check(String(contentsOf: dir.appendingPathComponent("installed"), encoding: .utf8) == "Test Linux")
+        try check(String(contentsOf: dir.appendingPathComponent("installed"), encoding: .utf8) == "Test JIT")
         precondition(!fm.fileExists(atPath: dir.appendingPathComponent("installing").path)) // the installing marker goes when the folder is complete
         let recovered = MachineList.recover(id: UUID(), folder: dir, defaultRAMMB: 2048)
-        precondition(recovered?.diskBytes == want && recovered?.osName == "Test Linux" && recovered?.user == "tux")
+        precondition(recovered?.diskBytes == want && recovered?.osName == "Test JIT" && recovered?.user == "tux")
 
         // The image's own size: no growing.
         let dir2 = tmp.appendingPathComponent("machine2")

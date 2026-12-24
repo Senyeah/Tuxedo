@@ -14,7 +14,7 @@ struct FaceIDSection: View {
             } label: { Label("Ask for Face ID", systemImage: "faceid") }
                 .adaptivePicker()
         } footer: {
-            Text("One approval opens the machines and the vault. The time starts when you leave Tuxedo.")
+            Text("One approval covers all machines and the vault. The timer starts when Tuxedo leaves the screen.")
         }
     }
 

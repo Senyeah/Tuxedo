@@ -127,12 +127,12 @@ struct StorageReportTests {
         check(plan.canFreeUp([saved]) && plan.total([saved]) == 352 * mb, "one saved file: its size")
         check(plan.confirmation([saved]) == nil && plan.confirmation(["unfinished:" + junk.id]) == nil, "a download needs no dialog")
         let kept = "kept:Work Debian"
-        check(plan.confirmation([kept]) == .init(title: "Delete 1 kept machine?", message: "“Work Debian” is the only copy of its disk. You cannot undo this."), "kept machine dialog")
+        check(plan.confirmation([kept]) == .init(title: "Delete 1 kept machine?", message: "“Work Debian” is the only copy of its disk. This cannot be undone."), "kept machine dialog")
         check(plan.confirmation([saved, kept])?.title == "Delete 1 kept machine?", "a download beside a kept machine does not count in the dialog")
         check(plan.confirmation(["export:Old"])?.title == "Delete 1 export?", "an export is confirmed")
         check(plan.confirmation(["export:Cut.partial"]) == nil, "a stale partial export needs no dialog")
         check(plan.confirmation([kept, "export:Old"])?.title == "Delete 2 items?", "two kinds")
-        check(plan.confirmation([kept, "export:Old"])?.message == "Some of these may be the only copy of a disk. You cannot undo this.", "two items message")
+        check(plan.confirmation([kept, "export:Old"])?.message == "Some items can be the only copy of a disk. This cannot be undone.", "two items message")
         check(plan.items.first { $0.id == "export:Cut.partial" }?.isPartial == true, "partial item flagged")
         check(plan.total([saved, kept, "export:Old"]) == 352 * mb + 900 * mb + 90 + 300 * mb, "total of a mix")
 

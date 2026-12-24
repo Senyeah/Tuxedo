@@ -263,7 +263,7 @@ struct ReadinessMachine: Equatable {
     /// The check was never timed: the page says it is slow at 90 s and stops waiting at 600 s.
     static let prepareSeconds = 600.0
     static let prepareNoticeSeconds = 90.0
-    /// Try Again taps after which Set Up Linux offers "Reset Support Files".
+    /// Try Again taps after which Set Up Linux offers "Reset Disk Image Cache".
     static let resetAfterTries = 2
 
     var facts: ReadinessFacts
@@ -294,7 +294,7 @@ struct ReadinessMachine: Equatable {
     private var prepareOut = false
     /// The request out belongs to an older pairing.
     private var prepareStale = false
-    /// The check is slow: the page says "this can take a few minutes".
+    /// The check is slow: the page says so.
     private(set) var prepareSlow = false
     /// A connect asked while the check ran: it goes on when the check ends.
     private var deferredConnect = false

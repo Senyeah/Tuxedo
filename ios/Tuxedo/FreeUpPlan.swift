@@ -72,14 +72,14 @@ struct FreeUpPlan: Equatable {
         let title = "Delete \(list.count) \(noun)?"
         let message: String
         if kept.count == 1 && list.count == 1 {
-            message = "“\(kept[0].name)” is the only copy of its disk. You cannot undo this."
+            message = "“\(kept[0].name)” is the only copy of its disk. This cannot be undone."
         } else if kept.isEmpty {
-            message = list.count == 1 ? "This deletes the exported folder “\(list[0].name)”. You cannot undo this."
-                                      : "This deletes the exported folders. You cannot undo this."
+            message = list.count == 1 ? "This deletes the exported folder “\(list[0].name)”. This cannot be undone."
+                                      : "This deletes the exported folders. This cannot be undone."
         } else if exports.isEmpty {
-            message = "These are the only copies of their disks. You cannot undo this."
+            message = "These are the only copies of their disks. This cannot be undone."
         } else {
-            message = "Some of these may be the only copy of a disk. You cannot undo this."
+            message = "Some items can be the only copy of a disk. This cannot be undone."
         }
         return Confirmation(title: title, message: message)
     }

@@ -36,28 +36,28 @@ enum RangedDownload {
                   let span = range.split(separator: " ").last?.split(separator: "/"), span.count == 2,
                   let ends = span.first?.split(separator: "-"), ends.count == 2,
                   let start = Int64(ends[0]), let end = Int64(ends[1]) else {
-                return .refused(InstallFailure(.serverStopped, detail: "The server sent no usable range."))
+                return .refused(InstallFailure(.serverStopped, detail: "The server sent no valid Content-Range."))
             }
             guard start == request.start, end >= start, end <= request.end else {
-                return .refused(InstallFailure(.serverStopped, detail: "The server sent the wrong part of the file."))
+                return .refused(InstallFailure(.serverStopped, detail: "The server sent the wrong byte range."))
             }
             if span[1] != "*", Int64(span[1]) != total {
-                return .refused(InstallFailure(.damaged, detail: "The file on the server is not the one the catalogue lists."))
+                return .refused(InstallFailure(.damaged, detail: "The file size on the server does not match the catalogue."))
             }
             guard bodyBytes == end - start + 1 else { return .retry("The download ended early (\(bodyBytes) of \(end - start + 1) bytes).") }
             return .append
         case 200:
             if hadValidator && request.start > 0 { return .refused(InstallFailure(.damaged, detail: "The file on the server changed.")) }
             guard bodyBytes == total else {
-                return .refused(InstallFailure(.damaged, detail: "The file on the server is not the one the catalogue lists."))
+                return .refused(InstallFailure(.damaged, detail: "The file size on the server does not match the catalogue."))
             }
             return .replace
         case 404, 410:
             return .refused(InstallFailure(.notFound))
         case 408, 429, 500...599:
-            return .retry("The server answered \(status).")
+            return .retry("The server answered HTTP \(status).")
         default:
-            return .refused(InstallFailure(.serverStopped, detail: "The server answered \(status)."))
+            return .refused(InstallFailure(.serverStopped, detail: "The server answered HTTP \(status)."))
         }
     }
 
@@ -65,7 +65,7 @@ enum RangedDownload {
     static func append(_ body: URL, to part: URL, at: Int64) throws -> Int64 {
         let fm = FileManager.default
         if !fm.fileExists(atPath: part.path), !fm.createFile(atPath: part.path, contents: nil) {
-            throw InstallFailure(.other, detail: "Tuxedo couldn't create the download file.")
+            throw InstallFailure(.other, detail: "The download file could not be created.")
         }
         do {
             let out = try FileHandle(forWritingTo: part)
@@ -91,16 +91,16 @@ extension InstallFailure: LocalizedError {
     func message(name: String, total: Int64, device: String) -> String {
         switch kind {
         case .serverStopped:
-            guard let done = bytes, total > 0 else { return "The server stopped. Try again later." }
-            return "The server stopped at \(done / 1_000_000) of \(total / 1_000_000) MB. Try again later."
-        case .notFound: return "The system file is not on the server now. Try again later."
-        case .damaged: return "The downloaded file is damaged. Download it again."
+            guard let done = bytes, total > 0 else { return "The transfer failed. Try again later." }
+            return "The transfer failed at \(done / 1_000_000) of \(total / 1_000_000) MB. Try again later."
+        case .notFound: return "The system file is not on the server. Try again later."
+        case .damaged: return "The download does not match the catalogue. Download it again."
         case .lowStorage:
-            guard let missing = bytes, missing > 0 else { return "There is not enough space. Free some in Settings, General, \(device) Storage, then tap Resume." }
+            guard let missing = bytes, missing > 0 else { return "Storage is full. Free space in Settings › General › \(device) Storage and tap Resume." }
             let gb = (Double(missing) / 1e8).rounded(.up) / 10
-            return "Free \(String(format: "%.1f", gb)) GB in Settings, General, \(device) Storage, then tap Resume."
-        case .needsNewerApp: return "“\(name)” needs a newer Tuxedo. Update Tuxedo in the App Store."
-        case .prepareFailed, .wrongSize: return "Tuxedo could not prepare the disk. Download it again."
+            return "Free \(String(format: "%.1f", gb)) GB in Settings › General › \(device) Storage and tap Resume."
+        case .needsNewerApp: return "“\(name)” needs a newer build of Tuxedo."
+        case .prepareFailed, .wrongSize: return "The disk could not be unpacked. Download it again."
         case .other: return detail ?? "The install stopped. Try again."
         }
     }

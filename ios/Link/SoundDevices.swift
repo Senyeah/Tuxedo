@@ -95,8 +95,8 @@ enum SoundRoutePolicy {
         var note: String?
     }
 
-    static let noHelperNote = "This machine cannot switch its sound output yet. Update the guest tools from Tuxedo Additions."
-    static let notLinkedNote = "Link to a machine to choose where its sound plays."
+    static let noHelperNote = "This machine lacks the sound helper of tux-guest. Update it with Tuxedo Additions."
+    static let notLinkedNote = "Needs a link to a running machine."
 
     /// `state.devices` is what the guest lists. Without the helper the iPad cannot make the guest change, so the control is off.
     static func panel(_ state: SoundDevicesState) -> Panel {

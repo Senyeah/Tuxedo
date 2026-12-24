@@ -131,11 +131,11 @@ struct NewMachineForm: View {
             VStack(alignment: .leading, spacing: 6) {
                 if let storage = store.storage, storage.isShort {
                     warning(storage.text(device: Device.name))
-                    warning("Free some space in Settings, General, \(Device.name) Storage.")
+                    warning("Free space in Settings › General › \(Device.name) Storage.")
                 } else if store.free > 0 {
                     Text("This \(Device.name) has \(NewMachineModel.sizeText(store.free)) free.")
                 }
-                if m.system.installsDesktop, m.selected.extraMB == nil { Text("The desktop needs more space when Linux installs it.") }
+                if m.system.installsDesktop, m.selected.extraMB == nil { Text("The desktop packages need more space at the first start.") }
                 if let text = m.memoryProblem { warning(text) }
             }
         }

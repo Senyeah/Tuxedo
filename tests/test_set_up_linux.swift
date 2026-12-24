@@ -63,7 +63,7 @@ struct SetUpLinuxTests {
     static func firstRun() {
         eq(FirstRunModel.parts(allowed: false).map(\.state), [.now, .later, .later])
         eq(FirstRunModel.parts(allowed: true).map(\.state), [.done, .now, .later])
-        eq(FirstRunModel.parts(allowed: false).map(\.title), ["Allow Linux", "Create a machine", "Start it"])
+        eq(FirstRunModel.parts(allowed: false).map(\.title), ["Enable JIT", "Create a machine", "Start it"])
         eq(FirstRunModel.allowed(.done), true)
         eq(FirstRunModel.allowed(.otherMethod(.stikDebug)), true)
         eq(FirstRunModel.allowed(.steps), false)
@@ -106,9 +106,9 @@ struct SetUpLinuxTests {
             eq(p.primary?.action, .finish)
         }
         eq(page(machine(facts(checked: true, ready: true)), env).mode, .done)
-        eq(page(machine(facts(checked: true, ready: true)), env).headline, ["Linux works on this iPhone."])
+        eq(page(machine(facts(checked: true, ready: true)), env).headline, ["JIT works on this iPhone."])
         e = env; e.device = "iPad"
-        eq(page(machine(facts(checked: true, ready: true)), e).headline, ["Linux works on this iPad."])
+        eq(page(machine(facts(checked: true, ready: true)), e).headline, ["JIT works on this iPad."])
     }
 
     // MARK: Linux already works
@@ -120,7 +120,7 @@ struct SetUpLinuxTests {
         // 2. LiveContainer with JIT on.
         var e = env; e.helper = .liveContainer
         eq(page(machine(facts(paired: false, ready: true)), e).mode, .done, "LiveContainer with JIT on")
-        eq(page(machine(facts(paired: false, ready: true)), e).headline, ["Linux works on this iPhone."])
+        eq(page(machine(facts(paired: false, ready: true)), e).headline, ["JIT works on this iPhone."])
         // 3. Before iOS 26 on a device that grants its own JIT.
         e = env; e.helper = .oldSystem
         eq(page(machine(facts(paired: false, own: true)), e).mode, .done, "old iOS with the own-grant path")
@@ -153,9 +153,9 @@ struct SetUpLinuxTests {
     static func slowCheck() {
         var m = machine(facts(vpnConnected: true))
         _ = m.handle(.runCheck(connectVPN: false))
-        eq(row(page(m), .check).detail, ["Tuxedo is preparing this iPhone."])
+        eq(row(page(m), .check).detail, ["Mounting the Developer Disk Image."])
         _ = m.handle(.timerFired(.prepareNotice))
-        eq(row(page(m), .check).detail, ["Tuxedo is preparing this iPhone.", "This can take a few minutes on a slow network."])
+        eq(row(page(m), .check).detail, ["Mounting the Developer Disk Image.", "The Developer Disk Image download takes minutes on a slow network."])
         eq(row(page(m), .check).state, .working, "still working, no failure")
         eq(page(m).primary, nil)
         // The same line when the helper's own check runs inside Start.
@@ -169,12 +169,12 @@ struct SetUpLinuxTests {
         eq(c.prepareSlow, true)
         // The timeout replaces the line with the failure.
         _ = m.handle(.timerFired(.prepareStall))
-        eq(row(page(m), .check).detail, ["Preparing this iPhone took too long. Connect LocalDevVPN and try again."])
+        eq(row(page(m), .check).detail, ["The Developer Disk Image check timed out. Connect LocalDevVPN and try again."])
         // Try Again waits again, and the line returns after another 90 s.
         _ = m.handle(.runCheck(connectVPN: false))
-        eq(row(page(m), .check).detail, ["Tuxedo is preparing this iPhone."])
+        eq(row(page(m), .check).detail, ["Mounting the Developer Disk Image."])
         _ = m.handle(.timerFired(.prepareNotice))
-        expect(row(page(m), .check).detail.contains("This can take a few minutes on a slow network."), "again")
+        expect(row(page(m), .check).detail.contains("The Developer Disk Image download takes minutes on a slow network."), "again")
     }
 
     // MARK: Steps
@@ -187,10 +187,10 @@ struct SetUpLinuxTests {
         eq(p.primary, SetUpLinuxButton(action: .startPairing, title: "Start Pairing"))
         eq(p.rows.map(\.stateWord), ["Next", "Later", "Later"])
         eq(p.stepLine, "Step 1 of 3: Pair")
-        eq(p.rows.map(\.hint), [nil, "Opens the App Store", "About 1 minute, by itself"])
+        eq(p.rows.map(\.hint), [nil, "Opens the App Store", "Runs for about 1 minute"])
         expect(p.rows.filter { !$0.detail.isEmpty }.map(\.step) == [.allowPairing], "only the current row shows detail")
-        eq(p.rows.map(\.title), ["Pair", "Get LocalDevVPN", "Test Linux"])
-        eq(p.secondary?.title, "Other Ways to Allow Linux")
+        eq(p.rows.map(\.title), ["Pair", "Get LocalDevVPN", "Test JIT"])
+        eq(p.secondary?.title, "Other JIT Methods")
         eq(p.intro.count, 1)
 
         // Paired, VPN not installed: step 2 asks to get it. Tuxedo cannot install it.
@@ -199,7 +199,7 @@ struct SetUpLinuxTests {
         eq(p.current, .getVPN)
         eq(p.primary?.action, .getLocalDevVPN)
         eq(row(p, .allowPairing).stateWord, "Done")
-        expect(row(p, .getVPN).detail.contains("Tuxedo cannot install it for you."), "text names the limit")
+        expect(row(p, .getVPN).detail.contains("The JIT helper needs it to reach RemotePairing."), "text names the limit")
         eq(row(p, .allowPairing).buttons.map(\.action), [.pairAgain], "a finished pairing can be done again")
 
         // Installed, not connected: step 3 offers the connect.
@@ -209,7 +209,7 @@ struct SetUpLinuxTests {
         eq(p.current, .check)
         eq(p.primary, SetUpLinuxButton(action: .connectLocalDevVPN, title: "Connect LocalDevVPN"))
         eq(row(p, .getVPN).stateWord, "Done")
-        eq(row(p, .check).note, "If iOS asks to add a VPN setting, tap Allow.")
+        eq(row(p, .check).note, "Allow the VPN configuration if iOS asks.")
 
         // Connected: the check starts by itself, no button.
         f.vpnConnected = true
@@ -218,14 +218,14 @@ struct SetUpLinuxTests {
         eq(p.current, .check)
         eq(row(p, .check).state, .working)
         eq(p.primary, nil, "nothing to tap while the check works")
-        eq(row(p, .check).detail, ["Tuxedo is preparing this iPhone."])
+        eq(row(p, .check).detail, ["Mounting the Developer Disk Image."])
 
         // The check passes: step 4 works by itself.
         _ = m.handle(.prepareDone(.passed))
         p = page(m)
         eq(p.current, .test)
         eq(row(p, .test).state, .working)
-        eq(row(p, .test).detail, ["Tuxedo tests Linux support for up to 90 seconds. Keep Tuxedo open."])
+        eq(row(p, .test).detail, ["The JIT helper has 90 s to attach. Keep Tuxedo open."])
         eq(p.primary, nil)
         _ = m.handle(.helperStarted)
         _ = m.handle(.regionResult(held: true, failure: nil))
@@ -242,7 +242,7 @@ struct SetUpLinuxTests {
         var p = page(m)
         eq(row(p, .allowPairing).state, .working)
         eq(p.path, ["Settings", "Privacy & Security", "Developer Mode", "Pair with Tuxedo"], "the path stays on the page")
-        eq(row(p, .allowPairing).detail, ["Tap Pair with Tuxedo in Settings to get the code."], "before the code arrives")
+        eq(row(p, .allowPairing).detail, ["Pair with Tuxedo in Settings generates the code."], "before the code arrives")
         eq(row(p, .allowPairing).code, nil)
         eq(row(p, .allowPairing).note, nil, "the time left says it")
         eq(p.primary, SetUpLinuxButton(action: .openSettings, title: "Open Settings"), "the main button opens Settings")
@@ -253,8 +253,8 @@ struct SetUpLinuxTests {
         eq(row(p, .allowPairing).detail, [])
         eq(p.path.count, 4)
         p = page(m, code: nil, limited: true)
-        eq(p.footnote, "Open Settings at once, because Tuxedo can wait 30 seconds.", "background limit text")
-        eq(SetUpLinuxModel.codeNote(secondsLeft: 252, hasCode: true, notifies: true), "4:12 left. The code is in a notification too.")
+        eq(p.footnote, "Open Settings now. iOS suspends Tuxedo after about 30 s.", "background limit text")
+        eq(SetUpLinuxModel.codeNote(secondsLeft: 252, hasCode: true, notifies: true), "4:12 left. A notification also shows the code.")
         eq(SetUpLinuxModel.codeNote(secondsLeft: 252, hasCode: true, notifies: false), "4:12 left.", "no claim without permission")
         eq(SetUpLinuxModel.codeNote(secondsLeft: 9, hasCode: false, notifies: true), "0:09 left.")
         eq(SetUpLinuxModel.codeNote(secondsLeft: nil, hasCode: false, notifies: true), nil)
@@ -264,17 +264,17 @@ struct SetUpLinuxTests {
         _ = next.handle(.pairingFinished)
         eq(page(next).current, .check)
         eq(row(page(next), .check).state, .working)
-        eq(page(next).stepLine, "Step 3 of 3: Test Linux")
+        eq(page(next).stepLine, "Step 3 of 3: Test JIT")
         eq(page(next).path, [])
 
         // Each failure: its text and its buttons (design 3.1b).
         let cases: [(PairingFailure, String, [String])] = [
-            (.localNetworkRefused, "Turn on Local Network for Tuxedo in Settings, Apps, Tuxedo.", ["Open Settings", "Try Again"]),
-            (.cannotAnnounce, "Tuxedo could not announce itself. Turn on Wi-Fi.", ["Try Again"]),
-            (.timedOut, "Pairing timed out. Tap Start Pairing and finish within 5 minutes.", ["Start Pairing"]),
-            (.backgroundEnded, "iOS stopped Tuxedo before pairing finished. Tap Start Pairing, then open Settings at once.", ["Start Pairing"]),
+            (.localNetworkRefused, "Turn on Local Network in Settings › Apps › Tuxedo.", ["Open Settings", "Try Again"]),
+            (.cannotAnnounce, "Tuxedo could not announce its Bonjour service. Turn on Wi-Fi.", ["Try Again"]),
+            (.timedOut, "Pairing timed out after 5 minutes. Tap Start Pairing.", ["Start Pairing"]),
+            (.backgroundEnded, "iOS suspended Tuxedo before pairing finished. Tap Start Pairing and open Settings within 30 s.", ["Start Pairing"]),
             (.failed, "Pairing failed. Tap Start Pairing.", ["Start Pairing"]),
-            (.fileNotSaved, "Tuxedo could not save the pairing. Tap Start Pairing.", ["Start Pairing"]),
+            (.fileNotSaved, "The pairing file could not be saved. Tap Start Pairing.", ["Start Pairing"]),
         ]
         for (kind, first, buttons) in cases {
             var f = machine(facts(paired: false))
@@ -305,7 +305,7 @@ struct SetUpLinuxTests {
         _ = m.handle(.runCheck(connectVPN: true))
         var p = page(m)
         eq(row(p, .check).state, .working)
-        eq(row(p, .check).detail.first, "Tuxedo is connecting LocalDevVPN.")
+        eq(row(p, .check).detail.first, "Connecting LocalDevVPN.")
         eq(p.primary, nil)
         _ = m.handle(.timerFired(.vpnConnect))
         p = page(m)
@@ -320,7 +320,7 @@ struct SetUpLinuxTests {
         _ = m.handle(.prepareDone(.failed(timeoutText)))
         p = page(m)
         eq(row(p, .check).state, .needsAttention(.connect(.unreachable(timeoutText))))
-        eq(row(p, .check).detail, ["Tuxedo could not reach this iPhone.", "Connect LocalDevVPN, then try again."])
+        eq(row(p, .check).detail, ["This iPhone did not answer over LocalDevVPN.", "Connect LocalDevVPN and try again."])
         eq(p.primary?.title, "Try Again")
         eq(p.primary?.action, .retryCheck(connectVPN: false))
         eq(row(p, .check).buttons.map(\.action), [.retryCheck(connectVPN: true)], "Connect LocalDevVPN beside it")
@@ -339,14 +339,14 @@ struct SetUpLinuxTests {
         p = page(m)
         eq(row(p, .check).state, .needsAttention(.connect(.cellularOnly(timeoutText))))
         eq(row(p, .check).detail.count, 1)
-        expect(row(p, .check).detail[0].hasPrefix("LocalDevVPN can show Connected while iOS uses cellular."), "cellular advice")
+        expect(row(p, .check).detail[0].hasPrefix("iOS sends the connection over cellular while LocalDevVPN shows Connected."), "cellular advice")
 
         // The check never answers.
         m = machine(facts(vpnConnected: true))
         _ = m.handle(.runCheck(connectVPN: false))
         _ = m.handle(.timerFired(.prepareStall))
         p = page(m)
-        eq(row(p, .check).detail.first, "Preparing this iPhone took too long. Connect LocalDevVPN and try again.")
+        eq(row(p, .check).detail.first, "The Developer Disk Image check timed out. Connect LocalDevVPN and try again.")
         eq(p.primary?.action, .retryCheck(connectVPN: false))
 
         // The pairing no longer works.
@@ -355,7 +355,7 @@ struct SetUpLinuxTests {
         _ = m.handle(.prepareDone(.failed("connection reset by peer")))
         p = page(m)
         eq(p.primary?.action, .pairAgain, "Pair Again is the button for a closed connection")
-        eq(row(p, .check).detail.first, "This iPhone no longer accepts the pairing. Pair again.")
+        eq(row(p, .check).detail.first, "This iPhone rejects the pairing. Pair again.")
         eq(row(p, .check).buttons.map(\.action), [.retryCheck(connectVPN: true)])
         _ = m.handle(.pairAgain)
         p = page(m)
@@ -371,7 +371,7 @@ struct SetUpLinuxTests {
         _ = m.handle(.attachTimeout)
         var p = page(m)
         eq(row(p, .test).state, .needsAttention(.connect(.helperTimeout)))
-        eq(row(p, .test).detail, ["Linux support did not turn on. Connect LocalDevVPN and try again."])
+        eq(row(p, .test).detail, ["The JIT helper did not attach in 90 s. Connect LocalDevVPN and try again."])
         eq(p.primary, SetUpLinuxButton(action: .retryTest, title: "Try Again"))
         expect(!row(p, .test).buttons.contains { $0.action == .resetSupportFiles }, "no reset before two tries")
         _ = m.handle(.retryConnect)
@@ -380,14 +380,14 @@ struct SetUpLinuxTests {
         _ = m.handle(.helperStarted)
         _ = m.handle(.attachTimeout)
         p = page(m)
-        expect(row(p, .test).buttons.contains(SetUpLinuxButton(action: .resetSupportFiles, title: "Reset Support Files")), "reset after two tries")
-        eq(row(p, .test).note, "Tuxedo deletes the files it prepared, then prepares them again.")
+        expect(row(p, .test).buttons.contains(SetUpLinuxButton(action: .resetSupportFiles, title: "Reset Disk Image Cache")), "reset after two tries")
+        eq(row(p, .test).note, "Deletes the cached Developer Disk Image and downloads it again.")
 
         // The request never starts.
         m = machine(facts(checked: true))
         _ = m.handle(.timerFired(.helperStart))
         p = page(m)
-        eq(row(p, .test).detail.first, "Tuxedo's helper did not start. Close Tuxedo and open it again.")
+        eq(row(p, .test).detail.first, "The JIT helper did not start. Close and reopen Tuxedo.")
         eq(p.primary?.action, .retryTest)
 
         // Cellular retry text for the attach.
@@ -401,7 +401,7 @@ struct SetUpLinuxTests {
         _ = m.handle(.helperStarted)
         _ = m.handle(.helperFailed("Tuxedo's JIT helper stopped unexpectedly. Try again."))
         eq(row(page(m), .test).detail.count, 2)
-        eq(row(page(m), .test).detail.first, "Linux support did not turn on.")
+        eq(row(page(m), .test).detail.first, "JIT did not turn on.")
 
         // The region claim fails.
         m = machine(facts(checked: true))
@@ -409,7 +409,7 @@ struct SetUpLinuxTests {
         _ = m.handle(.debuggerSeen)
         _ = m.handle(.regionResult(held: false, failure: "mmap failed"))
         p = page(m)
-        eq(row(p, .test).detail, ["Tuxedo could not reserve memory for Linux.", "mmap failed"])
+        eq(row(p, .test).detail, ["The JIT region could not be claimed.", "mmap failed"])
     }
 
     static let allFailures: [ConnectFailure] = [
@@ -524,12 +524,12 @@ struct SetUpLinuxTests {
         var f = SetUpLinuxModel.OtherWaysFacts()
         var ways = SetUpLinuxModel.otherWays(f)
         eq(ways.map(\.title), ["Pair on this iPhone", "Use a Pairing File", "Use StikDebug", "Use TrollStore", "Use a Jailbreak"])
-        eq(ways[0].detail, "No computer needed.")
+        eq(ways[0].detail, "Needs no computer.")
         f.pairedOnDevice = true
         eq(SetUpLinuxModel.otherWays(f)[0].detail, "Paired on this iPhone.")
         f.pairedOnDevice = false; f.pairsOnDevice = false
         ways = SetUpLinuxModel.otherWays(f)
-        eq(ways[0].detail, "Requires iOS 27 or later.")
+        eq(ways[0].detail, "Needs iOS 27 or later.")
         eq(ways[0].enabled, false)
         eq(ways[1].enabled, true, "a pairing file works on iOS 26")
         f.helper = .oldSystem
@@ -541,7 +541,7 @@ struct SetUpLinuxTests {
         eq(SetUpLinuxModel.otherWays(f)[3].done, false)
         f.debuggedAtLaunch = true
         eq(SetUpLinuxModel.otherWays(f)[4].done, true)
-        eq(SetUpLinuxModel.otherWaysIntro, "Tuxedo needs special permission to run Linux. Choose how to give it to your device.")
+        eq(SetUpLinuxModel.otherWaysIntro, "iOS blocks executable pages in a process until a debugger attaches or a jailbreak permits them.")
         eq(SetUpLinuxModel.pairingFileSteps(device: "iPad").count, 3)
         eq(SetUpLinuxModel.jailbreakNote(jailbroken: false, debuggedAtLaunch: false, device: "iPad"), "No jailbreak was found on this iPad.")
         eq(SetUpLinuxModel.jailbreakNote(jailbroken: true, debuggedAtLaunch: false, device: "iPad"), nil)
@@ -550,16 +550,16 @@ struct SetUpLinuxTests {
     // MARK: Per Start
 
     static func startTexts() {
-        eq(SetUpLinuxModel.startSentence(.checking), "Checking Linux support.")
+        eq(SetUpLinuxModel.startSentence(.checking), "Checking JIT.")
         eq(SetUpLinuxModel.startSentence(.connectingVPN(stalled: false)), "Connecting LocalDevVPN.")
-        eq(SetUpLinuxModel.startSentence(.connectingVPN(stalled: true)), "LocalDevVPN did not come back.")
-        eq(SetUpLinuxModel.startSentence(.waitingHelper), "Turning on Linux support.")
-        eq(SetUpLinuxModel.startDetail(.waitingHelper), "This takes up to 90 seconds.")
+        eq(SetUpLinuxModel.startSentence(.connectingVPN(stalled: true)), "LocalDevVPN did not return to Tuxedo.")
+        eq(SetUpLinuxModel.startSentence(.waitingHelper), "Attaching the JIT helper.")
+        eq(SetUpLinuxModel.startDetail(.waitingHelper), "Times out after 90 s.")
         eq(SetUpLinuxModel.startSentence(.waitingExternal(.stikDebug)), "Waiting for StikDebug.")
         eq(SetUpLinuxModel.startSentence(.waitingExternal(.trollStore)), "Waiting for TrollStore.")
         eq(SetUpLinuxModel.startSentence(.idle), nil)
         eq(SetUpLinuxModel.startSentence(.ready), nil)
-        eq(SetUpLinuxModel.startSentence(.preparing, device: "iPad"), "Preparing this iPad.")
+        eq(SetUpLinuxModel.startSentence(.preparing, device: "iPad"), "Mounting the Developer Disk Image.")
         let active: [ConnectPhase] = [.checking, .connectingVPN(stalled: false), .preparing, .startingHelper, .waitingHelper,
                                       .waitingExternal(.stikDebug), .retrying(next: 2), .claimingRegion]
         for phase in active { expect(SetUpLinuxModel.startSentence(phase) != nil, "\(phase) has a sentence") }
@@ -594,9 +594,8 @@ struct SetUpLinuxTests {
         for way in SetUpLinuxModel.otherWays(SetUpLinuxModel.OtherWaysFacts()) { texts += [way.title, way.detail] }
         texts += SetUpLinuxModel.pairingFileSteps(device: "iPhone") + SetUpLinuxModel.stikDebugSteps(device: "iPhone")
             + SetUpLinuxModel.trollStoreSteps + SetUpLinuxModel.jailbreakSteps + [SetUpLinuxModel.pairingFileFooter]
-        for text in texts where !text.hasPrefix("Tuxedo's JIT") {
-            let stripped = text.replacingOccurrences(of: "Allow JIT in Apps", with: "")
-            expect(!stripped.contains("JIT"), "JIT in: \(text)")
+        for text in texts {
+            expect(!text.contains("Linux support") && !text.contains("llow Linux"), "JIT has its own name in: \(text)")
             expect(!text.contains("Tuxedo Tools"), "Tools in: \(text)")
             expect(!text.contains("  "), "double space in: \(text)")
             expect(!text.hasPrefix(" ") && !text.hasSuffix(" "), "edge space in: \(text)")

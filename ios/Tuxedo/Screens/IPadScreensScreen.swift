@@ -28,7 +28,7 @@ struct IPadScreensScreen: View {
                         Text(device.name ?? "Paired iPad")
                     }
                 } header: { Text("Paired iPads").textCase(nil) }
-                footer: { Text("To remove a paired iPad, use the Settings app on this \(Device.name).") }
+                footer: { Text("Remove a paired iPad in the iOS Settings app.") }
                 if Self.canPair {
                     Section {
                         PairIPadButton()
@@ -38,7 +38,7 @@ struct IPadScreensScreen: View {
                 }
             } else {
                 Section {
-                    Text("This \(Device.name) cannot show a machine on an iPad without Wi-Fi Aware.")
+                    Text("iPad screens need iOS 26, Wi-Fi Aware hardware and the wifi-aware entitlement.")
                 }
             }
         }

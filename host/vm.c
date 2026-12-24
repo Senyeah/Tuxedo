@@ -435,7 +435,7 @@ static int create_virt(const HvVmConfig *c, uint64_t ram_size, char *err, size_t
     hv_additions_reset(); /* a new machine has no media, job or events */
     hv_power_reset();
     if (hv_virt_create(&virt, &m, cpus, ncpus, ram_size, c->disk ? &disk : NULL, mac, c->nfolders > 0 || c->fs_always) != 0)
-        return fail(err, errlen, "Cannot build the machine (not enough memory for the guest's RAM?).");
+        return fail(err, errlen, "Cannot create the board or map the guest RAM.");
     /* Before the tree: it holds the backlight's level at boot. */
     HvStatusView st;
     hv_status_get(&st);

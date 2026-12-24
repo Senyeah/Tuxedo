@@ -67,13 +67,13 @@ enum SessionAuth {
         case .userCancel, .appCancel, .systemCancel, .userFallback:
             return "Face ID was cancelled."
         case .passcodeNotSet:
-            return "Set a passcode for this device in Settings, Face ID & Passcode. Tuxedo needs Face ID or the passcode to open a machine."
+            return "Set a passcode in Settings › Face ID & Passcode. A machine opens only after Face ID or the passcode."
         case .biometryNotEnrolled:
-            return "Set up Face ID in Settings, Face ID & Passcode."
+            return "Set up Face ID in Settings › Face ID & Passcode."
         case .biometryLockout:
-            return "Face ID is locked. Unlock the device with its passcode, then try again."
+            return "Face ID is locked out. Unlock the device with its passcode and try again."
         case .authenticationFailed:
-            return "Face ID did not recognise you."
+            return "Face ID did not match."
         default:
             return error?.localizedDescription ?? "Face ID did not pass."
         }

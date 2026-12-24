@@ -101,7 +101,7 @@ struct FolderPolicyTests {
         check("a notice once for each folder", notices.first(id) && !notices.first(id) && notices.first(UUID()))
         notices.reset()
         check("and again in the next session", notices.first(id))
-        check("the unreachable notice", FolderPolicy.unreachableNotice("Projects") == "Tuxedo cannot reach Projects. Choose it again in the machine's Folders.")
+        check("the unreachable notice", FolderPolicy.unreachableNotice("Projects") == "Tuxedo cannot open Projects. Choose it again under Folders.")
         check("the download notice", FolderPolicy.downloadingNotice("a.pdf") == "Downloading a.pdf…")
         check("add: at most 8", FolderPolicy.addNote(count: 8) != nil)
         check("add: no note below the limit", FolderPolicy.addNote(count: 0) == nil && FolderPolicy.addNote(count: 7) == nil)

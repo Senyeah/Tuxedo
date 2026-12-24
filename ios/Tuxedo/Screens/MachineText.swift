@@ -51,7 +51,7 @@ enum MachineText {
         case .stoppedAtStart: return "The machine stopped when it started"
         case .folderUnreadable: return "A shared folder cannot be opened"
         case .lowStorage: return "Not enough storage to start"
-        case .needsNewerTuxedo: return "Update Tuxedo in the App Store to start this machine"
+        case .needsNewerTuxedo: return "This machine needs a newer build of Tuxedo"
         case .restartForSetup, .restartForAdditions: return "Restart needed"
         case .setupStopped: return "Setup stopped"
         case .stoppedByItself: return "Stopped by itself"
@@ -75,9 +75,9 @@ enum MachineText {
     }
 
     // Banners
-    static var setupBanner: String { "Set up Linux on this \(device) to start machines." }
+    static var setupBanner: String { "Set up JIT on this \(device) to start machines." }
     static let setupButton = "Set Up"
-    static func lowStorage(free: Int64) -> String { "Machines need 3 GB free to start; this \(device) has \(MachineSize.string(free))." }
+    static func lowStorage(free: Int64) -> String { "A start needs 3 GB free. This \(device) has \(MachineSize.string(free))." }
     static let freeUp = "Free Up Space"
 
     // Empty
@@ -87,7 +87,7 @@ enum MachineText {
     static func otherRunningMessage(next: String) -> String { "Shut it down to start “\(next)”." }
     static func leaveTitle(_ name: String) -> String { "Leave “\(name)”?" }
     static func forceStopTitle(_ name: String) -> String { "Force Stop “\(name)”?" }
-    static let forceStopMessage = "Unsaved work is lost and files can be damaged."
+    static let forceStopMessage = "The guest gets no sync or unmount. Unsaved work is lost."
     static func shutDownTitle(_ name: String) -> String { "Shut Down “\(name)”?" }
     static let shutDownMessage = "Unsaved work can be lost."
     static let lowSpaceTitle = "Not enough free space to start"
@@ -101,33 +101,33 @@ enum MachineText {
     // Cancel installation
     static let cancelInstallTitle = "Cancel the Installation?"
     static func cancelInstallMessage(_ name: String, half: Bool) -> String {
-        half ? "“\(name)” and its half-made disk are removed." : "“\(name)” is removed."
+        half ? "“\(name)” and its partial disk are removed." : "“\(name)” is removed."
     }
     static let keepFile = "Keep Downloaded File"
     static let deleteFile = "Delete Downloaded File"
     static let keepInstalling = "Keep Installing"
-    static let fileNeeded = "Another machine needs the downloaded file, so it stays."
+    static let fileNeeded = "The downloaded file stays for another machine."
 
     // Rename, duplicate, export, remove
     static let renameTitle = "Rename Machine"
     static let sameName = "Another machine has this name"
     static let duplicateTitle = "Duplicate Machine"
     static let duplicateLines = [
-        "The copy starts small and grows as the machines differ.",
+        "The disk is an APFS clone. Only changed blocks use more storage.",
         "Passwords saved in Linux apps are not copied.",
     ]
-    static func duplicateLow(free: Int64) -> String { "A copy needs 1 GB free; this \(device) has \(MachineSize.string(free))." }
+    static func duplicateLow(free: Int64) -> String { "A copy needs 1 GB free. This \(device) has \(MachineSize.string(free))." }
     static func exportBody(bytes: Int64?) -> String {
-        guard let bytes, bytes > 0 else { return "Saves a folder to Tuxedo in Files, with the disk and settings." }
-        return "Saves a folder of about \(MachineSize.string(bytes)) to Tuxedo in Files, with the disk and settings."
+        guard let bytes, bytes > 0 else { return "Writes the packed disk, u-boot.bin and machine.json to Tuxedo › Exports in Files." }
+        return "Writes about \(MachineSize.string(bytes)) to Tuxedo › Exports in Files: the packed disk, u-boot.bin and machine.json."
     }
-    static let exportLeft = "Shared folder links, saved passwords and the last picture are left out."
+    static let exportLeft = "Folder bookmarks, saved passwords and the last picture are left out."
     static func removeTitle(_ name: String) -> String { "Remove “\(name)”?" }
     static func removeMessage(_ name: String, bytes: Int64?) -> String {
-        guard let bytes, bytes > 0 else { return "Keep Files moves “\(name)” to Files. Delete Files erases its disk for good." }
-        return "Keep Files moves “\(name)” to Files. Delete Files erases its \(MachineSize.string(bytes)) disk for good."
+        guard let bytes, bytes > 0 else { return "Keep Files moves “\(name)” to Files. Delete Files erases its disk permanently." }
+        return "Keep Files moves “\(name)” to Files. Delete Files erases its \(MachineSize.string(bytes)) disk permanently."
     }
-    static let removeNote = "Shared folder links and saved passwords are not kept. Anyone who opens Files on this device can read a kept disk."
+    static let removeNote = "Folder bookmarks and saved passwords are deleted. A kept disk is readable in Files with no Face ID check."
     static func removeNeverStarted(_ name: String) -> String { "“\(name)” is erased. The saved system file stays." }
     static func keptToast(_ name: String) -> String { "“\(name)” is in Removed Machines in Files" }
     static func deletedToast(_ name: String) -> String { "“\(name)” was deleted" }
@@ -151,16 +151,16 @@ enum MachineText {
         case .exporting: return "Exporting “\(name)”\(pct)"
         case .exportFinished: return "“\(name)” exported to Tuxedo in Files"
         case .exportFailed:
-            if n.detail?.localizedCaseInsensitiveContains("space") == true { return "Could not export “\(name)”: too little space there" }
+            if n.detail?.localizedCaseInsensitiveContains("space") == true { return "Could not export “\(name)”: too little free storage" }
             return "Could not export “\(name)”"
         case .exportStopped: return "The export of “\(name)” stopped when Tuxedo closed"
-        case .listUnreadable: return "Tuxedo could not read its list of machines"
-        case .listRestored: return "Tuxedo restored its list of machines from a copy"
+        case .listUnreadable: return "machines.json could not be read"
+        case .listRestored: return "machines.json was restored from its backup"
         case .recordUnreadable:
             let c = n.count ?? 1
             return c == 1 ? "1 machine could not be read" : "\(c) machines could not be read"
         case .machinesFound: return (n.count ?? 0) == 1 ? "Added 1 machine" : "Added \(n.count ?? 0) machines"
-        case .saveFailed: return "Tuxedo could not save the list of machines"
+        case .saveFailed: return "machines.json could not be saved"
         case .folderKept: return "“\(name)” is in Removed Machines in Files"
         }
     }

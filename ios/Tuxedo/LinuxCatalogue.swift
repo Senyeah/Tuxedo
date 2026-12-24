@@ -62,10 +62,10 @@ enum LinuxCatalogue {
     /// Entries are read one by one: a bad entry is dropped with a reason, and a repeated id keeps the first.
     static func parseEntries(_ data: Data, base: URL) throws -> Parsed {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let list = root["images"] as? [[String: Any]] else {
-            throw LinuxError.text("The catalogue has no list of images.")
+            throw LinuxError.text("The catalogue has no images array.")
         }
         if let format = root["format"] {
-            guard let n = format as? Int, n >= 1 else { throw LinuxError.text("The catalogue has a format that is not a number.") }
+            guard let n = format as? Int, n >= 1 else { throw LinuxError.text("The catalogue format is not a number.") }
             if n > supportedFormat { throw CatalogueFailure(.needsNewerApp, detail: "catalogue format \(n); this app reads \(supportedFormat)") }
         }
         var out = Parsed(images: [], dropped: [])
@@ -88,7 +88,7 @@ enum LinuxCatalogue {
             } catch let error as LinuxError {
                 out.dropped.append("\(label): \(error.message)")
             } catch {
-                out.dropped.append("\(label): not in the format Tuxedo expects")
+                out.dropped.append("\(label): does not decode")
             }
         }
         return out
@@ -97,7 +97,7 @@ enum LinuxCatalogue {
     /// The entries that read, or an error when none do.
     static func decode(_ data: Data, base: URL) throws -> [LinuxImage] {
         let parsed = try parseEntries(data, base: base)
-        if parsed.images.isEmpty, let first = parsed.dropped.first { throw LinuxError.text("The catalogue is not in the format Tuxedo expects (\(first)).") }
+        if parsed.images.isEmpty, let first = parsed.dropped.first { throw LinuxError.text("The catalogue does not decode (\(first)).") }
         return parsed.images
     }
 
@@ -113,11 +113,11 @@ enum LinuxCatalogue {
     }
 
     private static func validate(_ image: LinuxImage) throws {
-        guard safeName(image.id) else { throw LinuxError.text("The catalogue has an image id that is not a plain name.") }
-        guard safeName(image.version) else { throw LinuxError.text("\(image.name) has a version that is not a plain name.") }
+        guard safeName(image.id) else { throw LinuxError.text("An image id in the catalogue is not a safe file name.") }
+        guard safeName(image.version) else { throw LinuxError.text("The version of \(image.name) is not a safe file name.") }
         let sizes = [image.diskBytes, image.unpackedBytes, image.logicalBytes, image.firmwareBytes]
-        guard sizes.allSatisfy({ $0 >= 0 && $0 <= maxBytes }) else { throw LinuxError.text("\(image.name) has a size that is out of range.") }
-        guard image.logicalBytes <= Int64(maxDiskGB) << 30 else { throw LinuxError.text("\(image.name) needs a bigger disk than Tuxedo can make.") }
+        guard sizes.allSatisfy({ $0 >= 0 && $0 <= maxBytes }) else { throw LinuxError.text("\(image.name) has a size outside 0 to 1 TiB.") }
+        guard image.logicalBytes <= Int64(maxDiskGB) << 30 else { throw LinuxError.text("\(image.name) needs a disk above the \(maxDiskGB) GB limit.") }
     }
 
     /// One failure type, and only entries this app can install (see `offered`).
@@ -201,14 +201,14 @@ enum LinuxCatalogue {
     /// An entry that needs a newer Tuxedo is refused.
     static func checkBuild(_ image: LinuxImage, appBuild: Int) throws {
         if let min = image.minBuild, min > appBuild {
-            throw LinuxError.text("\(image.name) needs a newer Tuxedo (build \(min); this is build \(appBuild)). Update Tuxedo to install it.")
+            throw LinuxError.text("\(image.name) needs Tuxedo build \(min) or later. This is build \(appBuild).")
         }
     }
 
     /// An entry with no guestUser is a Henge image: its guest tools use names this app does not serve.
     static func checkGuest(_ image: LinuxImage) throws {
         if (image.guestUser ?? "").isEmpty {
-            throw LinuxError.text("\(image.name) is an image for Henge. Its Linux tools cannot talk to Tuxedo. Use a catalogue made for Tuxedo.")
+            throw LinuxError.text("\(image.name) is a Henge image. Its guest tools do not use Tuxedo's protocol.")
         }
     }
 
@@ -217,14 +217,14 @@ enum LinuxCatalogue {
     static func checkSpace(_ image: LinuxImage, free: Int64, alreadyDownloaded: Int64 = 0) throws {
         let needed = image.spaceNeeded(alreadyDownloaded: alreadyDownloaded)
         if free > 0 && free < needed {
-            throw LinuxError.text("This install needs about \(sizeText(needed)) free; this device has \(sizeText(free)).")
+            throw LinuxError.text("The install needs about \(sizeText(needed)) free. This device has \(sizeText(free)).")
         }
     }
 
     static func checkUnpackSpace(_ image: LinuxImage, free: Int64) throws {
         let needed = image.unpackSpaceNeeded
         if free > 0 && free < needed {
-            throw LinuxError.text("Unpacking needs about \(sizeText(needed)) free; this device has \(sizeText(free)).")
+            throw LinuxError.text("Unpacking needs about \(sizeText(needed)) free. This device has \(sizeText(free)).")
         }
     }
 
@@ -275,21 +275,21 @@ struct CatalogueFailure: LocalizedError, Equatable {
         /// What happened.
         var title: String {
             switch self {
-            case .offline: return "Tuxedo cannot load the list of systems."
-            case .empty: return "No system is available now."
-            case .badData, .serverError: return "Tuxedo cannot read the list of systems."
-            case .needsNewerApp: return "These systems need a newer Tuxedo."
-            case .customAddress: return "Tuxedo cannot load the list from its custom address."
+            case .offline: return "The system catalogue did not load."
+            case .empty: return "The system catalogue is empty."
+            case .badData, .serverError: return "The system catalogue is unreadable."
+            case .needsNewerApp: return "These systems need a newer Tuxedo build."
+            case .customAddress: return "The custom catalogue URL did not load."
             }
         }
 
         /// What to do.
         var hint: String {
             switch self {
-            case .offline: return "Check your internet connection."
+            case .offline: return "Check the internet connection."
             case .empty: return "Try again later."
-            case .badData, .serverError: return "This is a problem on our side. Try again later."
-            case .needsNewerApp: return "Update Tuxedo in the App Store."
+            case .badData, .serverError: return "The fault is on the server. Try again later."
+            case .needsNewerApp: return "Install the latest build."
             case .customAddress: return ""
             }
         }
@@ -313,7 +313,7 @@ struct CatalogueFailure: LocalizedError, Equatable {
     }
 
     /// The text: the kind's, or for `customAddress` one that names the address.
-    var message: String { kind == .customAddress ? "Tuxedo cannot load the list from \(address ?? "its custom address")." : kind.message }
+    var message: String { kind == .customAddress ? "The catalogue at \(address ?? "the custom URL") did not load." : kind.message }
 
     var errorDescription: String? { message }
 
@@ -374,8 +374,8 @@ struct CatalogueOutcome: Equatable {
     func note(locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
         guard let saved else { return nil }
         let date = saved.at.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: timeZone))
-        let lead = saved.because == .offline ? "You are offline." : "The list could not be refreshed."
-        return "\(lead) Showing the list saved on \(date)."
+        let lead = saved.because == .offline ? "No internet connection." : "The catalogue did not refresh."
+        return "\(lead) This is the copy saved on \(date)."
     }
 }
 
@@ -465,7 +465,7 @@ enum FileHash {
         let actual = try sha256(of: url, progress: progress, cancelled: cancelled)
         if actual != expected.lowercased() {
             try? FileManager.default.removeItem(at: url)
-            throw LinuxError.text("The \(what) download was damaged (its checksum does not match). Tuxedo deleted it: try again.")
+            throw LinuxError.text("The \(what) download failed its SHA-256 check and was deleted. Try again.")
         }
     }
 }

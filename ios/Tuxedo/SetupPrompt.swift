@@ -32,7 +32,7 @@ struct SetupPrompt: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Set up \(name)")
                         .font(.system(size: 20, weight: .bold))
-                    Text("Tuxedo Additions makes your account, then adds a desktop and apps. It opens as soon as the machine starts.")
+                    Text("Configures the account, the desktop, applications and SSH. Opens when the machine starts.")
                         .font(.system(size: 15))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

@@ -65,7 +65,7 @@ struct SoundRoutePolicyTests {
         check(panel.selected == nil, "a default the guest does not list is not selected")
         panel = SoundRoutePolicy.panel(.init(known: true, devices: 0b0011, current: 0, helper: false))
         check(panel.options.isEmpty && !panel.enabled && panel.note == SoundRoutePolicy.noHelperNote && panel.selected == nil, "no helper: off, with the reason")
-        check(SoundRoutePolicy.noHelperNote.contains("guest tools"), "the note names the way out")
+        check(SoundRoutePolicy.noHelperNote.contains("Update it with Tuxedo Additions"), "the note names the way out")
         panel = SoundRoutePolicy.panel(SoundDevicesState())
         check(panel.options.isEmpty && !panel.enabled && panel.note == SoundRoutePolicy.notLinkedNote, "before any message from the phone: off, and why")
         print("\(checks) checks, 0 failures")

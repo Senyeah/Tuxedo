@@ -62,15 +62,15 @@ struct LinuxCatalogueTests {
         precondition(fails { try LinuxCatalogue.checkSpace(a, free: a.spaceNeeded()) } == nil)
         precondition(fails { try LinuxCatalogue.checkSpace(a, free: 0) } == nil) // unknown free space does not block
 
-        // minBuild: an entry above the app's build is refused with a message that says to update.
+        // minBuild: an entry above the app's build is refused with a message that names both builds.
         precondition(fails { try LinuxCatalogue.checkBuild(a, appBuild: 102) } == nil)
         let tooNew = fails { try LinuxCatalogue.checkBuild(a, appBuild: 101) }
-        precondition(tooNew?.contains("Update Tuxedo") == true)
+        precondition(tooNew?.contains("needs Tuxedo build 102 or later. This is build 101.") == true)
         precondition(fails { try LinuxCatalogue.checkBuild(images[1], appBuild: 102) } != nil)
 
-        // guestUser: an entry without one is a Henge image and is refused; the message names Henge and a Tuxedo catalogue.
+        // guestUser: an entry without one is a Henge image and is refused; the message names Henge and the protocol.
         let refused = fails { try LinuxCatalogue.checkGuest(a) }
-        precondition(refused?.contains("image for Henge") == true && refused?.contains("catalogue made for Tuxedo") == true)
+        precondition(refused?.contains("Henge image") == true && refused?.contains("protocol") == true)
         precondition(fails { try LinuxCatalogue.checkGuest(images[1]) } == nil)
         var blank = images[1]
         blank.guestUser = ""
@@ -89,7 +89,7 @@ struct LinuxCatalogueTests {
         precondition(hello == "ec2dc675422c8eeb1eef26e7c67c3d74713e947bda7378896d8e3cf4dc5f0161")
         precondition(fails { try FileHash.verify(file, expected: hello.uppercased(), what: "disk") } == nil && fm.fileExists(atPath: file.path))
         let bad = fails { try FileHash.verify(file, expected: String(repeating: "0", count: 64), what: "disk") }
-        precondition(bad?.contains("damaged") == true && !fm.fileExists(atPath: file.path))
+        precondition(bad?.contains("SHA-256") == true && !fm.fileExists(atPath: file.path))
 
         // Cancel: asked before each 4 MB piece; the file stays (it is not known to be bad).
         let cancelBlob = tmp.appendingPathComponent("cancel-blob")

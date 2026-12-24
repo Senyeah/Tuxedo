@@ -281,7 +281,7 @@ struct MachinePageBody: View {
                 let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
                 layout {
                     figure("Memory", PageRows.memory(v.usedMB), v.limitMB.map { "of \(PageRows.memory($0))" })
-                    figure("Temperature", HeatText.short(v.heat), HeatText.note(v.heat))
+                    figure("Thermal State", HeatText.short(v.heat), HeatText.note(v.heat))
                     figure("Network", "\(v.packetsInPerSecond)", "packets/s in")
                 }
             }
@@ -327,8 +327,8 @@ struct MachinePageBody: View {
         else if let name = link.screenName { noPad = "Showing on \(name)." }
         else {
             noPad = ScreenPeers.shared.pairedCount(override: .current) == 0
-                ? "No iPad is paired. Pair one in Settings, under iPad screens."
-                : "Open Tuxedo Screen on a paired iPad to show this machine there."
+                ? "Pair an iPad in Settings › iPad Screens."
+                : "Tuxedo Screen on a paired iPad shows this machine."
         }
     }
 
@@ -493,7 +493,7 @@ private struct ExportProgress: View {
                         }
                     }
             } footer: {
-                Text("Saved in Files, under Tuxedo, Exports. Deleting Tuxedo deletes it too.")
+                Text("Saved to Tuxedo › Exports in Files. Deleting Tuxedo deletes it too.")
             }
         }
     }

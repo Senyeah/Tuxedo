@@ -33,7 +33,7 @@ struct SettingsSheet: View {
     private var mouseAndKeyboard: some View {
         Section {
             Toggle(isOn: bind({ model.settings.sendMouse }, { model.setSendMouse($0) })) {
-                Label("Send mouse to the computer", systemImage: "computermouse")
+                Label("Send mouse to Linux", systemImage: "computermouse")
             }
             LabeledContent {
                 Slider(value: bind({ Double(model.settings.pointerSpeed) }, { model.setPointerSpeed(Float($0)) }),
@@ -59,12 +59,12 @@ struct SettingsSheet: View {
                 Label("Swap scroll axes", systemImage: "arrow.left.arrow.right")
             }
             Toggle(isOn: bind({ model.settings.sendKeyboard }, { model.setSendKeyboard($0) })) {
-                Label("Send keyboard to the computer", systemImage: "keyboard")
+                Label("Send keyboard to Linux", systemImage: "keyboard")
             }
         } header: {
             Text("Mouse and keyboard")
         } footer: {
-            Text("When the mouse is not sent, iPadOS keeps it.")
+            Text("Off leaves the mouse to iPadOS.")
         }
     }
 
@@ -87,7 +87,7 @@ struct SettingsSheet: View {
             Picker(selection: bind({ model.bitrateMbit }, { model.setBitrate(mbit: $0) })) {
                 ForEach(BitrateChoice.choices, id: \.self) { Text("\($0) Mbit/s").tag($0) }
             } label: {
-                Label("Picture quality", systemImage: "dial.medium")
+                Label("Target bit rate", systemImage: "dial.medium")
             }
             LabeledContent {
                 Text(model.targetText)
@@ -106,12 +106,12 @@ struct SettingsSheet: View {
                 Label("Scale", systemImage: "textformat.size")
             }
             Toggle(isOn: bind({ model.settings.chroma422 }, { model.setChroma422($0) })) {
-                Label("Sharper colour", systemImage: "paintpalette")
+                Label("4:2:2 chroma", systemImage: "paintpalette")
             }
         } header: {
             Text("Picture")
         } footer: {
-            Text("Resolution and Scale are for where the picture is now. This iPad and a display each keep their own.\nSharper colour uses 4:2:2 colour. It goes back to standard colour if this iPad cannot decode it.")
+            Text("This iPad and a display each keep their own resolution and scale.\nIf this iPad cannot decode 4:2:2, the stream falls back to 4:2:0.")
         }
     }
 
@@ -163,7 +163,7 @@ struct SettingsSheet: View {
             Button("Disconnect", role: .destructive) { model.disconnect() }
                 .frame(maxWidth: .infinity)
         } footer: {
-            Text("To remove a paired iPhone, use the system Settings app.")
+            Text("Remove a paired iPhone in the iPadOS Settings app.")
         }
     }
 
