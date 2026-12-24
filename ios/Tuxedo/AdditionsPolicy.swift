@@ -323,7 +323,6 @@ enum AdditionsText {
     static let passwordNote = "The password crosses to the agent once and goes to chpasswd."
     static let keepPassword = "Empty keeps the current password."
 
-    static let connecting = "Waiting for the agent in Linux."
     static let noAnswerYet = "Linux sent no report in 20 s. If tux-guest is absent, this command installs it from the CD:"
     static let restartToggle = "Restart When Done"
 
