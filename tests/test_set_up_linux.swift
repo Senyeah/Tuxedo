@@ -272,7 +272,7 @@ struct SetUpLinuxTests {
             (.localNetworkRefused, "Turn on Local Network in Settings › Apps › Tuxedo.", ["Open Settings", "Try Again"]),
             (.cannotAnnounce, "Tuxedo could not announce its Bonjour service. Turn on Wi-Fi.", ["Try Again"]),
             (.timedOut, "Pairing timed out after 5 minutes. Tap Start Pairing.", ["Start Pairing"]),
-            (.backgroundEnded, "iOS suspended Tuxedo before pairing finished. Tap Start Pairing and open Settings within 30 s.", ["Start Pairing"]),
+            (.backgroundEnded, "iOS suspended Tuxedo before pairing finished. Tap Start Pairing and open Settings at once.", ["Start Pairing"]),
             (.failed, "Pairing failed. Tap Start Pairing.", ["Start Pairing"]),
             (.fileNotSaved, "The pairing file could not be saved. Tap Start Pairing.", ["Start Pairing"]),
         ]

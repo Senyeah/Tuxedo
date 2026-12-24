@@ -352,7 +352,7 @@ enum SetUpLinuxModel {
         case .timedOut:
             return (["Pairing timed out after 5 minutes. Tap Start Pairing."], [start])
         case .backgroundEnded:
-            return (["iOS suspended Tuxedo before pairing finished. Tap Start Pairing and open Settings within 30 s."], [start])
+            return (["iOS suspended Tuxedo before pairing finished. Tap Start Pairing and open Settings at once."], [start])
         case .failed:
             return (["Pairing failed. Tap Start Pairing."], [start])
         case .fileNotSaved:

@@ -251,7 +251,7 @@ import UserNotifications
                 let pairing = OnDevicePairing.shared
                 if pairing.continued == nil && pairing.active {
                     pairing.cancel(reason: "iOS stopped Tuxedo in the background before pairing finished. "
-                                         + "Try again and open Settings within 30 s.")
+                                         + "Try again and open Settings at once.")
                 }
                 pairing.endGrace()
             }

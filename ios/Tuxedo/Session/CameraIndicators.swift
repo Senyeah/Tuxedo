@@ -46,7 +46,7 @@ struct CameraIndicators: View {
             if step != .hidden {
                 indicator(Indicator(step: step, symbol: hot ? "thermometer.high" : "cpu", tint: hot ? Desk.warn : Desk.accentLight,
                                     figure: \.processors, value: r.percent.map { "\($0)%" }, valueWidth: value, font: font.font),
-                          in: ears.left, step, value, spoken: IndicatorText.processors(r), name: "Processors")
+                          in: ears.left, step, value, spoken: IndicatorText.processors(r), name: "vCPUs")
                 indicator(Indicator(step: step, symbol: "memorychip", tint: Desk.good, figure: \.memory,
                                     value: r.used.map { $0 + " GB" }, valueWidth: value, font: font.font),
                           in: ears.right, step, value, spoken: IndicatorText.memory(r), name: "Memory")
@@ -95,8 +95,8 @@ struct CameraIndicators: View {
     private func panel(_ r: VitalsFeed.Figures) -> some View {
         let upright = full.height > full.width
         let width = min(full.width - 32, 340)
-        let rows: [(String, String)] = [("Processors", IndicatorText.processors(r, named: false)), ("Memory", IndicatorText.memory(r))]
-            + (r.heat > 0 ? [("Temperature", HeatText.short(r.heat))] : [])
+        let rows: [(String, String)] = [("vCPUs", IndicatorText.processors(r)), ("Memory", IndicatorText.memory(r))]
+            + (r.heat > 0 ? [("Thermal State", HeatText.short(r.heat))] : [])
             + (externalSize.map { [("External display", "\($0.w) × \($0.h)")] } ?? [])
         return VStack(alignment: .leading, spacing: 10) {
             ForEach(rows, id: \.0) { name, text in
@@ -127,13 +127,13 @@ struct CameraIndicators: View {
 /// The figures in words, with what the whole is.
 @MainActor
 enum IndicatorText {
-    static func processors(_ r: VitalsFeed.Figures, named: Bool = true) -> String {
-        guard let percent = r.percent else { return "Not known yet" }
-        return "\(percent)% of \(r.cpus)" + (named ? " processor" : " core") + (r.cpus == 1 ? "" : "s")
+    static func processors(_ r: VitalsFeed.Figures) -> String {
+        guard let percent = r.percent else { return "No sample yet" }
+        return "\(percent)% of \(r.cpus) vCPU" + (r.cpus == 1 ? "" : "s")
     }
 
     static func memory(_ r: VitalsFeed.Figures) -> String {
-        guard let used = r.used, let total = r.total else { return "Not known yet" }
+        guard let used = r.used, let total = r.total else { return "No sample yet" }
         return "\(used) of \(total) GB used"
     }
 }
