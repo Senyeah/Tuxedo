@@ -62,7 +62,7 @@ struct NewMachineCustomizePage: View {
             } header: {
                 Text("Options").textCase(nil)
             } footer: {
-                Text("Touch sends absolute positions. Pointer sends relative motion.")
+                Text("Touch is a virtio touchscreen. Pointer is an emulated Magic Trackpad 2.")
             }
         }
         .navigationTitle("Hardware")
