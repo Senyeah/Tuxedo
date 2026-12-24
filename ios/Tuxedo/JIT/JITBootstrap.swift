@@ -94,7 +94,7 @@ enum JITBootstrap {
             TuxLog.log("jit", "JIT region made by Tuxedo itself (simulator)")
             return true
         }
-        lastFailure = "The simulator refused memory for Linux; see tux.log."
+        lastFailure = "The simulator refused the JIT region. See tux.log."
         return false
         #else
         // Before iOS 26 Tuxedo can make the region itself where the device allows it (a jailbreak,
@@ -148,13 +148,8 @@ enum JITBootstrap {
             TuxLog.log("jit", "no trap servicer, but MAP_JIT executes here -- "
                              + "QEMU will map its own buffer")
         } else {
-            lastFailure = "The debugger is attached but is not answering trap "
-                        + "requests, and this device will not execute a MAP_JIT "
-                        + "mapping either, so no executable memory could be "
-                        + "claimed. This happens when Tuxedo was opened from StikDebug's "
-                        + "app list, which attaches without Tuxedo's script: open Tuxedo "
-                        + "from the Home Screen and try again. It also happens "
-                        + "inside another container app."
+            lastFailure = "The debugger does not service brk traps and MAP_JIT pages do not execute. "
+                        + "Open Tuxedo from the Home Screen, outside StikDebug's app list and container apps."
         }
         TuxLog.log("jit", ok ? "JIT region secured; it will be handed to QEMU later"
                               : "JIT prewarm FAILED -- StikDebug is not servicing traps")

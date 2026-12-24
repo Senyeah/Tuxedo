@@ -43,13 +43,13 @@ enum TuxBuiltInJIT {
 
     static var unavailableReason: String? {
 #if targetEnvironment(simulator)
-        return "The built-in helper works only on a real device."
+        return "The JIT helper works only on a real device."
 #else
         guard #available(iOS 26.0, *) else {
-            return "The built-in helper needs iOS 26 or later. Use StikDebug instead."
+            return "The JIT helper needs iOS 26 or later. Use StikDebug."
         }
         if getenv("LC_HOME_PATH") != nil {
-            return "The built-in helper does not work inside LiveContainer. Use StikDebug instead."
+            return "The JIT helper does not run inside LiveContainer. Use StikDebug."
         }
         return nil
 #endif
@@ -71,31 +71,31 @@ enum TuxBuiltInJIT {
             completion(.failure(HelperRequest.error(code, message)))
         }
         guard unavailableReason == nil else {
-            fail(1, unavailableReason ?? "The built-in helper is unavailable.")
+            fail(1, unavailableReason ?? "The JIT helper is unavailable.")
             return
         }
         guard let identifier = helperIdentifier else {
-            fail(2, "Tuxedo's helper is missing from this installation. Reinstall Tuxedo, and keep "
-                  + "its app extensions if your sideloader asks, or use StikDebug.")
+            fail(2, "This install lacks \(helperFile). Reinstall Tuxedo with its app extensions "
+                  + "or use StikDebug.")
             return
         }
         if NSClassFromString("NSExtension") == nil {
             dlopen("/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation", RTLD_NOW)
         }
         guard let extensionClass = NSClassFromString("NSExtension") else {
-            fail(3, "iOS did not provide the extension API Tuxedo's helper needs.")
+            fail(3, "The NSExtension class is missing from this iOS version.")
             return
         }
         let factory = unsafeBitCast(extensionClass as AnyObject, to: NSExtensionClassShim.self)
         let found: AnyObject
         do { found = try factory.extension(withIdentifier: identifier) }
         catch {
-            fail(2, "Tuxedo's helper (\(identifier)) could not be found: \(error.localizedDescription) "
+            fail(2, "The JIT helper (\(identifier)) could not be found: \(error.localizedDescription) "
                   + "Reinstall Tuxedo.")
             return
         }
         guard let data = try? JSONEncoder().encode(request) else {
-            fail(4, "The request for Tuxedo's helper could not be encoded.")
+            fail(4, "The JIT helper request could not be encoded.")
             return
         }
         let helper = HelperRequest(extension: found, operation: request.operation.rawValue,
@@ -135,12 +135,12 @@ private final class HelperRequest {
         shim.setRequestCancellationBlock { [weak self] _, error in
             let message = error?.localizedDescription ?? "the request was cancelled"
             DispatchQueue.main.async { MainActor.assumeIsolated {
-                self?.end(.failure(Self.error(5, "Tuxedo's helper stopped: \(message)")))
+                self?.end(.failure(Self.error(5, "The JIT helper stopped: \(message)")))
             } }
         }
         shim.setRequestInterruptionBlock { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated {
-                self?.end(.failure(Self.error(6, "Tuxedo's helper stopped unexpectedly. Try again.")))
+                self?.end(.failure(Self.error(6, "The JIT helper process ended. Try again.")))
             } }
         }
         let item = NSExtensionItem()
@@ -149,8 +149,8 @@ private final class HelperRequest {
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 guard let self else { return }
                 guard let uuid else {
-                    self.end(.failure(Self.error(7, "Tuxedo's helper did not start. Reinstall Tuxedo, and "
-                                                  + "keep its app extensions if your sideloader asks.")))
+                    self.end(.failure(Self.error(7, "The JIT helper did not start. Reinstall Tuxedo "
+                                                  + "with its app extensions.")))
                     return
                 }
                 TuxLog.log("jit-helper", "\(self.operation): started \(identifier) as pid "
@@ -163,7 +163,7 @@ private final class HelperRequest {
     private func returned(_ payload: Data?) {
         guard let payload,
               let response = try? JSONDecoder().decode(TuxJITRequest.Response.self, from: payload) else {
-            end(.failure(Self.error(8, "Tuxedo's helper finished without an answer.")))
+            end(.failure(Self.error(8, "The JIT helper ended with no reply.")))
             return
         }
         TuxLog.log("jit-helper", "\(operation): finished success=\(response.success ? 1 : 0)")

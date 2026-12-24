@@ -44,7 +44,7 @@ struct SetUpLinuxView: View {
         NavigationStack(path: $path) {
             let page = SetUpLinuxModel.page(machine: snapshot.machine, env: snapshot.env, pairing: snapshot.pairing)
             content(page)
-                .navigationTitle("Allow Linux")
+                .navigationTitle("Enable JIT")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

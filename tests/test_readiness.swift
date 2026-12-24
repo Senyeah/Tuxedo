@@ -668,7 +668,7 @@ struct ReadinessTests {
         eq(PairingFailure.classify("Tuxedo needs Local Network access to pair. Allow it in Settings"), .localNetworkRefused)
         eq(PairingFailure.classify("Tuxedo could not announce itself on the local network."), .cannotAnnounce)
         eq(PairingFailure.classify("Pairing timed out. Try again"), .timedOut)
-        eq(PairingFailure.classify("Pairing finished, but Tuxedo could not save the pairing file."), .fileNotSaved)
+        eq(PairingFailure.classify("Pairing finished. Tuxedo could not save the pairing file."), .fileNotSaved)
         eq(PairingFailure.classify("Pairing failed: x"), .failed)
         eq(PairingFailure.classify("iOS stopped Tuxedo in the background before pairing finished. Try again."), .backgroundEnded)
         eq(PairingFailure.classify("iOS stopped the pairing in the background. Try again."), .backgroundEnded)

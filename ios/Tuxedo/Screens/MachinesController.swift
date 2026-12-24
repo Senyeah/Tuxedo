@@ -377,7 +377,7 @@ final class MachinesController: ObservableObject {
                 // Idle with no JIT: the connect ended without it (failed, cancelled, or refused).
                 self.connecting = nil
                 if self.probe.cancelled() { self.starter.drop(m.id); return }
-                if self.starter.progress?.failure == nil { self.starter.connect(.failed(.other("Linux was not allowed.")), for: m.id) }
+                if self.starter.progress?.failure == nil { self.starter.connect(.failed(.other("The attach ended with no JIT region.")), for: m.id) }
                 return
             }
         }

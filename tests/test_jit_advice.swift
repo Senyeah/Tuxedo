@@ -29,7 +29,7 @@ struct JITAdviceTests {
         let cellular = JITNetworkAdvice.advice(forHelperMessage: timeout, situation: .cellularOnly)
         precondition(cellular != nil)
         let text = cellular?.message ?? ""
-        for phrase in ["LocalDevVPN", "cellular", "Cellular Data", "Control Center", "Wi-Fi", "hotspot", "Tailscale"] {
+        for phrase in ["LocalDevVPN", "cellular", "Cellular Data", "Control Center", "Wi-Fi", "Tailscale"] {
             precondition(text.contains(phrase), "cellular advice should mention \(phrase)")
         }
         precondition(!text.contains("!"))
@@ -37,14 +37,14 @@ struct JITAdviceTests {
 
         // Advice: on Wi-Fi the same timeout still means LocalDevVPN is off.
         let wifiAdvice = JITNetworkAdvice.advice(forHelperMessage: timeout, situation: .wifi)
-        precondition(wifiAdvice?.message == "Tuxedo couldn't reach this device. Connect LocalDevVPN, then try again.")
+        precondition(wifiAdvice?.message == "This device did not answer over LocalDevVPN. Connect LocalDevVPN and try again.")
         precondition(wifiAdvice?.actions == [.connectLocalDevVPN])
 
         // Advice: a pairing error keeps the pairing advice on every network.
         let reset = "Connection reset by peer while talking to the device"
         for situation in [NetworkSituation.wifi, .cellularOnly, .offline, .wired] {
             let pairing = JITNetworkAdvice.advice(forHelperMessage: reset, situation: situation)
-            precondition(pairing?.message.contains("Pair again") == true, "pairing advice on \(situation)")
+            precondition(pairing?.message.contains("pair again") == true, "pairing advice on \(situation)")
             precondition(pairing?.message.contains("Cellular Data") == false)
             precondition(pairing?.actions == [.pairAgain, .connectLocalDevVPN])
         }

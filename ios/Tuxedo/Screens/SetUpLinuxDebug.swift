@@ -10,7 +10,7 @@ import SwiftUI
 ///   TUX_SETUP_DELAY=SECONDS  waits that long before opening (default 1.5), so Settings can be up first
 ///   TUX_SETUP_LIVE=1  opens the page on the real device state
 ///   TUX_SETUP_ROUTE=other|file|stik|troll|jail   push that page on top
-///   TUX_SETUP_WAYS=default|ios26|stik|nohelper   the facts of "Other Ways to Allow Linux"
+///   TUX_SETUP_WAYS=default|ios26|stik|nohelper   the facts of "Other JIT Methods"
 /// States: fresh pairing pairing-code pairing-limited pairing-fail-network|announce|timeout|background|failed|save
 ///   vpn connect connecting stalled preparing check-unreachable check-cellular check-retrying check-closed check-slow check-notice
 ///   test test-fail test-reset test-nostart test-region test-cellular done other-stik

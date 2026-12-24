@@ -69,7 +69,7 @@ enum JITPairingFileStore {
               let identifier = dictionary["identifier"] as? String, !identifier.isEmpty else {
             throw NSError(domain: "TuxJIT", code: 10,
                           userInfo: [NSLocalizedDescriptionKey:
-                            "That is not a remote pairing file. Make one with the StikDebug pairing-file guide and try again."])
+                            "The file is not an RPPairing plist. The StikDebug pairing-file guide describes how to make one."])
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
@@ -141,12 +141,12 @@ final class JITCoordinator: ObservableObject {
 
     var automaticDescription: String {
         switch resolvedMethod {
-        case .stikDebug: return "StikDebug is installed, so Tuxedo will open it."
-        case .trollStore: return "TrollStore is installed, so Tuxedo will ask it to turn on Linux support."
-        case .jailbreak: return "This device is jailbroken, so Linux support comes from the jailbreak's Allow JIT in Apps setting."
+        case .stikDebug: return "Automatic selects StikDebug because it is installed."
+        case .trollStore: return "Automatic selects TrollStore because it is installed."
+        case .jailbreak: return "Automatic selects the jailbreak. JIT comes from its Allow JIT in Apps setting."
         default: return hasPairing
-            ? "Tuxedo will use its paired built-in helper."
-            : "StikDebug, TrollStore and a jailbreak were not found, so Tuxedo will use its built-in helper."
+            ? "Automatic selects the paired built-in helper."
+            : "Automatic selects the built-in helper. Pairing is not done yet."
         }
     }
 
@@ -304,7 +304,7 @@ final class JITCoordinator: ObservableObject {
             advice = nil
         case .ready:
             if old.connect != .ready && old.connect != .idle {
-                status = "Linux support is on."
+                status = "JIT is on."
                 error = nil
                 attachGeneration += 1
                 log("JIT is on")
@@ -319,7 +319,7 @@ final class JITCoordinator: ObservableObject {
 
         switch m.check {
         case .preparing, .connecting:
-            status = "Checking LocalDevVPN and the Developer Disk Image…"
+            status = "Checking the tunnel and the Developer Disk Image…"
             error = nil
             connectionProblem = nil
             advice = nil
@@ -350,11 +350,11 @@ final class JITCoordinator: ObservableObject {
 
     private func connectStatus(_ m: ReadinessMachine) -> String? {
         switch m.connect {
-        case .preparing: return "Checking LocalDevVPN and the Developer Disk Image…"
-        case .startingHelper: return "Starting Tuxedo's helper…"
-        case .waitingHelper: return "Waiting for the helper to attach…"
+        case .preparing: return "Checking the tunnel and the Developer Disk Image…"
+        case .startingHelper: return "Starting the JIT helper…"
+        case .waitingHelper: return "Waiting for the JIT helper to attach…"
         case .waitingExternal(.stikDebug): return "Waiting for StikDebug to attach…"
-        case .waitingExternal(.trollStore): return "Waiting for TrollStore to turn on Linux support…"
+        case .waitingExternal(.trollStore): return "Waiting for TrollStore to enable JIT…"
         case .retrying(let next): return JITRetryPolicy.statusText(nextAttempt: next)
         default: return nil
         }
@@ -365,27 +365,27 @@ final class JITCoordinator: ObservableObject {
     private func text(for failure: ConnectFailure) -> String? {
         switch failure {
         case .noPairing: return nil
-        case .vpnMissing: return "LocalDevVPN is not installed; install it from the App Store and try again."
+        case .vpnMissing: return "LocalDevVPN is not installed. Install it from the App Store and try again."
         case .vpnNotConnected: return "LocalDevVPN is not connected."
         case .helperTimeout:
-            return "The helper did not attach within 90 seconds. Check that LocalDevVPN is connected, then try again."
+            return "The JIT helper did not attach in 90 s. Check that LocalDevVPN is connected and try again."
         case .unreachable(let message), .cellularOnly(let message), .pairingRefused(let message):
             connectionProblem = JITConnectionProblem(helperMessage: message)
             advice = JITNetworkAdvice.advice(forHelperMessage: message, situation: networkSituation)
             return advice?.message ?? message
         case .helperUnavailable(let reason): return reason
-        case .helperNotStarted: return "Tuxedo's helper did not start. Close Tuxedo and open it again."
-        case .prepareTimeout: return "The setup check took too long. Connect LocalDevVPN and try again."
-        case .scriptMissing: return "A file is missing from this installation. Reinstall Tuxedo."
-        case .externalTimeout(.stikDebug): return "StikDebug did not attach within a minute. Make sure it's installed and try again."
+        case .helperNotStarted: return "The JIT helper did not start. Close and reopen Tuxedo."
+        case .prepareTimeout: return "The Developer Disk Image check timed out. Connect LocalDevVPN and try again."
+        case .scriptMissing: return "tux-jit.js is missing from this install. Reinstall Tuxedo."
+        case .externalTimeout(.stikDebug): return "StikDebug did not attach in 60 s. Check that it is installed and try again."
         case .externalTimeout(.trollStore):
-            return "TrollStore did not turn on Linux support. In TrollStore's Settings turn on URL Scheme, and make sure Tuxedo was "
-                 + "installed through TrollStore (or is signed with get-task-allow)."
-        case .externalMissing(.stikDebug): return "StikDebug is not installed. Install it, or use the built-in helper."
+            return "TrollStore did not enable JIT. Check URL Scheme in its Settings "
+                 + "and the get-task-allow entitlement of Tuxedo."
+        case .externalMissing(.stikDebug): return "StikDebug is not installed. Install it or use the built-in helper."
         case .externalMissing(.trollStore):
-            return "TrollStore could not be opened. Install Tuxedo through TrollStore, or choose another method."
-        case .jailbreakNotAllowed: return "Turn on Allow JIT in Apps in Dopamine's settings, then open Tuxedo again."
-        case .regionNotHeld(let reason): return reason ?? JITBootstrap.lastFailure ?? "Tuxedo could not reserve memory for Linux."
+            return "TrollStore could not be opened. Install Tuxedo through TrollStore or choose another method."
+        case .jailbreakNotAllowed: return "Turn on Allow JIT in Apps in Dopamine and reopen Tuxedo."
+        case .regionNotHeld(let reason): return reason ?? JITBootstrap.lastFailure ?? "The JIT region could not be claimed."
         case .other(let message): return message
         }
     }
