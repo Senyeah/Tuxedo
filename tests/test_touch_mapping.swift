@@ -74,6 +74,12 @@ struct TouchMappingTests {
         precondition(slots.releaseAll() == Array(0..<10) && slots.isEmpty)
         precondition(slots.take(7) == 0)
 
+        // A pointer's click is a contact only with no mouse device behind it and no lock.
+        precondition(PointerClick.verdict(secondary: false, mouseAttached: false, locked: false) == .contact)
+        precondition(PointerClick.verdict(secondary: false, mouseAttached: true, locked: false) != .contact) // the mouse sends its own button
+        precondition(PointerClick.verdict(secondary: false, mouseAttached: false, locked: true) != .contact)
+        precondition(PointerClick.verdict(secondary: true, mouseAttached: false, locked: false) == .notSent("secondary button"))
+
         print("touch mapping: ok")
     }
 }

@@ -2,7 +2,8 @@
 import UIKit
 
 /// Fingers on the picture as touch contacts (LINUX-PLAN-12): each finger is a contact, at its place in the picture.
-/// Only fingers count: a real trackpad or mouse goes elsewhere. Four fingers call `onReveal` on a tap.
+/// Only fingers count: a real trackpad or mouse goes elsewhere, unless `pointerClick` takes a click as a contact.
+/// Four fingers call `onReveal` on a tap.
 final class TouchSurface: UIView, UIPointerInteractionDelegate {
     private static let tapTime: TimeInterval = 0.6
     private static let tapTravel: CGFloat = 24
@@ -23,6 +24,8 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     var hidesPointer = true
     /// The system took a finger away: its point, and the surface size.
     var onCancelled: ((_ point: CGPoint, _ size: CGSize) -> Void)?
+    /// Set: a pointer's click can be a contact (PointerClick). Nil: no pointer touch is sent.
+    var pointerClick: ((_ secondary: Bool) -> PointerClick.Verdict)?
 
     enum Trace {
         /// The contact went to the sink as slot, at x and y of the picture.
@@ -33,6 +36,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
 
     private var slots = TouchSlots<ObjectIdentifier>()
     private var down = Set<ObjectIdentifier>() /* every finger on the view, sent or not */
+    private var pointers = Set<ObjectIdentifier>() /* pointer clicks that count as fingers */
     private var revealing = false /* four fingers: nothing goes to the guest until all lift */
     private var panning = false /* two or three fingers with onPan: nothing goes to the guest until all lift */
     private var started = Date()
@@ -56,6 +60,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
         guard window == nil else { return }
         cancelAll()
         down.removeAll()
+        pointers.removeAll()
         revealing = false
         panning = false
     }
@@ -66,7 +71,9 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
         sink.touchCancel()
     }
 
-    private func fingers(_ touches: Set<UITouch>) -> [UITouch] { touches.filter { $0.type != .indirectPointer } }
+    private func fingers(_ touches: Set<UITouch>) -> [UITouch] {
+        touches.filter { $0.type != .indirectPointer || pointers.contains(ObjectIdentifier($0)) }
+    }
 
     private func send(_ slot: Int, _ phase: Int, _ t: UITouch) {
         let g = TouchMapping.position(t.preciseLocation(in: self), in: picture)
@@ -78,9 +85,17 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        var refused = "indirect pointer"
+        for t in touches where t.type == .indirectPointer {
+            switch pointerClick?(event?.buttonMask.contains(.secondary) ?? false) {
+            case .contact?: pointers.insert(ObjectIdentifier(t))
+            case .notSent(let why)?: refused = why
+            case nil: break
+            }
+        }
         let new = fingers(touches)
         guard !new.isEmpty else {
-            onTrace?(.notSent(reason: "indirect pointer", raw: touches.first.map { $0.location(in: self) }, picture: picture))
+            onTrace?(.notSent(reason: refused, raw: touches.first.map { $0.location(in: self) }, picture: picture))
             return
         }
         if down.isEmpty {
@@ -150,6 +165,7 @@ final class TouchSurface: UIView, UIPointerInteractionDelegate {
         for t in fingers(touches) {
             let id = ObjectIdentifier(t)
             down.remove(id)
+            pointers.remove(id)
             guard let slot = slots.release(id) else { continue }
             sink.touch(slot: slot, phase: 2, x: 0, y: 0)
             lifted = true

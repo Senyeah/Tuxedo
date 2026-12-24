@@ -222,6 +222,16 @@ final class HardwareMouse {
     private var pushed = 0
     private var scroll = MouseScroll()
 
+    /// Mouse devices whose buttons and scroll come through GameController.
+    var attached: Int { mice.count }
+
+    /// Settings > Mouse > Scroll Speed, for each kind of scroll.
+    static var scrollScale: Float {
+        let defaults = UserDefaults.standard
+        let configured = defaults.object(forKey: scrollSpeedKey) == nil ? 0.3 : defaults.double(forKey: scrollSpeedKey)
+        return Float(configured.isFinite ? min(max(configured, 0.1), 1.5) : 0.3)
+    }
+
     func start() {
         stopObserving() // SessionView can start it twice
         let defaults = UserDefaults.standard
@@ -386,11 +396,7 @@ final class HardwareMouse {
 
     /// GameController's scroll is a dpad: x first, then y. MouseScroll turns the pair into hi-res wheel units.
     private func scrolled(_ first: Float, _ second: Float) {
-        let defaults = UserDefaults.standard
-        let configured = defaults.object(forKey: Self.scrollSpeedKey) == nil
-            ? 0.3 : defaults.double(forKey: Self.scrollSpeedKey)
-        let scale = Float(configured.isFinite ? min(max(configured, 0.1), 1.5) : 0.3)
-        let (horizontal, vertical) = scroll.hiRes(first, second, scale: scale, reverse: reverse)
+        let (horizontal, vertical) = scroll.hiRes(first, second, scale: Self.scrollScale, reverse: reverse)
         if scrollsLogged < 24 {
             scrollsLogged += 1
             TuxLog.log("input", "scroll raw: \(first), \(second); hi-res: \(horizontal), \(vertical)")

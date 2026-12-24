@@ -50,6 +50,22 @@ struct MouseScrollTests {
         check(s.horizontal == 0 && s.vertical == 0, "a value that is not a number must do nothing")
         check(MouseScroll.units(1, scale: 0.3) > 0, "the smallest notch must still move")
 
-        print("PASS: axes, direction, stale values, drift, reverse, swap and the cap")
+        // UIKit's scroll: content that moves up scrolls down, 40 points to a notch at the default speed.
+        var pointer = PointerScroll()
+        var q = pointer.hiRes(dx: 0, dy: -40, scale: 0.3)
+        check(q.vertical == -120 && q.horizontal == 0, "content 40 points up must be one notch down")
+        q = pointer.hiRes(dx: -40, dy: 0, scale: 0.3)
+        check(q.horizontal == 120 && q.vertical == 0, "content 40 points left must be one notch right")
+        // Parts of a unit wait for the next event, so a slow scroll loses nothing.
+        var slow = PointerScroll()
+        var sum: Int32 = 0
+        for _ in 0..<40 { sum += slow.hiRes(dx: 0, dy: 0.1, scale: 0.3).vertical }
+        check(sum == 12, "forty moves of a tenth of a point must add up to 12 units, got \(sum)")
+        var fast = PointerScroll()
+        check(fast.hiRes(dx: 0, dy: 40, scale: 0.6).vertical == 240, "twice the speed must be twice the units")
+        check(fast.hiRes(dx: 0, dy: 1e9, scale: 0.3).vertical == 16 * 120, "one event must stop at 16 notches")
+        check(fast.hiRes(dx: .nan, dy: 1, scale: 0.3) == (0, 0), "a value that is not a number must do nothing")
+
+        print("PASS: axes, direction, stale values, drift, reverse, swap, the cap and UIKit's scroll")
     }
 }

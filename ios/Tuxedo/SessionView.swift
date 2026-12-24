@@ -153,7 +153,7 @@ struct SessionView: View {
                                     .frame(width: area.width, height: area.height)
                                     .position(x: area.midX, y: area.midY)
                             } else {
-                                Trackpad(keyboardUp: typing)
+                                Trackpad(keyboardUp: typing, guestRect: touchPicture(zoomed.screen, in: layout.touch))
                                     .frame(width: layout.touch.width, height: layout.touch.height)
                                     .position(x: layout.touch.midX, y: layout.touch.midY)
                             }

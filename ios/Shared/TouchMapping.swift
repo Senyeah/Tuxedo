@@ -54,3 +54,19 @@ struct TouchSlots<Key: Hashable> {
         return held.values.sorted()
     }
 }
+
+/// A click of a pointer that has no mouse device behind it, as in iPhone Mirroring: a contact at its place.
+/// A real mouse sends its buttons through GameController, so its clicks are not sent twice.
+enum PointerClick {
+    enum Verdict: Equatable {
+        case contact
+        case notSent(String)
+    }
+
+    static func verdict(secondary: Bool, mouseAttached: Bool, locked: Bool) -> Verdict {
+        if mouseAttached { return .notSent("a mouse device has the pointer") }
+        if locked { return .notSent("the pointer is locked") }
+        if secondary { return .notSent("secondary button") } // a hold of the primary button opens the menu
+        return .contact
+    }
+}

@@ -36,3 +36,23 @@ struct MouseScroll {
         return value < 0 ? -steps : steps
     }
 }
+
+/// A scroll as UIKit gives it, in points and in the system's own direction, as the guest's hi-res wheel units.
+struct PointerScroll {
+    /// 40 points are one notch at the default speed.
+    static let unitsPerPoint = 3.0
+    static let most = 16.0 * 120
+    private var restX = 0.0, restY = 0.0
+
+    /// Content that moves down or right is positive: the wheel turns up, or left. What is under one unit waits.
+    mutating func hiRes(dx: Double, dy: Double, scale: Float) -> (horizontal: Int32, vertical: Int32) {
+        guard dx.isFinite, dy.isFinite, scale.isFinite else { return (0, 0) }
+        let k = Self.unitsPerPoint * Double(scale) / 0.3
+        restX = min(max(restX - dx * k, -Self.most), Self.most)
+        restY = min(max(restY + dy * k, -Self.most), Self.most)
+        let x = restX.rounded(.towardZero), y = restY.rounded(.towardZero)
+        restX -= x
+        restY -= y
+        return (Int32(x), Int32(y))
+    }
+}
